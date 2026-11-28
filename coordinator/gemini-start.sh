@@ -4,10 +4,10 @@
 # <report-dir> is a direct subfolder of ~/.claude/worker-reports, the one folder there the worker may write unless the heavy-slot dir overlaps worker-reports.
 # It adds the pane's folder to trustedWorkspaces in agy's settings, so agy shows no trust prompt.
 # The model comes from models.gemini_worker or models.gemini_smart (agy model ids, e.g. gemini-4-neon-medium).
-# The worker runs in agy's Auto mode. --settings adds read_file/write_file sandbox paths only
-# (agy-sandbox-settings.py); no command rule is shipped, so Auto's check sees every command that
-# leaves the sandbox, including every orch-signal call. Never add command(orch-signal): the
-# program it runs comes from the caller's environment (ORCH_LOADER_PYTHON, ORCH_PYTHON3, PATH).
+# The worker runs in agy's Auto mode. --settings adds read_file/write_file sandbox paths and one
+# command rule, for ~/.local/bin/orch-signal-agy (agy-sandbox-settings.py); Auto's check sees every
+# other command that leaves the sandbox. Never add command(orch-signal): the program it runs comes
+# from the caller's environment (ORCH_LOADER_PYTHON, ORCH_PYTHON3, PATH).
 case ${ZSH_EVAL_CONTEXT:-} in *:file*) echo "run it, do not source it" >&2; return 1 ;; esac
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
@@ -54,6 +54,25 @@ for f in plugin.json rules/AGENTS.md rules/orch-agy-sandbox.md; do
   [ -e "$plugin/$f" ] || { echo "gemini-start.sh: $plugin/$f is missing or dangling, so agy would start without the orch skills and your rules; run install.sh" >&2; exit 1; }
 done
 [ -e "$plugin/hooks.json" ] || { echo "gemini-start.sh: $plugin/hooks.json is missing, so agy would run commands without the Bash guard; run install.sh" >&2; exit 1; }
+
+# followed <path>: the file its symlinks end at, in a physical folder. A relative target starts at its link's folder.
+followed() {
+  local path=$1 link
+  while [ -L "$path" ]; do
+    link=$(readlink "$path")
+    case "$link" in /*) path=$link ;; *) path=$(dirname "$path")/$link ;; esac
+  done
+  printf '%s/%s' "$(cd -P "$(dirname "$path")" && pwd -P)" "${path##*/}"
+}
+
+wrapper="$HOME/.local/bin/orch-signal-agy"
+self=$(followed "$0")
+checkout=$(cd -P "$(dirname "$self")/.." && pwd -P)
+# The wrapper runs the orch-signal beside the file its links end at; a hard link has another folder.
+{ [ -e "$wrapper" ] && [ "$(followed "$wrapper")" = "$checkout/orch-signal-agy" ]; } || { echo "gemini-start.sh: $wrapper is missing or is not this checkout's wrapper; run install.sh" >&2; exit 1; }
+[ -x "$wrapper" ] || { echo "gemini-start.sh: $wrapper is not executable; run install.sh" >&2; exit 1; }
+# agy matches a command rule word by word.
+case "$wrapper" in *[[:space:]]*) echo "gemini-start.sh: the path $wrapper holds a space, so no command rule can name it" >&2; exit 1 ;; esac
 
 herdr_bin=${ORCH_HERDR_BIN:-herdr}
 orch_need_cmd "$herdr_bin"
@@ -120,6 +139,6 @@ slots=${ORCH_HEAVY_SLOTS_DIR:-"$HOME/.claude/heavy-slots"}
 mkdir -p "$report_dir" "$slots"
 sandbox=$("$ORCH_LOADER_PYTHON" -I "$root/agy-sandbox-settings.py" --cwd "$cwd" \
   --read "$(orch_config_path)" --read "$reports" \
-  --write "$report_dir" --write "$slots") || { echo "gemini-start.sh: could not build the agy sandbox settings" >&2; exit 1; }
+  --write "$report_dir" --write "$slots" --signal-wrapper "$wrapper") || { echo "gemini-start.sh: could not build the agy sandbox settings" >&2; exit 1; }
 
 exec "$herdr_bin" agent start "$name" --kind agy --pane "$pane" -- --model "$model" --mode auto --settings "$sandbox"

@@ -434,6 +434,7 @@ link_shared_files() {
   link_entry "$ORCH_REPO/heavy-slot" "$HOME/.local/bin/heavy-slot"
   link_entry "$ORCH_REPO/github-write" "$HOME/.local/bin/github-write"
   link_entry "$ORCH_REPO/orch-signal" "$HOME/.local/bin/orch-signal"
+  link_entry "$ORCH_REPO/orch-signal-agy" "$HOME/.local/bin/orch-signal-agy"
   link_entry "$ORCH_REPO/ask-user-question" "$HOME/.local/bin/ask-user-question"
   link_entry "$ORCH_REPO/orch-agents" "$HOME/.local/bin/orch-agents"
   link_entry "$ORCH_REPO/orch-doctor" "$HOME/.local/bin/orch-doctor"

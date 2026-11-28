@@ -12,7 +12,7 @@ How the roles fit together: [`architecture.md`](architecture.md).
 
 ## Explicit worker signals
 
-`orch-signal` works for Claude, Codex, pi and cursor; for gemini it runs outside agy's terminal sandbox, and agy asks once to start and once to finish a job (see the Gemini workers section). The Herdr env adapter
+`orch-signal` works for Claude, Codex, pi and cursor; gemini workers call it through `orch-signal-agy`, which runs outside agy's terminal sandbox without a prompt (see the Gemini workers section). The Herdr env adapter
 verifies the caller's process ancestry against live pane foreground processes,
 then reads the pane's workspace and its `owner` token. Inherited pane IDs only
 prioritize the lookup: cached shell environments and session IDs can belong to
@@ -32,6 +32,9 @@ Bash tool's `run_in_background`).
 workers run every `orch-signal` command as an escalated command, like
 `heavy-slot`. When a write or lock is denied, it exits 73 with
 `orch-signal: cannot write <dir> (sandbox?); run this command escalated`.
+
+Gemini workers call [`orch-signal-agy`](#orch-signal-agy) by its full path, not
+plain `orch-signal`, for `heartbeat`, `ask` and `done`.
 
 ```bash
 orch-signal heartbeat --new-job  # first command in every dispatched job
@@ -117,7 +120,7 @@ Codex has no automatic watcher usage sensor; its architect checks native context
 
 ## Gemini workers (agy)
 
-A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings, `--mode auto` and `--settings` (the sandbox paths below). Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, with no other arguments; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.
+A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings, `--mode auto` and `--settings` (the sandbox paths and one command rule, below). Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, with no other arguments; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.
 
 `--mode auto` is the safest mode in which a worker can still edit, test and commit. Per agy's docs (not run here), `--mode auto` auto-approves workspace file edits and runs terminal commands inside the terminal sandbox without prompting; a command that would leave the sandbox is automatically evaluated by agy itself, which lets safe, reversible ones through and prompts for irreversible or high-risk actions (destructive Git and file commands), unless the command matches an `allow` rule, which switches off that check. `--mode accept-edits` approves edits but still asks before every terminal command, so a worker cannot run tests or commits unattended; `--sandbox` alone (in the default mode) still asks before every edit. Auto mode turns the terminal sandbox on automatically, so `gemini-start.sh` passes no `--sandbox`. Auto mode needs the terminal sandbox and is not available for business or enterprise accounts; without it agy silently starts in default mode and asks before every edit, so a worker stalls — a gemini worker needs a personal account and a sandbox-capable host.
 
@@ -137,11 +140,13 @@ Merge this `permissions` object into `~/.gemini/antigravity-cli/settings.json`, 
 }
 ```
 
-An `allow` rule switches off Auto's check for every command it matches, and matching is by token prefix, so a flag cannot be excluded: `git fetch --upload-pack`, `git log|diff|show --output`, and `gh pr … --body-file` each run any program, write any path, or post a local file. No `command(...)` rule is shipped, so Auto's check sees every command that leaves the sandbox, including every `orch-signal` call; do not add `command(orch-signal)`, because orch-signal runs the program the caller's environment names (`ORCH_LOADER_PYTHON`, `ORCH_PYTHON3`, `PATH`). If a prompt stalls on an `orch-signal` call, the user approves that one call in the pane; no rule fixes it safely. Add a rule only after a prompt stalls a worker, knowing it removes the check for every form of that command. Do not edit agy's own settings files; a worker asks the user for the rules it needs. For `close_worker.py`, `herdr integration install antigravity-cli` supplies the fallback session id only when local agy conversation lookup cannot decide.
+An `allow` rule switches off Auto's check for every command it matches, and matching is by token prefix, so a flag cannot be excluded: `git fetch --upload-pack`, `git log|diff|show --output`, and `gh pr … --body-file` each run any program, write any path, or post a local file. One `command(...)` rule is shipped, for `orch-signal-agy` (below); Auto's check sees every other command that leaves the sandbox. Do not add `command(orch-signal)`, because orch-signal runs the program the caller's environment names (`ORCH_LOADER_PYTHON`, `ORCH_PYTHON3`, `PATH`). Add another rule only after a prompt stalls a worker, knowing it removes the check for every form of that command. Do not edit agy's own settings files; a worker asks the user for the rules it needs. For `close_worker.py`, `herdr integration install antigravity-cli` supplies the fallback session id only when local agy conversation lookup cannot decide.
+
+At any permission prompt from a gemini worker, the user presses "Yes, run command" only for a call they want, never an "always" option.
 
 ### Terminal sandbox paths
 
-agy's terminal sandbox blocks the user's home folder except a few caches, keeps `.git` read-only even in the workspace, and has no network or Unix sockets. `gemini-start.sh` passes `--settings` with `read_file(...)` and `write_file(...)` rules, which agy adds to the sandbox's read-only and read-write path lists for that session only; they are never written to agy's settings files, and your own `deny` rules still apply. `coordinator/agy-sandbox-settings.py` builds them; paths that do not exist are left out, and a symlinked path is granted at the link and its target.
+agy's terminal sandbox blocks the user's home folder except a few caches, keeps `.git` read-only even in the workspace, and has no network or Unix sockets. `gemini-start.sh` passes `--settings` with `read_file(...)` and `write_file(...)` rules, which agy adds to the sandbox's read-only and read-write path lists, and the one `command(...)` rule, all for that session only; they are never written to agy's settings files, and your own `deny` rules still apply. `coordinator/agy-sandbox-settings.py` builds them; paths that do not exist are left out, and a symlinked path is granted at the link and its target.
 
 | Rule | Path | For |
 |---|---|---|
@@ -155,10 +160,22 @@ agy's terminal sandbox blocks the user's home folder except a few caches, keeps 
 
 Sandbox limit: a file that only a repo's own `.git/config` includes gets no read rule, so repo config cannot choose which home files the sandbox reads; sandboxed git exits 128 on such an include when the sandbox blocks the file.
 
-Any sandboxed command of a gemini worker can read those files and change any file in its report folder and in the slot folder, including `.lock`, `.ids`, `.notes` and `.events`; the watcher turns `.events` lines into feed lines, and some reach the Coordinator. Exception: when the heavy-slot dir is `~/.claude/worker-reports`, a folder inside it or a folder above it, the slot dir's write rule covers that part of `worker-reports` too. Otherwise the rest of `~/.claude/worker-reports`, including the `machine-rules.md` link whose text goes into every worker brief, gets no write rule. A report path outside the report folder gets agy's "outside workspace" prompt. Commands that cannot work inside the sandbox leave it through Auto's check: `orch-signal` (herdr socket), `git commit` and `git push` (`.git`), `gh`, `github-write` and anything else that needs the network or a Unix socket, such as `herdr` and `git ls-remote`. The plugin rule `rules/orch-agy-sandbox.md` tells the worker to run them with `BypassSandbox: true` on the first try.
+Any sandboxed command of a gemini worker can read those files and change any file in its report folder and in the slot folder, including `.lock`, `.ids`, `.notes` and `.events`; the watcher turns `.events` lines into feed lines, and some reach the Coordinator. Exception: when the heavy-slot dir is `~/.claude/worker-reports`, a folder inside it or a folder above it, the slot dir's write rule covers that part of `worker-reports` too. Otherwise the rest of `~/.claude/worker-reports`, including the `machine-rules.md` link whose text goes into every worker brief, gets no write rule. A report path outside the report folder gets agy's "outside workspace" prompt. Commands that cannot work inside the sandbox leave it through Auto's check: `git commit` and `git push` (`.git`), `gh`, `github-write` and anything else that needs the network or a Unix socket, such as `herdr` and `git ls-remote`. The plugin rule `rules/orch-agy-sandbox.md` tells the worker to run them with `BypassSandbox: true` on the first try.
 
 agy reads global skills and rules only from `~/.gemini/config/`, not from `~/.claude` or `~/.agents/skills`. `install.sh` builds the plugin `~/.gemini/config/plugins/ai-agent-orchestration/` with the orch skills, your `~/.claude/CLAUDE.md` as `rules/AGENTS.md`, and each `~/.claude/rules/<name>.md` without `paths:` as an always-on include (see the [file table](installer.md#-files-linked-into-claude)), so a gemini worker gets the orch skills and your global rules in every repo. The plugin's `hooks.json` runs the [Bash guard](bash-guard.md) on every agy shell command and on text sent to a running command, so its rules apply to gemini workers too; agy 1.5.18 runs it from this plugin layout (a live run). `install.sh` also links `snippets/agy-sandbox.md` as `rules/orch-agy-sandbox.md`. `gemini-start.sh` refuses to start while `plugin.json`, `rules/AGENTS.md`, `rules/orch-agy-sandbox.md` or `hooks.json` is missing or dangling; run `install.sh`.
 
 Before the start, `gemini-start.sh` adds the resolved path of the pane's folder to `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json` (agy matches the exact path), so agy shows no trust prompt. It changes no other value, and refuses to start when that file is not a JSON object or `trustedWorkspaces` is not a list.
 
-agy loads a plugin rule through its link (a live worker followed `rules/orch-agy-sandbox.md`); loading the skills and expanding the includes is untested. `orch-signal` runs outside the sandbox, and Auto's check asks once for `orch-signal heartbeat --new-job` and once for `orch-signal done` per job ("writes a signal file outside the workspace"); the user presses "Yes, run command", never an "always" option.
+agy loads a plugin rule through its link (a live worker followed `rules/orch-agy-sandbox.md`); loading the skills and expanding the includes is untested.
+
+### `orch-signal-agy`
+
+Auto's check prompts for a plain `orch-signal` call ("writes a signal file outside the workspace"). `install.sh` links `orch-signal-agy` to `~/.local/bin`, and the session's `--settings` holds `command(<home>/.local/bin/orch-signal-agy)`, which lets a command starting with that exact path run, outside the sandbox too, without a prompt. `gemini-start.sh` refuses to start unless that path's symlinks end at its own checkout's wrapper (a hard link does not count) and the wrapper is executable, or when the path holds a space.
+
+The wrapper:
+
+- accepts only `heartbeat [--new-job]`, `ask --question <text> --options <list> [--timeout <whole seconds>]` and `done --outcome succeeded|failed --report <path> --summary <text>`, in that flag order; anything else, or a text, list or path value that starts with `-`, exits 2 with a reason that repeats no argument.
+- runs the `orch-signal` beside its own file, with the arguments unchanged.
+- starts it in `/` with an empty environment plus a fixed `PATH` (system, Homebrew, then `~/.local/bin`), `HOME` taken from the path it was started as and a fixed `LANG=en_US.UTF-8`; it copies the caller's `TMPDIR`, `HERDR_ENV`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID` and `HERDR_SOCKET_PATH`. It drops `HERDR_PANE_ID`, which `orch-signal` prints back, so the pane is found by process ancestry. An exported `ORCH_CONFIG` does not reach it: it reads `~/.claude/orchestration.toml`.
+
+Redirect limit: the wrapper cannot stop a shell redirect on the allowed prefix, because the shell creates the target file before the wrapper runs.

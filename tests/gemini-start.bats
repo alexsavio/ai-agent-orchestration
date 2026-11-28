@@ -37,6 +37,9 @@ SH
   printf 'rules\n' >"$HOME/.claude/CLAUDE.md"
   ln -s "$HOME/.claude/CLAUDE.md" "$PLUGIN/rules/AGENTS.md"
   printf 'sandbox\n' >"$PLUGIN/rules/orch-agy-sandbox.md"
+  WRAPPER="$HOME/.local/bin/orch-signal-agy"
+  mkdir -p "$HOME/.local/bin"
+  ln -s "$ROOT/orch-signal-agy" "$WRAPPER"
 }
 
 # allow_rules: the permissions.allow entries of the --settings JSON in the agent start call, one per line.
@@ -173,7 +176,93 @@ teardown() {
   ! has_rule "write_file($HOME/.claude/worker-reports)" || false
   [ -d "$REPORTS" ]
   [ -d "$HOME/.claude/heavy-slots" ]
-  ! allow_rules | grep -qvE '^(read_file|write_file)\(/' || false
+  [ "$(allow_rules | grep -vE '^(read_file|write_file)\(/')" = "command($WRAPPER)" ]
+}
+
+@test "a start through the installed coordinator link finds the checkout's wrapper" {
+  mkdir -p "$HOME/.claude/coordinator/watchers"
+  for f in gemini-start.sh agy-sandbox-settings.py watchers/coord-lib.sh; do
+    ln -s "$ROOT/coordinator/$f" "$HOME/.claude/coordinator/$f"
+  done
+  run "$HOME/.claude/coordinator/gemini-start.sh" w1 pane1 worker "$REPORTS"
+  [ "$status" -eq 0 ]
+  has_rule "command($WRAPPER)"
+}
+
+@test "relative launcher links, started from another folder, find the checkout's wrapper" {
+  mkdir -p "$HOME/.claude/coordinator/watchers" "$TMP/elsewhere"
+  ln -s "$ROOT" "$HOME/checkout"
+  for f in agy-sandbox-settings.py watchers/coord-lib.sh; do
+    ln -s "$ROOT/coordinator/$f" "$HOME/.claude/coordinator/$f"
+  done
+  ln -s ../../checkout/coordinator/gemini-start.sh "$HOME/.claude/coordinator/gemini-start.sh"
+  cd "$TMP/elsewhere"
+  run "$HOME/.claude/coordinator/gemini-start.sh" w1 pane1 worker "$REPORTS"
+  [ "$status" -eq 0 ]
+  has_rule "command($WRAPPER)"
+}
+
+# checkout_copy: a private checkout holding what gemini-start.sh runs, with the wrapper linked to it.
+checkout_copy() {
+  mkdir "$TMP/checkout"
+  cp -R "$ROOT/coordinator" "$ROOT/lib" "$ROOT/orch-signal-agy" "$TMP/checkout/"
+  ln -sfn "$TMP/checkout/orch-signal-agy" "$WRAPPER"
+}
+
+@test "a wrapper that is not executable is refused" {
+  checkout_copy
+  chmod -x "$TMP/checkout/orch-signal-agy"
+  run "$TMP/checkout/coordinator/gemini-start.sh" w1 pane1 worker "$REPORTS"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"$WRAPPER is not executable"*"run install.sh"* ]] || false
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a hard link to the checkout's wrapper is refused" {
+  checkout_copy
+  rm "$WRAPPER"
+  ln "$TMP/checkout/orch-signal-agy" "$WRAPPER"
+  run "$TMP/checkout/coordinator/gemini-start.sh" w1 pane1 worker "$REPORTS"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"$WRAPPER is missing or is not this checkout's wrapper"* ]] || false
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a wrapper link that reaches a hard link of the wrapper is refused" {
+  checkout_copy
+  mkdir "$TMP/other"
+  ln "$TMP/checkout/orch-signal-agy" "$TMP/other/orch-signal-agy"
+  ln -sfn "$TMP/other/orch-signal-agy" "$WRAPPER"
+  run "$TMP/checkout/coordinator/gemini-start.sh" w1 pane1 worker "$REPORTS"
+  [ "$status" -eq 1 ]
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a home folder with a space is refused" {
+  export HOME="$TMP/a home"
+  mv "$TMP/home" "$HOME"
+  ln -sfn "$HOME/.claude/CLAUDE.md" "$HOME/.gemini/config/plugins/ai-agent-orchestration/rules/AGENTS.md"
+  run "$SCRIPT" w1 pane1 worker "$HOME/.claude/worker-reports/arch"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"holds a space"* ]] || false
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a missing orch-signal-agy link is refused" {
+  rm "$WRAPPER"
+  run "$SCRIPT" w1 pane1 worker "$REPORTS"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"$WRAPPER is missing or is not this checkout's wrapper"*"run install.sh"* ]] || false
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "another program at the orch-signal-agy path is refused" {
+  rm "$WRAPPER"
+  printf '#!/bin/sh\n' >"$WRAPPER"
+  chmod +x "$WRAPPER"
+  run "$SCRIPT" w1 pane1 worker "$REPORTS"
+  [ "$status" -eq 1 ]
+  [ ! -e "$HERDR_CALLS" ]
 }
 
 # writable <path>: a write_file rule names the path or a folder above it.

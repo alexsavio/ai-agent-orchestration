@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the agy --settings JSON of read_file/write_file rules for a worker whose folder is --cwd.
+"""Print the agy --settings JSON for a worker whose folder is --cwd: sandbox paths and one command rule.
 
 Read: the orch checkout, each --read, the paths git_config_files lists, the pane's git common dir.
 """
@@ -102,8 +102,8 @@ def grant(rules, action, path):
             rules.append(rule)
 
 
-def settings(cwd, reads, writes):
-    """The settings object: permissions.allow holding read_file/write_file rules only."""
+def settings(cwd, reads, writes, wrapper):
+    """The settings object: read_file/write_file rules and one command rule, for `wrapper`."""
     rules = []
     orch_repo = Path(os.path.realpath(__file__)).parent.parent
     for path in [str(orch_repo), *reads, *git_config_files(cwd)]:
@@ -113,6 +113,7 @@ def settings(cwd, reads, writes):
         grant(rules, "read_file", common)
     for path in writes:
         grant(rules, "write_file", path)
+    rules.append(f"command({wrapper})")
     return {"permissions": {"allow": rules}}
 
 
@@ -121,10 +122,11 @@ def main():
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--read", action="append", default=[])
     parser.add_argument("--write", action="append", default=[])
+    parser.add_argument("--signal-wrapper", required=True)
     args = parser.parse_args()
     print(
         json.dumps(
-            settings(args.cwd, args.read, args.write),
+            settings(args.cwd, args.read, args.write, args.signal_wrapper),
             separators=(",", ":"),
         )
     )
