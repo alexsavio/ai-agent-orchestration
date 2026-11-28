@@ -18,7 +18,7 @@ A repo key in the global file (except the two `review.*` keys above), a global k
 
 With the herdr env, `prefix+shift+s` opens a popup titled "Settings Orchestrator" that edits the global file. `herdr.settings_popup = false` plus a run of `install.sh` removes the key and the plugin; `python3 ~/.claude/coordinator/settings-view.py` runs the same editor in any terminal.
 
-It lists every setting the global file accepts, by its full key on one of six tabs, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The `update` tab holds no settings (see [Update from the popup](#-update-from-the-popup)). The last tab, `advanced`, shows the path of the settings file, then the `install` settings.
+It lists every setting the global file accepts by its short name, such as `codex_worker`, on one of six tabs, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The `update` tab holds no settings (see [Update from the popup](#-update-from-the-popup)). The last tab, `advanced`, shows the path of the settings file, then the `install` settings.
 
 | Tab | Sections |
 |---|---|
@@ -39,7 +39,7 @@ For a setting that is not a list, Enter edits the value inside its row: Enter sa
 | text and numbers | Enter, type, Enter. Ctrl-U clears the field |
 | other lists | Enter, then `a` add, Enter edit, `x` delete, `J`/`K` move, `s` save |
 
-`u` writes the default. `/` filters by key across all tabs and groups the matches by tab name; clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter, then closes the popup; `q` closes it from the main list. Clicking a row selects it; clicking its value does what Enter does.
+`u` writes the default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups the matches by tab name; clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter, then closes the popup; `q` closes it from the main list. Clicking a row selects it; clicking its value does what Enter does.
 
 - A value is checked before it is written: its type, its allowed values, and that the whole file still loads. The popup also checks number ranges (finite and not negative; `audit.page_prs` and `audit.page_nodes` 1-100; `alerts.escalate_ratio` above 1; `workers.wait_repeat_s` at least 60; `host.pressure_min_pct` and `recycle.pct` at most 100; `heavy_slots.max`, `audit.packs_max`, `audit.worktrees_max`, `legacy.scans_max`, `legacy.reads_max` and `workers.ask_timeout_s` at least 1) and refuses control characters.
 - Only the changed value is rewritten. Comments, other lines, line endings, the file mode and a symlink stay. Comments inside a multi-line list you change move above its key. A key written in a form that cannot be changed in place (such as an inline table) is refused; edit it by hand.

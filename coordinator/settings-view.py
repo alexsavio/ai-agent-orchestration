@@ -148,8 +148,8 @@ TABLE_ORDER = [table for _, tables in TABS for table in tables]
 FIELD_MAX = 4096
 LIST_MAX = 200
 FILTER_MAX = 64
-# "> ", the longest key and two spaces come before a value.
-VALUE_COLUMN = max(len(x.key) for x in orch_settings.listed("global")) + 5
+# "> ", the longest setting name and two spaces come before a value.
+VALUE_COLUMN = max(len(x.name) for x in orch_settings.listed("global")) + 5
 FIELD_ROOM = 20
 REFRESH_S = 3
 BROKEN_FILE = "Fix the settings file first."
@@ -676,7 +676,7 @@ class App:
         if field and field.entry == len(items):
             items.append("")
         picked = field.entry if field else editor.index
-        lines, focus = [editor.setting.key], 0
+        lines, focus = [editor.setting.name], 0
         for index, item in enumerate(items):
             tick = ""
             if editor.checks:
@@ -713,7 +713,7 @@ class App:
             if picked:
                 focus = len(lines)
             rows[len(lines)] = index
-            label = f"{'>' if picked else ' '} {setting.key} "
+            label = f"{'>' if picked else ' '} {setting.name} "
             label = f"{label:<{VALUE_COLUMN - 1}}"
             if picked and self.field:
                 text = self.editing_row(label, width)
