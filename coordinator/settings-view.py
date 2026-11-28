@@ -14,6 +14,7 @@ import feed_attach  # noqa: E402
 import orch_settings  # noqa: E402
 import popup_terminal  # noqa: E402
 import todo_popup  # noqa: E402
+import update_check  # noqa: E402
 from popup_terminal import ESCAPES, fit, split_input  # noqa: E402
 from reminder_picker import RESET, cells, wrap  # noqa: E402
 
@@ -131,7 +132,6 @@ APPLIES = {
     "herdr.todo_pane": COORDINATOR_PANE,
 }
 
-TITLE = "Settings Orchestrator"
 # Every section of the schema is on exactly one tab.
 TABS = (
     ("Models", ("providers", "models", "pi")),
@@ -139,8 +139,11 @@ TABS = (
     ("GitHub", ("pr", "pr_tabs", "audit", "legacy")),
     ("Watchers", ("watchers", "alerts", "hog", "host")),
     ("Herdr", ("herdr", "user_todo", "user_questions", "remote_control")),
-    ("Install", ("install",)),
+    ("Update", ()),
+    ("Advanced", ("install",)),
 )
+UPDATE_TAB, ADVANCED_TAB = len(TABS) - 2, len(TABS) - 1
+ACTIVE_TAB = "\033[1;48;5;141;38;5;16m"
 TABLE_ORDER = [table for _, tables in TABS for table in tables]
 FIELD_MAX = 4096
 LIST_MAX = 200
@@ -149,10 +152,13 @@ FILTER_MAX = 64
 VALUE_COLUMN = max(len(x.key) for x in orch_settings.listed("global")) + 5
 FIELD_ROOM = 20
 REFRESH_S = 3
+BROKEN_FILE = "Fix the settings file first."
 ENV_NOTE = "Only this editor's environment is visible; a variable exported elsewhere is not shown."
 MAIN_HINT = (
     "←→ tab · ↑↓ select · Enter edit · u default · a Apply · / filter · Esc/q close"
 )
+UPDATE_HINT = "←→ tab · a Apply · / filter · Esc/q close"
+OFFER_HINT = "u Update now · " + UPDATE_HINT
 SENT = "Sent to the Coordinator"
 LIST_HINT = "Enter edit · a add · x delete · J/K move · s save · Esc discard"
 CHECK_HINT = "↑↓ select · space tick · s save · Esc discard"
@@ -248,8 +254,10 @@ class Editor:
 class App:
     """Screen state, driven by feed(), lone_escape() and tick(); needs no terminal."""
 
-    def __init__(self, environ, out, size, feed=feed_attach.FEED):
+    def __init__(self, environ, out, size, feed=feed_attach.FEED, updates=None):
         self.environ, self.out, self.size = environ, out, size
+        self.updates = updates or update_check.Updater()
+        self.on_update, self.shown_update = False, None
         self.feed_path, self.unapplied = Path(feed), []
         self.closing = False
         self.buf, self.status, self.error = "", "", ""
@@ -342,6 +350,35 @@ class App:
             return
         self.unapplied, self.status = [], SENT
 
+    # --- update ---
+
+    def update_open(self):
+        return self.tab == UPDATE_TAB and not self.searching()
+
+    def clone(self):
+        """The folder install.sh keeps up to date: the environment, the file, the default."""
+        setting = orch_settings.BY_KEY["install.repo_path"]
+        path = self.environ.get(setting.env, self.value(setting))
+        return os.path.expanduser(path or "~/.claude/ai-agent-orchestration")
+
+    def clone_unknown(self):
+        """True when the file does not load and the environment does not name the clone."""
+        setting = orch_settings.BY_KEY["install.repo_path"]
+        return bool(self.error) and setting.env not in self.environ
+
+    def offered(self):
+        return self.updates.offer and not self.clone_unknown()
+
+    def update_state(self):
+        return list(self.updates.lines), self.updates.offer
+
+    def watch_update(self):
+        """Checks once each time the update tab comes into view."""
+        opened = self.update_open() and not self.clone_unknown()
+        if opened and not self.on_update:
+            self.updates.check(self.clone())
+        self.on_update = opened
+
     # --- input ---
 
     def current(self):
@@ -366,6 +403,13 @@ class App:
                 self.tab = tab_of(chosen)
             self.rows = [x for x in self.settings if tab_of(x) == self.tab]
         self.selected = self.rows.index(chosen) if chosen in self.rows else 0
+
+    def close_filter(self):
+        """Ends the search; the update tab stays when no filter text picked a match."""
+        if self.tab == UPDATE_TAB and not self.filter:
+            self.rows = []
+        self.filtering, self.filter = False, ""
+        self.apply_filter()
 
     def change(self, action):
         """Enter, space or u on the selected setting."""
@@ -491,7 +535,10 @@ class App:
             self.editor_key(token)
         elif self.filtering:
             if token in ("\r", "\n"):
-                self.filtering = False
+                if self.filter:
+                    self.filtering = False
+                else:
+                    self.close_filter()
             elif token in ("\x7f", "\b"):
                 self.filter = self.filter[:-1]
             elif len(token) == 1 and token.isprintable():
@@ -513,6 +560,10 @@ class App:
             self.closing = True
         elif token == "a":
             self.send_apply()
+        elif token == "u" and self.update_open():
+            self.load()
+            if not self.clone_unknown():
+                self.updates.update(self.clone())
         else:
             action = {
                 "\r": "enter",
@@ -529,8 +580,7 @@ class App:
         elif self.editor:
             self.editor, self.status = None, "list changes discarded"
         elif self.filtering or self.filter:
-            self.filtering, self.filter = False, ""
-            self.apply_filter()
+            self.close_filter()
         else:
             self.closing = True
 
@@ -570,7 +620,8 @@ class App:
         )
         if stale:
             self.load()
-        if stale or size != self.shown_size:
+        self.updates.poll()
+        if stale or size != self.shown_size or self.update_state() != self.shown_update:
             self.shown_size = size
             self.render()
 
@@ -596,19 +647,21 @@ class App:
         return clean(text) + ("" if setting in self.values else "  default")
 
     def tab_bar(self, width):
-        """The tab names and the line under the active one."""
+        """The tab names, the active one filled, and the rule under them."""
         chosen = self.current()
         active = tab_of(chosen) if self.searching() and chosen else self.tab
         first = 0
         while True:
-            names, start = "", 0
+            names, used, end = "", 0, 0
             for index, (name, _) in enumerate(TABS[first:], first):
+                label = f" {name.lower()} "
+                used += 1 + len(label)
                 if index == active:
-                    start = len(names) + 1
-                names += f"  {name} "
-            end = start + len(TABS[active][0]) + 2
+                    end = used
+                    label = f"{ACTIVE_TAB}{label}{RESET}"
+                names += f" {label}"
             if end <= width or first == active:
-                return [names, " " * start + "━" * (end - start)]
+                return [names, "─" * width]
             first += 1
 
     def editing_row(self, label, width):
@@ -643,7 +696,14 @@ class App:
         """The scrolling lines, the line to keep visible and {line: row index}."""
         if self.editor:
             return self.editor_body(width)
+        if self.update_open():
+            shown = [BROKEN_FILE] if self.clone_unknown() else self.updates.lines
+            text = [row for x in shown for row in wrap(clean(x), width)]
+            return text, 0, {}
         lines, rows, focus = [], {}, 0
+        if self.tab == ADVANCED_TAB and not self.searching():
+            lines = wrap(f"Settings file: {clean(self.path)}", width)
+            lines.append("")
         group = None
         for index, setting in enumerate(self.rows):
             if self.searching() and tab_of(setting) != group:
@@ -675,11 +735,14 @@ class App:
         if setting:
             help_rows += wrap(clean(setting.doc), width)[:3]
             help_rows += wrap(f"Applies: {APPLIES[setting.key]}", width)[:2]
-        help_rows += wrap(ENV_NOTE, width)[:2]
+        if not self.update_open():
+            help_rows += wrap(ENV_NOTE, width)[:2]
         if self.field:
             hint = FIELD_HINT if self.field.entry is None else ENTRY_HINT
         elif self.editor:
             hint = CHECK_HINT if self.editor.checks else LIST_HINT
+        elif self.update_open():
+            hint = OFFER_HINT if self.offered() else UPDATE_HINT
         else:
             hint = MAIN_HINT
         hints = [f"\033[2m{row}{RESET}" for row in wrap(hint, width)[:2]]
@@ -691,11 +754,12 @@ class App:
         return (lines + help_rows[:spare] + hints)[:limit]
 
     def render(self):
+        self.watch_update()
+        self.updates.poll()
+        self.shown_update = self.update_state()
         size = self.size()
         width, height = size.columns or 80, size.lines or 24
-        head = [f"{TITLE}  {clean(self.path)}"]
-        if self.error:
-            head += wrap(clean(self.error), width)[:4]
+        head = wrap(clean(self.error), width)[:4] if self.error else []
         head += self.tab_bar(width)
         if self.searching():
             head.append(
@@ -706,6 +770,8 @@ class App:
         footer = self.footer(width, max(0, room - 3))
         room = max(1, room - len(footer))
         above = 1 if room > 1 else 0
+        if self.tab == ADVANCED_TAB and focus < room:
+            self.top = 0
         if focus < self.top + above:
             self.top = max(0, focus - above)
         elif focus >= self.top + room:
@@ -742,11 +808,15 @@ def main():
     if "--open-popup" in sys.argv[1:]:
         return todo_popup.open_popup()
     popup = "--popup" in sys.argv[1:]
-    popup_terminal.serve(
-        lambda out: App(os.environ, out, os.get_terminal_size),
-        popup,
-        stop,
-    )
+    updates = update_check.Updater()
+    try:
+        popup_terminal.serve(
+            lambda out: App(os.environ, out, os.get_terminal_size, updates=updates),
+            popup,
+            stop,
+        )
+    finally:
+        updates.close()
 
 
 if __name__ == "__main__":
