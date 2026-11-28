@@ -350,8 +350,8 @@ not busy. See [waiting settings and snapshot limits](../../docs/watchers.md#-wor
 `orch.coord-watcher-audit` runs `coord-audit-watch.sh` every 1800 seconds
 on macOS and Linux, sharing `prod-context/` and the inbox notifier. Thirty minutes
 keeps GitHub cost modest; the workers service detects agent blockers every minute.
-Watcher default intervals and per-mode heartbeat grace share WATCH_TIMING in
-watchers.py. Audit heartbeat staleness starts at 4500 seconds, allowing a full 1800-second
+Watcher default intervals and per-mode heartbeat grace share `WATCH_TIMING` in
+`watch_timing.py`. Audit heartbeat staleness starts at 4500 seconds, allowing a full 1800-second
 soft pass budget plus its 1800-second interval and 15 minutes of slack. Other modes retain their 900-second threshold.
 
 The audit uses ORCH_PR_AUTHOR, the repos of the open work (see docs/watchers.md), optional ORCH_PR_SINCE,

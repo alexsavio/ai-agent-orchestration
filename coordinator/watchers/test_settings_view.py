@@ -83,6 +83,13 @@ class ViewCase(IsolatedTestCase):
             lambda: self.size,
             feed=self.feed,
             updates=self.updater(),
+            doctor=unittest.mock.Mock(
+                lines=lambda: ["Doctor checks"],
+                hint=lambda: "Doctor",
+                key=lambda *_: False,
+                escape=lambda: False,
+                scroll=0,
+            ),
         )
         app.tick()
         return app
@@ -164,8 +171,9 @@ TABS = [
     ("GitHub", ("pr", "pr_tabs", "audit", "legacy")),
     ("Watchers", ("watchers", "alerts", "hog", "host")),
     ("Herdr", ("herdr", "user_todo", "user_questions", "remote_control")),
+    ("Doctor", ()),
     ("Update", ()),
-    ("Advanced", ("install",)),
+    ("Advanced", ("install", "doctor")),
 ]
 
 
@@ -173,7 +181,7 @@ class TabTest(ViewCase):
     def tab_names(self):
         return [name.lower() for name, _ in TABS]
 
-    def test_there_are_seven_tabs_in_order(self):
+    def test_the_tabs_are_in_order(self):
         self.assertEqual(list(self.view.TABS), TABS)
 
     def test_every_section_of_the_schema_is_on_exactly_one_tab(self):
@@ -347,6 +355,52 @@ class AdvancedTabTest(ViewCase):
         self.keys(app, LEFT, LEFT, "/", *"herdr.todo_pane", ENTER, ESC)
         self.assertEqual(self.active(), "herdr")
         self.assertEqual(app.rows[app.selected].key, "herdr.todo_pane")
+
+
+class DoctorScrollTest(ViewCase):
+    def doctor_app(self):
+        app = self.app()
+        panel = self.view.doctor_tab.DoctorTab(self.env)
+        self.addCleanup(panel.close)
+        app.doctor = panel
+        app.on_doctor = True
+        app.show_tab(self.view.DOCTOR_TAB)
+        self.size = Size(28, 11)
+        return app, panel
+
+    def test_each_arrow_scrolls_one_display_row(self):
+        app, panel = self.doctor_app()
+        with patch.object(
+            panel, "lines", return_value=[f"line {i}" for i in range(20)]
+        ):
+            app.render()
+            self.keys(app, DOWN)
+            self.assertEqual(app.top, 1)
+            for _ in range(30):
+                self.keys(app, DOWN)
+            bottom = app.top
+            self.keys(app, UP)
+            self.assertEqual(app.top, bottom - 1)
+
+    def test_model_selection_stays_visible_after_wrapping(self):
+        app, panel = self.doctor_app()
+        long_model = "long-model-name-" * 4
+        panel.results = {
+            "models": self.view.doctor_tab.doctor.Result(
+                False,
+                "suggestions",
+                changes=[
+                    {
+                        "key": f"models.pick{i}",
+                        "current": long_model,
+                        "model": long_model + "2",
+                    }
+                    for i in range(4)
+                ],
+            )
+        }
+        self.keys(app, "m", DOWN, DOWN)
+        self.assertIn("> models.pick2", self.frame())
 
 
 class UpdateKeyTest(ViewCase):

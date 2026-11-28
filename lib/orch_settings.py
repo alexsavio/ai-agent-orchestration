@@ -123,6 +123,21 @@ DEFAULT_PATH = [
 
 SETTINGS = [
     _g(
+        "doctor.ai",
+        "ORCH_DOCTOR_AI",
+        "bool",
+        True,
+        "Enable Ask AI in the Doctor tab and orch-doctor --ai",
+    ),
+    _g(
+        "doctor.timeout_s",
+        "ORCH_DOCTOR_TIMEOUT_S",
+        "int",
+        60,
+        "Maximum seconds for the Claude advice request",
+        minimum=1,
+    ),
+    _g(
         "pr.author",
         "ORCH_PR_AUTHOR",
         "str",

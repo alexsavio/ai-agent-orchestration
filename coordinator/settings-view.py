@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "watchers"))
 sys.path.insert(0, str(ROOT.parent / "lib"))
+import doctor_tab  # noqa: E402
 import feed_attach  # noqa: E402
 import orch_settings  # noqa: E402
 import popup_terminal  # noqa: E402
@@ -39,6 +40,8 @@ def _applies(when, *keys):
 APPLIES = {
     **_applies(
         RUN,
+        "doctor.ai",
+        "doctor.timeout_s",
         "heavy_slots.kill_grace",
         "heavy_slots.long_run",
         "models.pi_models",
@@ -139,10 +142,11 @@ TABS = (
     ("GitHub", ("pr", "pr_tabs", "audit", "legacy")),
     ("Watchers", ("watchers", "alerts", "hog", "host")),
     ("Herdr", ("herdr", "user_todo", "user_questions", "remote_control")),
+    ("Doctor", ()),
     ("Update", ()),
-    ("Advanced", ("install",)),
+    ("Advanced", ("install", "doctor")),
 )
-UPDATE_TAB, ADVANCED_TAB = len(TABS) - 2, len(TABS) - 1
+DOCTOR_TAB, UPDATE_TAB, ADVANCED_TAB = range(len(TABS) - 3, len(TABS))
 ACTIVE_TAB = "\033[1;48;5;141;38;5;16m"
 TABLE_ORDER = [table for _, tables in TABS for table in tables]
 FIELD_MAX = 4096
@@ -254,8 +258,12 @@ class Editor:
 class App:
     """Screen state, driven by feed(), lone_escape() and tick(); needs no terminal."""
 
-    def __init__(self, environ, out, size, feed=feed_attach.FEED, updates=None):
+    def __init__(
+        self, environ, out, size, feed=feed_attach.FEED, updates=None, doctor=None
+    ):
         self.environ, self.out, self.size = environ, out, size
+        self.doctor = doctor or doctor_tab.DoctorTab(environ)
+        self.on_doctor = False
         self.updates = updates or update_check.Updater()
         self.on_update, self.shown_update = False, None
         self.feed_path, self.unapplied = Path(feed), []
@@ -352,6 +360,9 @@ class App:
 
     # --- update ---
 
+    def doctor_open(self):
+        return self.tab == DOCTOR_TAB and not self.searching()
+
     def update_open(self):
         return self.tab == UPDATE_TAB and not self.searching()
 
@@ -405,8 +416,8 @@ class App:
         self.selected = self.rows.index(chosen) if chosen in self.rows else 0
 
     def close_filter(self):
-        """Ends the search; the update tab stays when no filter text picked a match."""
-        if self.tab == UPDATE_TAB and not self.filter:
+        """Keep the current special-purpose tab when the filter selected no setting."""
+        if self.tab in (UPDATE_TAB, DOCTOR_TAB) and not self.filter:
             self.rows = []
         self.filtering, self.filter = False, ""
         self.apply_filter()
@@ -544,6 +555,8 @@ class App:
             elif len(token) == 1 and token.isprintable():
                 self.filter = (self.filter + token)[:FILTER_MAX]
             self.apply_filter()
+        elif self.doctor_open() and self.doctor.key(token, self):
+            return
         elif token in ("up", "down"):
             step = -1 if token == "up" else 1
             self.selected = min(
@@ -575,6 +588,8 @@ class App:
                 self.change(action)
 
     def escape(self):
+        if self.doctor_open() and self.doctor.escape():
+            return
         if self.field:
             self.field = None
         elif self.editor:
@@ -621,7 +636,13 @@ class App:
         if stale:
             self.load()
         self.updates.poll()
-        if stale or size != self.shown_size or self.update_state() != self.shown_update:
+        doctor_changed = self.doctor.poll() if self.on_doctor else False
+        if (
+            doctor_changed
+            or stale
+            or size != self.shown_size
+            or self.update_state() != self.shown_update
+        ):
             self.shown_size = size
             self.render()
 
@@ -696,6 +717,13 @@ class App:
         """The scrolling lines, the line to keep visible and {line: row index}."""
         if self.editor:
             return self.editor_body(width)
+        if self.doctor_open():
+            lines, focus = [], None
+            for text in self.doctor.lines():
+                if self.doctor.mode == "models" and text.startswith("> "):
+                    focus = len(lines)
+                lines.extend(wrap(clean(text), width))
+            return lines, focus, {}
         if self.update_open():
             shown = [BROKEN_FILE] if self.clone_unknown() else self.updates.lines
             text = [row for x in shown for row in wrap(clean(x), width)]
@@ -735,12 +763,14 @@ class App:
         if setting:
             help_rows += wrap(clean(setting.doc), width)[:3]
             help_rows += wrap(f"Applies: {APPLIES[setting.key]}", width)[:2]
-        if not self.update_open():
+        if not self.update_open() and not self.doctor_open():
             help_rows += wrap(ENV_NOTE, width)[:2]
         if self.field:
             hint = FIELD_HINT if self.field.entry is None else ENTRY_HINT
         elif self.editor:
             hint = CHECK_HINT if self.editor.checks else LIST_HINT
+        elif self.doctor_open():
+            hint = self.doctor.hint()
         elif self.update_open():
             hint = OFFER_HINT if self.offered() else UPDATE_HINT
         else:
@@ -754,6 +784,9 @@ class App:
         return (lines + help_rows[:spare] + hints)[:limit]
 
     def render(self):
+        if self.doctor_open() and not self.on_doctor:
+            self.doctor.open()
+        self.on_doctor = self.doctor_open()
         self.watch_update()
         self.updates.poll()
         self.shown_update = self.update_state()
@@ -769,14 +802,18 @@ class App:
         room = max(1, height - 1 - len(head))
         footer = self.footer(width, max(0, room - 3))
         room = max(1, room - len(footer))
-        above = 1 if room > 1 else 0
-        if self.tab == ADVANCED_TAB and focus < room:
-            self.top = 0
-        if focus < self.top + above:
-            self.top = max(0, focus - above)
-        elif focus >= self.top + room:
-            self.top = focus - room + 1
-        self.top = max(0, min(self.top, len(body) - room))
+        if focus is None:
+            self.doctor.scroll = max(0, min(self.doctor.scroll, len(body) - room))
+            self.top = self.doctor.scroll
+        else:
+            above = 1 if room > 1 else 0
+            if self.tab == ADVANCED_TAB and focus < room:
+                self.top = 0
+            if focus < self.top + above:
+                self.top = max(0, focus - above)
+            elif focus >= self.top + room:
+                self.top = focus - room + 1
+            self.top = max(0, min(self.top, len(body) - room))
         window = body[self.top : self.top + room]
         self.hits = {
             len(head) + line - self.top + 1: index
@@ -809,13 +846,17 @@ def main():
         return todo_popup.open_popup()
     popup = "--popup" in sys.argv[1:]
     updates = update_check.Updater()
+    doctor = doctor_tab.DoctorTab(os.environ)
     try:
         popup_terminal.serve(
-            lambda out: App(os.environ, out, os.get_terminal_size, updates=updates),
+            lambda out: App(
+                os.environ, out, os.get_terminal_size, updates=updates, doctor=doctor
+            ),
             popup,
             stop,
         )
     finally:
+        doctor.close()
         updates.close()
 
 

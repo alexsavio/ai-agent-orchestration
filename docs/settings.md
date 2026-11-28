@@ -18,16 +18,18 @@ A repo key in the global file (except the two `review.*` keys above), a global k
 
 With the herdr env, `prefix+shift+s` opens a popup titled "Settings Orchestrator" that edits the global file. `herdr.settings_popup = false` plus a run of `install.sh` removes the key and the plugin; `python3 ~/.claude/coordinator/settings-view.py` runs the same editor in any terminal.
 
-It lists every setting the global file accepts by its short name, such as `codex_worker`, on one of six tabs, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The `update` tab holds no settings (see [Update from the popup](#-update-from-the-popup)). The last tab, `advanced`, shows the path of the settings file, then the `install` settings.
+It lists every setting the global file accepts by its short name, such as `codex_worker`, on one of six tabs, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The Doctor and Update tabs show diagnostics and actions. The last tab, Advanced, shows the settings file path followed by the `install` and `doctor` settings.
 
 | Tab | Sections |
 |---|---|
-| Models | `providers`, `models` |
-| Workers | `workers`, `recycle`, `heavy_slots`, `review` |
+| Models | `providers`, `models`, `pi` |
+| Workers | `workers`, `recycle`, `heavy_slots`, `review`, `guard`, `focus` |
 | GitHub | `pr`, `pr_tabs`, `audit`, `legacy` |
 | Watchers | `watchers`, `alerts`, `hog`, `host` |
 | Herdr | `herdr`, `user_todo`, `user_questions`, `remote_control` |
-| Advanced | `install` |
+| Doctor | [Doctor checks and advice](#doctor) |
+| Update | [Orchestrator updates](#-update-from-the-popup) |
+| Advanced | `install`, `doctor` |
 
 For a setting that is not a list, Enter edits the value inside its row: Enter saves, Esc cancels. A list opens its own list editor, where `s` saves. An on/off setting or a fixed set of values shows `‹ value ›`, and ← and → change it.
 
@@ -39,9 +41,9 @@ For a setting that is not a list, Enter edits the value inside its row: Enter sa
 | text and numbers | Enter, type, Enter. Ctrl-U clears the field |
 | other lists | Enter, then `a` add, Enter edit, `x` delete, `J`/`K` move, `s` save |
 
-`u` writes the default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups the matches by tab name; clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter, then closes the popup; `q` closes it from the main list. Clicking a row selects it; clicking its value does what Enter does.
+On a selected setting, `u` writes its default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups the matches by tab name; clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter, then closes the popup; `q` closes it from the main list. Clicking a row selects it; clicking its value does what Enter does.
 
-- A value is checked before it is written: its type, its allowed values, and that the whole file still loads. The popup also checks number ranges (finite and not negative; `audit.page_prs` and `audit.page_nodes` 1-100; `alerts.escalate_ratio` above 1; `workers.wait_repeat_s` at least 60; `host.pressure_min_pct` and `recycle.pct` at most 100; `heavy_slots.max`, `audit.packs_max`, `audit.worktrees_max`, `legacy.scans_max`, `legacy.reads_max` and `workers.ask_timeout_s` at least 1) and refuses control characters.
+- A value is checked before it is written: its type, its allowed values, and that the whole file still loads. The popup also checks number ranges (finite and not negative; `audit.page_prs` and `audit.page_nodes` 1-100; `alerts.escalate_ratio` above 1; `workers.wait_repeat_s` at least 60; `host.pressure_min_pct` and `recycle.pct` at most 100; `heavy_slots.max`, `audit.packs_max`, `audit.worktrees_max`, `legacy.scans_max`, `legacy.reads_max`, `workers.ask_timeout_s` and `doctor.timeout_s` at least 1) and refuses control characters.
 - Only the changed value is rewritten. Comments, other lines, line endings, the file mode and a symlink stay. Comments inside a multi-line list you change move above its key. A key written in a form that cannot be changed in place (such as an inline table) is refused; edit it by hand.
 - A file that does not load is shown with its error and is not edited. A missing default file is created from the example on the first change; a missing `ORCH_CONFIG` file is an error.
 - A setting overridden by an `ORCH_*` variable shows that value and cannot be changed. The editor sees only its own environment (in the popup, the one Herdr runs it in): a variable exported in another shell or service is not shown.
@@ -61,7 +63,7 @@ Each time the `update` tab opens, it runs `git fetch` in the background in the c
 - `An update is already running.` while an update, started from this or another popup, has not finished.
 - `Fix the settings file first.` when the settings file does not load and `ORCH_REPO_PATH` is not set. Nothing is checked or updated until it loads.
 
-When an update is available, `u` runs `git pull --ff-only` in the clone and then its `./install.sh`, and shows `Updated` or the error in one line. It never forces, resets or stashes. On every other tab, and on filter matches, `u` writes the default. The update runs in its own session with no terminal, so `install.sh` asks no questions.
+When an update is available, `u` runs `git pull --ff-only` in the clone and then its `./install.sh`, and shows `Updated` or the error in one line. It never forces, resets or stashes. On Doctor, `u` previews pending tool updates. On a selected setting, including filter matches, `u` writes its default. The update runs in its own session with no terminal, so `install.sh` asks no questions.
 
 A lock file in the clone's git directory allows one update per clone. Closing the popup stops a check that is still running; a started update keeps going.
 
@@ -94,10 +96,20 @@ A family left out is never started: the installer does not ask for its models, a
 
 `[providers] claude` lists the Claude worker tiers the architects may start: `haiku`, `sonnet`, `opus`, `fable` (the default is all four). Only these names, at least one; anything else stops with an `ERROR:`. The architects pick Claude tiers only from the list, and `orch-settings` prints it as `ORCH_CLAUDE_TIERS`. The Coordinator and architect models are their own settings.
 
+## Doctor
+
+Run `./orch-doctor` from a checkout, or `orch-doctor` after installation. It prints a line for each check. Exit status 0 means all checks passed, 1 means a problem was found, and 2 means the doctor failed. Use `--json` for scripts. The Doctor tab runs the same checks in the background when opened. Its install check runs `git fetch` in the configured clone. The watcher check reads producer heartbeats.
+
+The model checks use the Claude and Codex CLI catalogs and the model listings of enabled providers. Each suggestion names the setting and reason. For a configured scalar model with no environment override, press **m**, select the change and press **Enter** to save it to the global file. Suggestions for lists such as `models.pi_models` and for environment overrides appear as text. The checks also compare installed tools against their release sources. Press **u** to preview the exact update commands and **Enter** to run the batch. Herdr uses handoff. The batch runs sequentially, continues when the popup closes, and gives each command ten minutes. Press **l** to read output and exit statuses, including after reopening the popup.
+
+Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the first enabled Claude worker tier and the configured worker effort. The request contains check outcomes, numeric settings, and enumerated choices. Free-text settings are represented by whether they are configured. Paths, slot notes, binding files and raw command output stay local. Set `doctor.ai = false` to disable the request. `doctor.timeout_s` defaults to 60 seconds.
+
 ## Global settings
 
 | Key | Variable | Default | Meaning |
 |---|---|---|---|
+| `doctor.ai` | `ORCH_DOCTOR_AI` | `true` | Enable Ask AI in the Doctor tab and orch-doctor --ai |
+| `doctor.timeout_s` | `ORCH_DOCTOR_TIMEOUT_S` | `60` | Maximum seconds for the Claude advice request |
 | `pr.author` | `ORCH_PR_AUTHOR` | empty | GitHub login whose open PRs the audit watches in the repos of the open workspaces ("@me" works); required by the audit watcher |
 | `pr.since` | `ORCH_PR_SINCE` | empty | Only PRs updated on or after this date (YYYY-MM-DD); empty means no date filter |
 | `pr.bot_reviewer_login` | `ORCH_BOT_REVIEWER_LOGIN` | empty | Optional bot whose "Needs a closer look" review raises a COPILOT line; empty disables bot-review events |
