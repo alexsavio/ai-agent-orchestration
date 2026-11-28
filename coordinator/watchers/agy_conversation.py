@@ -1,4 +1,4 @@
-"""Resolve an agy conversation from its recorded workspace URI."""
+"""Resolve and read agy conversations."""
 
 import os
 import sqlite3
@@ -8,6 +8,11 @@ from urllib.parse import unquote, urlsplit
 
 STORE = Path.home() / ".gemini/antigravity-cli/conversations"
 MAX_DEPTH = 32
+
+
+def database(identifier, store=STORE):
+    """The normalized conversation database path for ``identifier``."""
+    return Path(store) / f"{uuid.UUID(identifier)}.db"
 
 
 class TooDeep(Exception):
@@ -93,6 +98,67 @@ def conversation_data(database):
         ]
     finally:
         connection.close()
+
+
+def protobuf_fields(data):
+    """Yield length-delimited protobuf fields from one message."""
+    if not isinstance(data, bytes):
+        raise ValueError("step payload is not a blob")
+    offset = 0
+    while offset < len(data):
+        key, offset = varint(data, offset)
+        wire = key & 7
+        if wire == 0:
+            _, offset = varint(data, offset)
+        elif wire == 1:
+            offset += 8
+        elif wire == 2:
+            length, offset = varint(data, offset)
+            end = offset + length
+            if end > len(data):
+                raise ValueError("truncated protobuf field")
+            yield key >> 3, data[offset:end]
+            offset = end
+        elif wire == 5:
+            offset += 4
+        else:
+            raise ValueError("unsupported protobuf wire type")
+        if offset > len(data):
+            raise ValueError("truncated protobuf field")
+
+
+def transcript(identifier, store=STORE):
+    """Read agy's user and assistant messages for one conversation."""
+    try:
+        conversation = database(identifier, store)
+        if conversation.is_symlink() or not conversation.is_file():
+            raise OSError("conversation database is unavailable")
+        connection = sqlite3.connect(
+            conversation.resolve().as_uri() + "?mode=ro", timeout=0.1, uri=True
+        )
+        try:
+            rows = connection.execute(
+                "SELECT step_payload FROM steps ORDER BY idx"
+            ).fetchall()
+        finally:
+            connection.close()
+        messages = []
+        for (payload,) in rows:
+            for kind, body in protobuf_fields(payload):
+                if kind in (19, 20):
+                    text = dict(protobuf_fields(body)).get(2 if kind == 19 else 1)
+                    if text is not None:
+                        messages.append(
+                            {
+                                "role": "user" if kind == 19 else "assistant",
+                                "content": text.decode(),
+                            }
+                        )
+        if not messages:
+            raise ValueError("conversation has no user or assistant messages")
+        return messages
+    except (OSError, sqlite3.Error, UnicodeError, ValueError) as error:
+        raise ValueError(f"agy conversation cannot read: {error}") from error
 
 
 def resolve(folder, store=STORE):

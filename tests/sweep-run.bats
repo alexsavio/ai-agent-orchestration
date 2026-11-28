@@ -259,7 +259,7 @@ r=json.load(open(p)); r["validator_ids"]=["forged"]
 open(p,"w").write(json.dumps(r))' "$TMP/record.json"
   run --separate-stderr "$ROOT/orch-sweep-record" check --record "$TMP/record.json" --head "$HEAD_SHA" --exact --session worker-session
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *'validator forged is no supported Claude or Codex'* ]]
+  [[ "$stderr" == *'validator forged is no supported Claude or Codex subagent transcript of session'* ]]
 }
 
 @test "codex agents run in a read-only sandbox with the schema" {

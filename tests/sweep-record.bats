@@ -17,6 +17,7 @@ setup() {
   REC="$TMP/record.json"
   SESSION=11111111-2222-3333-4444-555555555555
   export CLAUDE_CONFIG_DIR="$TMP/claude" CODEX_HOME="$TMP/codex"
+  export AGY_CONVERSATIONS_DIR="$TMP/agy"
 }
 
 teardown() {
@@ -47,6 +48,34 @@ codex_agent() {
   printf '{"type":"session_meta","payload":{"id":"child-thread-id","source":{"subagent":{"thread_spawn":{"parent_thread_id":"%s","agent_path":"%s"}}}}}\n' \
     "$2" "$1" >"$dir/rollout-2026-11-06T10-00-00-$thread_id.jsonl"
   printf '%s\n' '{"type":"event_msg","payload":{"type":"agent_message","encrypted_content":"gAAAA..."}}' >>"$dir/rollout-2026-11-06T10-00-00-$thread_id.jsonl"
+}
+
+# agy_agent <id> [brief]: an agy conversation transcript.
+agy_agent() {
+  mkdir -p "$AGY_CONVERSATIONS_DIR"
+  python3 - "$AGY_CONVERSATIONS_DIR/$1.db" "${2:-finalize-sweep validator $HEAD_SHA
+session: $SESSION}" <<'PY'
+import sqlite3, sys
+
+def field(number, value):
+    def varint(number):
+        out = bytearray()
+        while True:
+            byte = number & 127
+            number >>= 7
+            out.append(byte | (128 if number else 0))
+            if not number:
+                return bytes(out)
+    value = value if isinstance(value, bytes) else value.encode()
+    return varint(number << 3 | 2) + varint(len(value)) + value
+
+database, brief = sys.argv[1:]
+connection = sqlite3.connect(database)
+connection.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)")
+connection.execute("INSERT INTO steps VALUES (0, ?)", (field(19, field(2, brief)),))
+connection.commit()
+connection.close()
+PY
 }
 
 check() {
@@ -184,6 +213,59 @@ check() {
   [ "$status" -eq 0 ]
 }
 
+@test "an agy conversation transcript that names the head passes" {
+  local id=11111111-1111-1111-1111-111111111111
+  agy_agent "$id"
+  record 2 "[\"$id\"]"
+  check
+  [ "$status" -eq 0 ]
+  [ "$output" = "OK: $REC covers $HEAD_SHA" ]
+}
+
+@test "an agy transcript without a validator brief fails clearly" {
+  local id=11111111-1111-1111-1111-111111111111
+  agy_agent "$id" "ordinary task"
+  record 2 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"brief must include finalize-sweep validator"* ]]
+}
+
+@test "an agy transcript from another session fails" {
+  local id=11111111-1111-1111-1111-111111111111
+  agy_agent "$id"
+  record 2 "[\"$id\"]"
+  SESSION_ARG=99999999-9999-9999-9999-999999999999 check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"the line session: 99999999-9999-9999-9999-999999999999" ]]
+}
+
+@test "an agy transcript cannot bind a session in prose or as a prefix" {
+  local id=11111111-1111-1111-1111-111111111111
+  agy_agent "$id" "finalize-sweep validator $HEAD_SHA
+note: worker $SESSION asked
+session: ${SESSION}0"
+  record 2 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator $id brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "an agy transcript with a NULL payload fails cleanly" {
+  local id=11111111-1111-1111-1111-111111111111
+  agy_agent "$id"
+  python3 - "$AGY_CONVERSATIONS_DIR/$id.db" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as connection:
+    connection.execute("UPDATE steps SET step_payload = NULL")
+PY
+  record 2 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"agy conversation cannot read: step payload is not a blob"* ]]
+  [[ "$stderr" != *"Traceback"* ]]
+}
+
 @test "a Codex validator path must name the swept head" {
   codex_agent /root/correctness "$SESSION"
   record 2 '["/root/correctness"]'
@@ -196,7 +278,7 @@ check() {
   record 2 '["ghost"]'
   check
   [ "$status" -eq 1 ]
-  [ "$stderr" = "ERROR: $REC: validator ghost is no supported Claude or Codex subagent transcript of session $SESSION; Pi and Cursor validators are unsupported" ]
+  [ "$stderr" = "ERROR: $REC: validator ghost is no supported Claude or Codex subagent transcript or agy conversation of session $SESSION; Pi and Cursor validators are unsupported" ]
 }
 
 @test "a transcript of another session fails" {
@@ -204,7 +286,7 @@ check() {
   record 2 '["a1b2c3"]'
   SESSION_ARG=other-session check
   [ "$status" -eq 1 ]
-  [ "$stderr" = "ERROR: $REC: validator a1b2c3 is no supported Claude or Codex subagent transcript of session other-session; Pi and Cursor validators are unsupported" ]
+  [ "$stderr" = "ERROR: $REC: validator a1b2c3 is no supported Claude or Codex subagent transcript or agy conversation of session other-session; Pi and Cursor validators are unsupported" ]
 }
 
 @test "a Codex rollout spawned by another thread fails" {
@@ -221,7 +303,7 @@ check() {
   record 2 "[\"$id\"]"
   check
   [ "$status" -eq 1 ]
-  [ "$stderr" = "ERROR: $REC: validator $id is no supported Claude or Codex subagent transcript of session $SESSION; Pi and Cursor validators are unsupported" ]
+  [ "$stderr" = "ERROR: $REC: validator $id is no supported Claude or Codex subagent transcript or agy conversation of session $SESSION; Pi and Cursor validators are unsupported" ]
 }
 
 @test "a Claude SHA outside the validator brief fails" {

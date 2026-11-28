@@ -15,6 +15,9 @@ import tempfile
 import zlib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from coordinator.watchers import agy_conversation
+
 SHA = re.compile(r"[0-9a-f]{40}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 CODEX_PATH = re.compile(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
@@ -465,6 +468,15 @@ def codex_session_transcripts(agent_id):
     return matches
 
 
+def agy_session_transcript(agent_id):
+    """The messages of the agy conversation with this id."""
+    return agy_conversation.transcript(agent_id, agy_store())
+
+
+def agy_store():
+    return os.environ.get("AGY_CONVERSATIONS_DIR") or agy_conversation.STORE
+
+
 def message_text(content):
     if isinstance(content, str):
         return content
@@ -619,15 +631,34 @@ def transcript_problem(
         candidates.extend(
             ("Codex", found, False) for found in codex_transcripts(session, agent_id)
         )
+        try:
+            found = agy_session_transcript(agent_id)
+        except ValueError as error:
+            found = None
+            try:
+                database = agy_conversation.database(agent_id, agy_store())
+            except ValueError:
+                database = None
+            if database and database.exists():
+                return f"{path}: {kind} {agent_id} transcript cannot read: {error}"
+        if found:
+            candidates.append(("Agy", found, False))
     if not candidates:
-        return f"{path}: {kind} {agent_id} is no supported Claude or Codex subagent transcript of session {session}; Pi and Cursor validators are unsupported"
+        families = "Claude or Codex subagent transcript"
+        if record is None:
+            families += " or agy conversation"
+        return f"{path}: {kind} {agent_id} is no supported {families} of session {session}; Pi and Cursor validators are unsupported"
     committed = git("show", "-s", "--format=%ct", swept)
     if committed is None:
         return f"{path}: git cannot read the commit time of {swept}"
     newest_problem, newest_mtime = None, float("-inf")
     for family, found, persisted in candidates:
         try:
-            mtime = os.path.getmtime(found)
+            mtime = os.path.getmtime(
+                agy_conversation.database(agent_id, agy_store())
+                if family == "Agy"
+                else found
+            )
             if mtime < int(committed):
                 issue = f"{path}: {kind} {agent_id} was written before commit {swept}"
             elif family == "Codex" and not persisted and CODEX_PATH.fullmatch(agent_id):
@@ -650,15 +681,18 @@ def transcript_problem(
                 )
                 issue = f"{path}: {kind} {agent_id}: {reason}" if reason else None
             else:
-                with open(found, encoding="utf-8") as handle:
-                    first = next(
-                        (
-                            json.loads(line).get("message", {}).get("content", "")
-                            for line in handle
-                            if json.loads(line).get("type") == "user"
-                        ),
-                        "",
-                    )
+                if family == "Agy":
+                    first = initial_user_message(found)
+                else:
+                    with open(found, encoding="utf-8") as handle:
+                        first = next(
+                            (
+                                json.loads(line).get("message", {}).get("content", "")
+                                for line in handle
+                                if json.loads(line).get("type") == "user"
+                            ),
+                            "",
+                        )
                 text = (
                     "".join(
                         block.get("text", "")
@@ -668,12 +702,19 @@ def transcript_problem(
                     if isinstance(first, list)
                     else first
                 )
+                required = f"{VALIDATOR_MARKER} and name {swept}"
+                if family == "Agy":
+                    required += f" and the line session: {session}"
                 issue = (
                     None
                     if isinstance(text, str)
                     and VALIDATOR_MARKER in text
                     and swept in text
-                    else f"{path}: {kind} {agent_id} brief must include {VALIDATOR_MARKER} and name {swept}"
+                    and (
+                        family != "Agy"
+                        or re.search(rf"(?m)^session: {re.escape(session)}$", text)
+                    )
+                    else f"{path}: {kind} {agent_id} brief must include {required}"
                 )
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             issue = f"{path}: {kind} {agent_id} transcript cannot read: {error}"
