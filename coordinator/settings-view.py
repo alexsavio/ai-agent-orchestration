@@ -66,6 +66,8 @@ APPLIES = {
         "models.codex_worker",
         "models.codex_smart",
         "models.codex_smart_reasoning_effort",
+        "models.codex_worker_reasoning_effort",
+        "models.codex_review_reasoning_effort",
         "models.pi_worker",
         "models.pi_smart",
         "models.cursor_worker",

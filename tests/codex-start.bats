@@ -10,6 +10,7 @@ setup() {
   export HERDR_CALLS="$TMP/herdr.calls"
   export ORCH_CONFIG="$TMP/orchestration.toml"
   unset ORCH_CODEX_WORKER_MODEL ORCH_CODEX_SMART_MODEL
+  unset ORCH_CODEX_WORKER_REASONING_EFFORT ORCH_CODEX_REVIEW_REASONING_EFFORT
   mkdir -p "$HOME" "$TMP/bin"
   printf '[models]\ncodex_worker = "worker-model"\ncodex_smart = "smart-model"\n' >"$ORCH_CONFIG"
   cat >"$TMP/bin/herdr" <<'SH'
@@ -23,10 +24,10 @@ teardown() {
   rm -rf "$TMP"
 }
 
-@test "the worker tier starts Codex with hook trust bypassed on the worker model" {
+@test "the worker tier starts Codex with hook trust bypassed at medium reasoning effort" {
   run "$SCRIPT" w1 w1-p2 worker
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind codex --pane w1-p2 -- --no-daemon --dangerously-bypass-hook-trust --model worker-model -c allow_login_shell=false" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind codex --pane w1-p2 -- --no-daemon --dangerously-bypass-hook-trust --model worker-model -c allow_login_shell=false -c model_reasoning_effort=medium" ]
 }
 
 @test "the smart tier uses the smart model at medium reasoning effort" {
@@ -42,11 +43,22 @@ teardown() {
   [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind codex --pane w1-p2 -- --no-daemon --dangerously-bypass-hook-trust --model smart-model -c allow_login_shell=false -c model_reasoning_effort=high" ]
 }
 
-@test "the worker tier ignores the reasoning effort" {
-  printf '[models]\ncodex_worker = "worker-model"\ncodex_smart_reasoning_effort = "high"\n' >"$ORCH_CONFIG"
+@test "the worker tier passes its configured reasoning effort" {
+  printf '[models]\ncodex_worker = "worker-model"\ncodex_worker_reasoning_effort = "low"\n' >"$ORCH_CONFIG"
   run "$SCRIPT" w1 w1-p2 worker
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind codex --pane w1-p2 -- --no-daemon --dangerously-bypass-hook-trust --model worker-model -c allow_login_shell=false" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind codex --pane w1-p2 -- --no-daemon --dangerously-bypass-hook-trust --model worker-model -c allow_login_shell=false -c model_reasoning_effort=low" ]
+}
+
+@test "the reviewer tier passes its configured reasoning effort on both models" {
+  printf '\ncodex_review_reasoning_effort = "xhigh"\n' >>"$ORCH_CONFIG"
+  run "$SCRIPT" w1 w1-p2 reviewer
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind codex --pane w1-p2 -- --no-daemon --dangerously-bypass-hook-trust --model worker-model -c allow_login_shell=false -c model_reasoning_effort=xhigh" ]
+  rm "$HERDR_CALLS"
+  run "$SCRIPT" w1 w1-p2 smart-reviewer
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind codex --pane w1-p2 -- --no-daemon --dangerously-bypass-hook-trust --model smart-model -c allow_login_shell=false -c model_reasoning_effort=xhigh" ]
 }
 
 @test "a reasoning effort that is not one lowercase word is refused" {
@@ -73,10 +85,17 @@ teardown() {
   [ ! -e "$HERDR_CALLS" ]
 }
 
-@test "an unset model is refused" {
+@test "an unset model names the TOML key and environment variable for each tier" {
   printf '[models]\n' >"$ORCH_CONFIG"
-  run "$SCRIPT" w1 w1-p2 worker
-  [ "$status" -eq 1 ]
+  for tier in worker reviewer smart smart-reviewer; do
+    case "$tier" in
+      worker | reviewer) key=models.codex_worker variable=ORCH_CODEX_WORKER_MODEL ;;
+      smart | smart-reviewer) key=models.codex_smart variable=ORCH_CODEX_SMART_MODEL ;;
+    esac
+    run "$SCRIPT" w1 w1-p2 "$tier"
+    [ "$status" -eq 1 ]
+    [ "$output" = "codex-start.sh: set $key ($variable) in $ORCH_CONFIG" ]
+  done
   [ ! -e "$HERDR_CALLS" ]
 }
 

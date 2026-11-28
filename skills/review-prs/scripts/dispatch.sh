@@ -179,7 +179,7 @@ close_opened() {
 }
 
 for try in 1 2 3 4 5; do
-  herdr agent start "$agent" --kind codex --pane "$pane" -- --no-daemon --model "$model" --cd "$wt" -c project_doc_max_bytes=0 && break
+  herdr agent start "$agent" --kind codex --pane "$pane" -- --no-daemon --model "$model" --cd "$wt" -c project_doc_max_bytes=0 -c "model_reasoning_effort=${ORCH_CODEX_REVIEW_REASONING_EFFORT:-high}" && break
   [ "$try" = 5 ] && { echo "START FAILED"; close_opened; [ -n "$opened" ] || remove_worktree; release; exit 1; }
   sleep 3
 done

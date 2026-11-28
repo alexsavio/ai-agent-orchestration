@@ -134,7 +134,9 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 | `models.reviewer_effort` | `ORCH_REVIEWER_EFFORT` | empty | Claude effort level of Claude reviewers, passed as --effort at every start and recycle; empty passes no --effort, so the level saved in ~/.claude/settings.json or the model default applies, and a value overrides it |
 | `models.codex_worker` | `ORCH_CODEX_WORKER_MODEL` | `"<codex-worker-model>"` | Codex model for routine work; empty or a placeholder means codex_smart serves it too. With codex on, set at least one of the two |
 | `models.codex_smart` | `ORCH_CODEX_SMART_MODEL` | `"<codex-smart-model>"` | Codex model for hard work; empty or a placeholder means codex_worker serves it too. With codex on, set at least one of the two |
-| `models.codex_smart_reasoning_effort` | `ORCH_CODEX_SMART_REASONING_EFFORT` | `"medium"` | Reasoning effort for Codex smart starts and resumes: one lowercase word (such as low, medium or high), passed as -c model_reasoning_effort=<value>; the routine worker tier keeps Codex's default |
+| `models.codex_smart_reasoning_effort` | `ORCH_CODEX_SMART_REASONING_EFFORT` | `"medium"` | Reasoning effort for smart Codex worker starts and resumes: one lowercase word (such as low, medium or high), passed as -c model_reasoning_effort=<value> |
+| `models.codex_worker_reasoning_effort` | `ORCH_CODEX_WORKER_REASONING_EFFORT` | `"medium"` | Reasoning effort for routine Codex workers, passed as -c model_reasoning_effort=<value> |
+| `models.codex_review_reasoning_effort` | `ORCH_CODEX_REVIEW_REASONING_EFFORT` | `"high"` | Reasoning effort for Codex reviewers, passed as -c model_reasoning_effort=<value> |
 | `models.pi_worker` | `ORCH_PI_WORKER_MODEL` | empty | pi model for routine work as provider/model-id; empty means pi is not used on this machine |
 | `models.pi_smart` | `ORCH_PI_SMART_MODEL` | empty | pi model for hard work as provider/model-id; empty means pi is not used on this machine |
 | `models.pi_models` | `ORCH_PI_MODELS` | empty | More pi models as provider/model-id that the architect may pick per task, besides pi_worker and pi_smart; any of the three set turns pi on |

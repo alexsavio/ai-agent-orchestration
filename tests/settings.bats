@@ -64,12 +64,21 @@ ORCH_PATH=$HOME/bin:/usr/bin" ] || { echo "$output"; false; }
   printf '%s\n' "$output" | grep -qxF 'ORCH_BOT_REVIEWER_LOGIN='
 }
 
+@test "orch-settings prints the default Codex reviewer and worker efforts" {
+  unset ORCH_CONFIG
+  run python3 "$SETTINGS" print
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qxF 'ORCH_CODEX_REVIEW_REASONING_EFFORT=high'
+  printf '%s\n' "$output" | grep -qxF 'ORCH_CODEX_WORKER_REASONING_EFFORT=medium'
+}
+
 @test "an exported variable wins over the global file for every global setting" {
   every_value global >"$ORCH_CONFIG"
   run load_settings global
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | grep -c .)" -eq "$(python3 "$SETTINGS" keys "$ORCH_CONFIG" | wc -w)" ]
-  # The Claude effort settings accept only a level or empty, the Codex one a lowercase word; every other setting gets env-<NAME>.
+  # Claude effort settings accept a level or empty. Codex effort settings require a lowercase word.
+  # All remaining settings get env-<NAME>.
   exported_value() { case "$1" in ORCH_CODEX_SMART_REASONING_EFFORT) printf 'envword' ;; *_EFFORT) printf 'xhigh' ;; *) printf 'env-%s' "$1" ;; esac; }
   for name in $(python3 "$SETTINGS" keys "$ORCH_CONFIG"); do
     [[ "$output" != *"$name=$(exported_value "$name")"* ]]

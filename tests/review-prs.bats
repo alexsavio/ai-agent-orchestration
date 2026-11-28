@@ -238,6 +238,15 @@ fork_head_missing_from_pull_ref() {
   [ "$(dispatch_state)" = 'False "blocked"' ]
 }
 
+@test "dispatch passes the configured Codex review effort" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  export ORCH_CODEX_REVIEW_REASONING_EFFORT=xhigh
+  dispatch
+  [ "$status" -eq 0 ]
+  grep -qF -- '-c model_reasoning_effort=xhigh' "$TMP/review-herdr.calls"
+}
+
 @test "dispatch starts Codex on the configured worker model" {
   stub_review_tools
   : >"$TMP/none.toml"
