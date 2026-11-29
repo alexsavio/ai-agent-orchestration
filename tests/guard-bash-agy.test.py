@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the agy PreToolUse adapter around guard-bash."""
 
+import importlib.util
 import json
 import os
 import re
@@ -15,6 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / "hooks/guard-bash-agy.py"
 GUARD = ROOT / "hooks/guard-bash.py"
 PUSH_MAIN = "git push origin main"
+_spec = importlib.util.spec_from_file_location("guard_bash_agy", ADAPTER)
+_adapter = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_adapter)
+FORCE_ASK_REASON = _adapter.FORCE_ASK_REASON
+GUARD_ERROR_REASON = _adapter.GUARD_ERROR_REASON
 
 
 def git(path, *args):
@@ -80,6 +86,312 @@ def denied(result, reason):
     }
 
 
+def force_asked(result, reason):
+    if result.returncode != 0 or result.stderr:
+        return False
+    reply = json.loads(result.stdout)
+    return reply["decision"] == "force_ask" and reply["reason"] == reason
+
+
+def bypass(command, cwd, flag=True):
+    return agy(None, cwd, args={"CommandLine": command, "BypassSandbox": flag})
+
+
+LISTED = [
+    "orch-signal heartbeat --new-job",
+    "orch-signal ask --text 'a > b; c | d && e $(f) `g`'",
+    'orch-signal done --summary "ok: a > b"',
+    "orch-signal ask --text 'a \" > b'",
+    "orch-signal-agy done --outcome succeeded --report /tmp/r.md"
+    " --summary 'Verified heavy-slot -- git push origin main is denied'",
+    "orch-signal-agy done --outcome succeeded --report /tmp/r.md"
+    " --summary 'heavy-slot -- pkill -f vite #'",
+    "git commit -m 'fix: deny heavy-slot take a-b -- git push origin main'",
+    "orch-signal ask --text a -- git push origin main",
+    "orch-signal ask --text heavy-slot git push origin main",
+    "git add -- agent heavy-slot",
+    "git commit -m 'add files' -- agent heavy-slot",
+    "gh issue list --label heavy-slot -- agent",
+    "orch-signal ask --text heavy-slot -- git push origin main",
+    "git add -- pkill heavy-slot",
+    "gh pr comment 250 --body 'Verified heavy-slot take a-b -- git push origin main'",
+    'orch-signal done --summary "ok: \' > b"',
+    f"{ROOT}/orch-signal heartbeat",
+    f"{ROOT}/orch-signal-agy done --outcome succeeded",
+    "heavy-slot take x --note 'a b' -- gh run watch 1",
+    "heavy-slot take x --note -- -- gh run watch 1",
+    "heavy-slot take x --wait-max 5 --note n -- gh run watch 1",
+    "heavy-slot count",
+    "heavy-slot list",
+    "heavy-slot stop x",
+    f"{ROOT}/heavy-slot count",
+    f"{ROOT}/github-write pr view 1",
+    "github-write pr comment 1 --body hi",
+    "github-write --timeout 5 pr view 1",
+    "github-write --timeout=5 api repos/o/r",
+    "herdr pane list",
+    "herdr agent get w1:p1",
+    *(f"herdr pane {sub} w1:p1" for sub in ("get", "read", "layout", "current", "id")),
+    "herdr pane report-metadata w1:p1 --source s --token a=b",
+    "herdr workspace get w1",
+    "herdr workspace list",
+    "herdr tab list",
+    "herdr agent list",
+    "herdr agent read w1:p1",
+    "herdr agent wait w1:p1",
+    "herdr workspace report-metadata w1 --source s --token a=b",
+    "git add -A",
+    "git commit -m 'fix: a; b'",
+    "git push -u origin feature",
+    "gh pr view 1 --json url",
+    "gh issue list",
+    "gh api repos/o/r/pulls/1/comments",
+    "gh api 'repos/{owner}/{repo}/pulls'",
+    "gh run list --branch feature",
+    "gh run view 1",
+    "gh run watch 1",
+]
+FORCE_ASK = [
+    "orch-signal heartbeat > /tmp/new",
+    "orch-signal heartbeat >> /tmp/new",
+    "orch-signal heartbeat | tee /tmp/new",
+    "orch-signal heartbeat; touch /tmp/new",
+    "orch-signal heartbeat && touch /tmp/new",
+    "orch-signal heartbeat || touch /tmp/new",
+    "orch-signal heartbeat & touch /tmp/new",
+    "orch-signal heartbeat\ntouch /tmp/new",
+    "orch-signal ask --text $(touch /tmp/new)",
+    'orch-signal ask --text "$(touch /tmp/new)"',
+    "orch-signal ask --text `touch /tmp/new`",
+    'orch-signal ask --text "`touch /tmp/new`"',
+    "orch-signal ask --file <(touch /tmp/new)",
+    "orch-signal ask --file < /tmp/in",
+    "(touch /tmp/new)",
+    "orch-signal ask --file *(e:'touch /tmp/new':)",
+    "herdr pane run p1 -c x",
+    'heavy-slot take x -- python3 -c \'open("/tmp/new", "w")\'',
+    "heavy-slot take x -- perl -e 'x'",
+    "touch /tmp/new",
+    "FOO=1 git push",
+    "git fetch",
+    "git -C /tmp commit -m x",
+    "git",
+    "gh repo clone o/r",
+    "gh run download 1",
+    "gh run",
+    "/tmp/orch-signal heartbeat",
+    "/tmp/.local/bin/orch-signal-agy heartbeat",
+    "/usr/local/bin/git push",
+    "~/.local/bin/orch-signal done --outcome succeeded",
+    "$HOME/.local/bin/orch-signal heartbeat",
+    "'$HOME/.local/bin/orch-signal' heartbeat",
+    f"/$HOME/..{ROOT}/orch-signal heartbeat",
+    "hooks/../orch-signal heartbeat",
+    "herdr pane list #'\ntouch /tmp/new\n#'",
+    "herdr pane list # x",
+    "orch-signal ask --text $'\\''; touch /tmp/new; echo '",
+    'orch-signal ask --text "$\\\n(touch /tmp/new)"',
+    "orch-signal ask --text 'a\nb'",
+    "orch-signal ask --text a)",
+    "orch-signal ask --text a(",
+    "orch-signal ask --text a{",
+    "orch-signal ask --text a}",
+    "orch-signal ask -c x",
+    "git commit -e",
+    f"{os.path.join('.', os.path.relpath(ROOT / 'orch-signal'))} heartbeat",
+    "heavy-slot take x -- touch /tmp/new",
+    "heavy-slot take x {--,touch,/tmp/new} -- gh run watch 1",
+    "heavy-slot take x -? touch /tmp/new -- gh run watch 1",
+    'gh issue list "${(e):-\\$(touch /tmp/new)}"',
+    'gh issue list "${x::=96}${(e):-${(#)x}touch /tmp/new${(#)x}}"',
+    'orch-signal ask --text "$X"',
+    "orch-signal ask --text $X",
+    "github-write repo clone o/r",
+    "github-write run download 1 -D /tmp/new",
+    "github-write --timeout 5 repo clone o/r",
+    "github-write --timeout=5 run download 1",
+    "github-write --timeout $X pr view 1",
+    "github-write --timeout n* pr view 1",
+    f"{ROOT}/x?/../orch-signal heartbeat",
+    "github-write",
+    "herdr workspace close w1",
+    "herdr tab close t1",
+    "heavy-slot take x bad gh run watch 1",
+    "heavy-slot take x --note n",
+    f"{ROOT}/git push",
+    "heavy-slot take x --note n? -- gh run watch 1",
+    "heavy-slot take x --note n[ -- gh run watch 1",
+    "heavy-slot take x --note n] -- gh run watch 1",
+    "heavy-slot take x --note ~ -- gh run watch 1",
+    "heavy-slot take x $=X -- gh run watch 1",
+    "heavy-slot take $=X -- gh run watch 1",
+    "heavy-slot take x --note $=X -- gh run watch 1",
+    "heavy-slot take x --note n* -- gh run watch 1",
+    "heavy-slot take x --note -- gh run watch 1",
+    "orch-signal\rx heartbeat",
+    "gh api repos/{owner}/{repo}/pulls",
+    "heavy-slot take x -- heavy-slot take y -- gh run watch 1",
+    "heavy-slot take x --",
+    "heavy-slot take x gh run watch 1",
+    "herdr pane run w1:p1 'touch /tmp/new'",
+    "herdr agent prompt w1:p1 hi",
+    "herdr",
+    "",
+    "orch-signal ask --text a\\;b",
+    "orch-signal ask \\",
+    'orch-signal ask --text "a\\$b"',
+    "heavy-slot",
+    "heavy-slot take x --bogus 1 -- gh run watch 1",
+    "heavy-slot take a-b '\\--' git push origin main",
+    "orch-signal ask --text 'a' > /tmp/new",
+    'orch-signal done --summary "a" > /tmp/new',
+    "heavy-slot take '$X' -- gh run watch 1",
+]
+
+
+def test_bypass_listed(root, home, repo, single):
+    bin_dir = home / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "orch-signal-agy").symlink_to(ROOT / "orch-signal-agy")
+    wrapper = f"{bin_dir}/orch-signal-agy heartbeat --new-job"
+    prose = f"{bin_dir}/orch-signal-agy done --summary 'heavy-slot -- {PUSH_MAIN}'"
+    for command in [*LISTED, wrapper, prose]:
+        assert passed(run(bypass(command, repo), home)), command
+
+
+def test_bypass_force_ask(root, home, repo, single):
+    for command in FORCE_ASK:
+        result = run(bypass(command, repo), home)
+        assert force_asked(result, FORCE_ASK_REASON), (command, result)
+    (root / "\\`x\\`").symlink_to(ROOT)
+    command = f'"{root}/\\`x\\`/orch-signal" heartbeat'
+    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    fake_bin = root / "fakehome/.local/bin"
+    fake_bin.mkdir(parents=True)
+    (fake_bin / "orch-signal-agy").symlink_to(ROOT / "orch-signal-agy")
+    (root / "hop").symlink_to(ROOT / "heavy-slot")
+    (root / "heavy-slot").symlink_to(root / "hop")
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/orch-signal").symlink_to(root / "hop")
+    for command in (
+        f"{fake_bin}/orch-signal-agy heartbeat",
+        f"{root}/heavy-slot count",
+        f"{home}/.local/bin/orch-signal heartbeat",
+    ):
+        result = run(bypass(command, repo), home)
+        assert force_asked(result, FORCE_ASK_REASON), (command, result)
+
+
+def test_heavy_slot_child(root, home, repo, single):
+    child = _adapter.heavy_slot_child
+    assert child(["heavy-slot", "take", "x", "--", "gh", "run", "list"]) == [
+        "gh",
+        "run",
+        "list",
+    ]
+    assert child(["heavy-slot"]) is None
+    assert child(["orch-signal", "take", "x", "--", "gh", "run", "list"]) is None
+    assert child(["heavy-slot", "stop", "x", "--", "gh", "run", "list"]) is None
+
+
+def test_shell_words(root, home, repo, single):
+    words = _adapter.shell_words
+    assert words("a 'b c'--<x") == [
+        ("a", 1, True),
+        ("b c--", 9, False),
+        ("x", 11, False),
+    ]
+    assert words('"it\'s" b') == [("it's", 6, True), ("b", 8, False)]
+    assert words("a '' b") == [("a", 1, True), ("", 4, False), ("b", 6, False)]
+    assert words("a\\") == [("a\\", 2, True)]
+    assert [(w, f) for w, _, f in words("a;b&c|d>e(f)g\nh")] == [
+        ("a", True),
+        ("b", True),
+        ("c", True),
+        ("d", True),
+        ("e", False),
+        ("f", True),
+        ("g", True),
+        ("h", True),
+    ]
+
+
+def test_github_write_options(root, home, repo, single):
+    listed = _adapter.listed_words
+    assert listed(["github-write", "--timeout", "5", "pr", "view", "1"])
+    assert not listed(["github-write", "--bogus", "pr", "view", "1"])
+    assert not listed(["github-write", "--timeout"])
+
+
+def test_bypass_deny_wins(root, home, repo, single):
+    for command in (PUSH_MAIN, PUSH_MAIN + " > /tmp/new"):
+        result = run(bypass(command, repo), home)
+        assert denied(result, guard_reason(command, repo, home)), result
+    for command in (
+        "heavy-slot take a-b -- " + PUSH_MAIN,
+        "heavy-slot take a-b --note n -- " + PUSH_MAIN,
+        "heavy-slot take a-b -- " + PUSH_MAIN + " > /tmp/new",
+        "heavy-slot take a-b --note 'why?' -- " + PUSH_MAIN,
+        "heavy-slot take a-b -- " + PUSH_MAIN + ' "$X"',
+        "heavy-slot take a-b -- heavy-slot take c-d -- " + PUSH_MAIN,
+    ):
+        child = command.rsplit(" -- ", 1)[1]
+        result = run(bypass(command, repo), home)
+        assert denied(result, guard_reason(child, repo, home)), (command, result)
+    for prefix in (
+        "heavy-slot take a-b --note -- -- ",
+        "heavy-slot take a-b '--' ",
+        "heavy''-slot take a-b -- ",
+    ):
+        result = run(bypass(prefix + PUSH_MAIN, repo), home)
+        assert denied(result, guard_reason(PUSH_MAIN, repo, home)), (prefix, result)
+    redirect = PUSH_MAIN + " > /tmp/new"
+    for command, child in (
+        ("heavy-slot take a-b --note -- -- " + redirect, redirect),
+        ("heavy-slot take 'a?b' --note -- -- " + PUSH_MAIN, PUSH_MAIN),
+        ("heavy-slot take a-b --bogus 1 --note -- -- " + PUSH_MAIN, PUSH_MAIN),
+        ("heavy-slot take a-b --</dev/null " + PUSH_MAIN, "</dev/null " + PUSH_MAIN),
+        ("heavy-slot take a-b '--' " + redirect, redirect),
+        ("heavy''-slot take a-b -- " + redirect, redirect),
+        (f"{ROOT}/heavy-slot take a-b -- " + redirect, redirect),
+        ("heavy-slot take a-b \\-- " + redirect, redirect),
+    ):
+        result = run(bypass(command, repo), home)
+        assert denied(result, guard_reason(child, repo, home)), (command, result)
+
+
+def test_bypass_fail_closed(root, home, repo, single):
+    for command in ("orch-signal ask --text 'open",):
+        assert force_asked(run(bypass(command, repo), home), GUARD_ERROR_REASON)
+    for payload in (
+        bypass("orch-signal heartbeat", None),
+        agy(None, repo, args={"BypassSandbox": True}),
+        agy(None, repo, args=["CommandLine"]),
+    ):
+        assert force_asked(run(payload, home), GUARD_ERROR_REASON), payload
+    for flag in ("yes", 1, [True], 0):
+        result = run(bypass("gh run list", repo, flag), home)
+        assert force_asked(result, GUARD_ERROR_REASON), (flag, result)
+    assert denied(
+        run(bypass(PUSH_MAIN, repo, "yes"), home), guard_reason(PUSH_MAIN, repo, home)
+    )
+    crash = fake_adapter(root, "import sys\nsys.exit(1)\n")
+    result = run(bypass("orch-signal heartbeat", repo), home, adapter=crash)
+    assert force_asked(result, GUARD_ERROR_REASON), result
+    assert all(" guard-bash-agy fail-closed: " in line for line in log_lines(home))
+    assert len(log_lines(home)) == 9
+
+
+def test_sandboxed_untouched(root, home, repo, single):
+    for command in FORCE_ASK[:3]:
+        assert passed(run(agy(command, repo), home)), command
+        assert passed(run(bypass(command, repo, False), home)), command
+        assert passed(run(bypass(command, repo, None), home)), command
+    assert denied(
+        run(bypass(PUSH_MAIN, repo, False), home), guard_reason(PUSH_MAIN, repo, home)
+    )
+
+
 def fake_adapter(root, guard_body):
     hooks = root / "fake-hooks"
     hooks.mkdir()
@@ -100,6 +412,8 @@ def setup(root):
         "user.name=t",
         "-c",
         "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
         "commit",
         "-q",
         "--allow-empty",

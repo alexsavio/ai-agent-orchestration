@@ -50,6 +50,18 @@ refused_and_alive() {
   kill -0 "$FAKE_PID"
 }
 
+@test "a chain of symlinks to heavy-slot loads the checkout's library" {
+  ln -s "$HELPER" "$TMP/hop"
+  ln -s "$TMP/hop" "$TMP/heavy-slot"
+  mkdir -p "$TMP/coordinator/watchers"
+  # shellcheck disable=SC2016 # The fake library expands $TEST_ROOT when it runs.
+  echo 'touch "$TEST_ROOT/fake-lib-loaded"' >"$TMP/coordinator/watchers/coord-lib.sh"
+  run "$TMP/heavy-slot" count
+  [ "$status" -eq 0 ]
+  [ "$output" = 0 ]
+  [ ! -e "$TMP/fake-lib-loaded" ]
+}
+
 @test "a missing configuration file keeps the default slot limit" {
   run env -u ORCH_HEAVY_SLOTS_MAX -u ORCH_CONFIG HOME="$TMP" "$HELPER" count
   [ "$status" -eq 0 ]

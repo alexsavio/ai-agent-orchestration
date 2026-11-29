@@ -4,7 +4,10 @@
 set -u
 
 SELF=$0
-[ ! -L "$SELF" ] || SELF=$(readlink "$SELF")
+while [ -L "$SELF" ]; do
+  LINK=$(readlink "$SELF")
+  case "$LINK" in /*) SELF=$LINK ;; *) SELF=$(cd "$(dirname "$SELF")" && pwd)/$LINK ;; esac
+done
 # shellcheck source=coordinator/watchers/coord-lib.sh
 . "$(cd "$(dirname "$SELF")" && pwd -P)/coordinator/watchers/coord-lib.sh"
 IDENTITY_SCRIPT="$(cd "$(dirname "$SELF")" && pwd -P)/lib/process_identity.py"
