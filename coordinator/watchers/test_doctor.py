@@ -161,6 +161,18 @@ class DoctorTest(IsolatedTestCase):
         )
         self.assertIn("1 prunable", doctor.worktrees(self.ctx).message)
 
+    def test_ai_hides_worktree_paths_with_spaces(self):
+        self.ctx.clone = self.home / "Private Workspace" / "private-repo"
+        self.ctx.run = Mock(return_value="worktree /gone\0prunable gitdir missing\0")
+        result = doctor.worktrees(self.ctx)
+        self.ctx.run = Mock(return_value="one suggestion")
+        doctor.ask_ai(self.ctx, {"Worktrees": result})
+        checks = json.loads(self.ctx.run.call_args.kwargs["input_text"])["checks"]
+        self.assertEqual(
+            checks[0]["message"],
+            "Inspect git worktree prune --dry-run in <redacted> (1 prunable).",
+        )
+
     def test_slot_note_does_not_count_as_state(self):
         self.ctx.run = Mock(
             return_value="a pid=2 age=3s note=stale live\nb pid=5 age=2s note=x stale"
@@ -213,15 +225,156 @@ class DoctorTest(IsolatedTestCase):
         )
         self.ctx.run = Mock(return_value="one suggestion")
         self.assertTrue(
-            doctor.ask_ai(self.ctx, {"Install": doctor.Result(False, secrets[1])}).ok
+            doctor.ask_ai(
+                self.ctx,
+                {
+                    "Install": doctor.Result(
+                        False, f"Fetch failed with {secrets[1]} in {self.home}/clone."
+                    ),
+                    f"Check {secrets[3]}": doctor.Result(
+                        False, "Update available.", command=["update", secrets[2]]
+                    ),
+                },
+            ).ok
         )
         call = self.ctx.run.call_args
         payload = call.kwargs["input_text"]
         for secret in secrets:
             self.assertNotIn(secret, payload)
-        self.assertFalse(json.loads(payload)["checks"]["Install"])
+        checks = json.loads(payload)["checks"]
+        self.assertNotIn(str(self.home), payload)
+        self.assertEqual(
+            checks[0]["message"], "Fetch failed with <redacted> in <redacted>"
+        )
+        self.assertEqual(checks[1]["name"], "Check <redacted>")
+        self.assertEqual(checks[1]["hint"], "update '<redacted>'")
         self.assertEqual(call.args[call.args.index("--model") + 1], "sonnet")
         self.assertEqual(call.args[call.args.index("--tools") + 1], "")
+
+    def test_ai_payload_includes_diagnostics_and_fix_hints(self):
+        self.ctx.run = Mock(return_value="one suggestion")
+        results = {
+            "Bindings": doctor.Result(False, "4 stale or invalid bindings."),
+            "codex models": doctor.Result(False, "Cache belongs to another client."),
+            "codex version": doctor.Result(
+                False, "1.0.0 → 2.0.0.", command=["/opt/bin/brew", "upgrade", "codex"]
+            ),
+            "Settings": doctor.Result(True, "Settings resolve."),
+        }
+        self.ctx.values["ORCH_PROVIDERS"] = "claude,codex"
+        doctor.ask_ai(self.ctx, results)
+        call = self.ctx.run.call_args
+        self.assertEqual(
+            json.loads(call.kwargs["input_text"])["checks"],
+            [
+                {
+                    "name": "Bindings",
+                    "ok": False,
+                    "message": "4 stale or invalid bindings.",
+                    "hint": "Inspect the bindings directory and rebind stale sessions.",
+                },
+                {
+                    "name": "codex models",
+                    "ok": False,
+                    "message": "Cache belongs to another client.",
+                    "hint": "Refresh the codex CLI model list.",
+                },
+                {
+                    "name": "codex version",
+                    "ok": False,
+                    "message": "1.0.0 → 2.0.0.",
+                    "hint": "brew upgrade codex",
+                },
+                {
+                    "name": "Settings",
+                    "ok": True,
+                    "message": "Settings resolve.",
+                    "hint": "",
+                },
+            ],
+        )
+        self.assertIn("unknown", call.args[call.args.index("--system-prompt") + 1])
+
+    def test_ai_keeps_checks_whose_names_redact_to_the_same_value(self):
+        self.ctx.values.update(ORCH_PR_AUTHOR="Settings", ORCH_HERDR_SOCKET="Herdr")
+        results = {
+            "Settings": doctor.Result(False, "First problem."),
+            "Herdr": doctor.Result(False, "Second problem."),
+        }
+        self.ctx.run = Mock(return_value="one suggestion")
+        doctor.ask_ai(self.ctx, results)
+        checks = json.loads(self.ctx.run.call_args.kwargs["input_text"])["checks"]
+        self.assertEqual(len(checks), 2)
+
+    def test_ai_preserves_herdr_check_name_when_herdr_is_configured(self):
+        self.ctx.values["ORCH_ENV"] = "herdr"
+        self.ctx.run = Mock(return_value="one suggestion")
+        doctor.ask_ai(
+            self.ctx, {"herdr version": doctor.Result(False, "Update available.")}
+        )
+        checks = json.loads(self.ctx.run.call_args.kwargs["input_text"])["checks"]
+        self.assertEqual(checks[0]["name"], "herdr version")
+
+    def test_ai_hides_installed_clone_branch(self):
+        branch = "fix/internal-project"
+        self.ctx.run = Mock(return_value="one suggestion")
+        with (
+            patch.object(doctor.update_check, "git", return_value=branch),
+            self.assertRaises(doctor.update_check.Blocked) as error,
+        ):
+            doctor.update_check.require_clean_main(self.ctx.clone)
+        result = doctor.Result(False, str(error.exception))
+        doctor.ask_ai(self.ctx, {"Install": result})
+        checks = json.loads(self.ctx.run.call_args.kwargs["input_text"])["checks"]
+        self.assertEqual(
+            checks[0]["message"],
+            "This copy is on branch <redacted>, not main, so it cannot be updated here.",
+        )
+
+    def test_ai_uses_fallback_for_custom_update_executable(self):
+        self.ctx.run = Mock(return_value="one suggestion")
+        result = doctor.Result(
+            False,
+            "Update available.",
+            command=["/opt/bin/herdr-preview", "update", "--handoff"],
+        )
+        doctor.ask_ai(self.ctx, {"herdr version": result})
+        checks = json.loads(self.ctx.run.call_args.kwargs["input_text"])["checks"]
+        self.assertEqual(
+            checks[0]["hint"],
+            "Verify the herdr installation, updater and release source.",
+        )
+
+    def test_ai_hides_quoted_update_command_path(self):
+        self.ctx.run = Mock(return_value="one suggestion")
+        doctor.ask_ai(
+            self.ctx,
+            {
+                "herdr version": doctor.Result(
+                    False,
+                    "Update available.",
+                    command=["/tmp/Build's Folder/herdr", "update"],
+                )
+            },
+        )
+        payload = self.ctx.run.call_args.kwargs["input_text"]
+        self.assertNotIn("Folder/herdr", payload)
+        self.assertEqual(json.loads(payload)["checks"][0]["hint"], "herdr update")
+
+    def test_ai_keeps_scoped_npm_package_tag(self):
+        self.ctx.run = Mock(return_value="one suggestion")
+        doctor.ask_ai(
+            self.ctx,
+            {
+                "codex version": doctor.Result(
+                    False,
+                    "Update available.",
+                    command=["/opt/bin/npm", "install", "-g", "@openai/codex@latest"],
+                )
+            },
+        )
+        payload = self.ctx.run.call_args.kwargs["input_text"]
+        self.assertIn("npm install -g @openai/codex@latest", payload)
 
     def test_disabled_ai_starts_nothing(self):
         self.ctx.values["ORCH_DOCTOR_AI"] = "0"
