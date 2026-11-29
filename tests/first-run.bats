@@ -939,7 +939,7 @@ os.execvp(sys.argv[2], sys.argv[2:])' "$TMP/install.pgid" /bin/bash "$CLONE/inst
   fresh_install
   install_ok --env herdr
   old=$(cat "$TMP/daemon.pid")
-  git -C "$HOME/.claude/herdr-radar" checkout -q main
+  git -C "$HOME/.claude/herdr-radar" checkout -q "$RADAR_OLD"
   run env HERDR_STOP_DELAY=1 /bin/bash "$CLONE/install.sh" --env herdr
   [ "$status" -eq 0 ]
   new=$(cat "$TMP/daemon.pid")
@@ -962,7 +962,7 @@ os.execvp(sys.argv[2], sys.argv[2:])' "$TMP/install.pgid" /bin/bash "$CLONE/inst
   install_ok --env herdr
   (sleep 60 >/dev/null 2>&1 &
     echo $! >"$TMP/other.pid")
-  git -C "$HOME/.claude/herdr-radar" checkout -q main
+  git -C "$HOME/.claude/herdr-radar" checkout -q "$RADAR_OLD"
   run env ORCH_RADAR_WAIT_TRIES=10 ORCH_RADAR_WAIT_SLEEP=0.2 /bin/bash "$CLONE/install.sh" --env herdr
   other=$(cat "$TMP/other.pid")
   alive=0
@@ -980,7 +980,7 @@ os.execvp(sys.argv[2], sys.argv[2:])' "$TMP/install.pgid" /bin/bash "$CLONE/inst
   run env HERDR_NO_DAEMON=1 ORCH_RADAR_WAIT_TRIES=2 ORCH_RADAR_WAIT_SLEEP=0 /bin/bash "$CLONE/install.sh" --env herdr
   kill "$(cat "$TMP/other.pid")" 2>/dev/null || true
   [ "$status" -ne 0 ]
-  contains "$output" 'Radar daemon is not running after state-start'
+  contains "$output" 'no new Radar daemon answered this Herdr session after two state-start runs'
 }
 
 @test "a first install does not wait for a daemon that was never there" {
@@ -993,9 +993,22 @@ os.execvp(sys.argv[2], sys.argv[2:])' "$TMP/install.pgid" /bin/bash "$CLONE/inst
 @test "a replacement daemon started during the stop satisfies the check" {
   fresh_install
   install_ok --env herdr
-  git -C "$HOME/.claude/herdr-radar" checkout -q main
+  git -C "$HOME/.claude/herdr-radar" checkout -q "$RADAR_OLD"
   run env HERDR_STOP_REPLACES=1 HERDR_STOP_DELAY=1 ORCH_RADAR_WAIT_TRIES=6 ORCH_RADAR_WAIT_SLEEP=0.5 /bin/bash "$CLONE/install.sh" --env herdr
   [ "$status" -eq 0 ]
+  kill -0 "$(cat "$TMP/daemon.pid")"
+}
+
+@test "a restart from another plugin's popup finds Radar's daemon" {
+  fresh_install
+  install_ok --env herdr
+  git -C "$HOME/.claude/herdr-radar" checkout -q "$RADAR_OLD"
+  : >"$HERDR_CALLS"
+  run env HERDR_PLUGIN_ID=combinaut.settings HERDR_PLUGIN_STATE_DIR="$HOME/.local/state/herdr/plugins/combinaut.settings" \
+    ORCH_RADAR_WAIT_TRIES=10 ORCH_RADAR_WAIT_SLEEP=0.2 /bin/bash "$CLONE/install.sh" --env herdr
+  [ "$status" -eq 0 ]
+  contains "$output" 'Radar daemon (mise Node'
+  [ "$(grep -c 'state-start' "$HERDR_CALLS")" -eq 1 ]
   kill -0 "$(cat "$TMP/daemon.pid")"
 }
 
@@ -1003,7 +1016,7 @@ os.execvp(sys.argv[2], sys.argv[2:])' "$TMP/install.pgid" /bin/bash "$CLONE/inst
   fresh_install
   run env HERDR_NO_DAEMON=1 ORCH_RADAR_WAIT_TRIES=2 ORCH_RADAR_WAIT_SLEEP=0 /bin/bash "$CLONE/install.sh" --env herdr
   [ "$status" -ne 0 ]
-  contains "$output" 'Radar daemon is not running after state-start'
+  contains "$output" 'no new Radar daemon answered this Herdr session after two state-start runs'
   [ "$(grep -c 'state-start' "$HERDR_CALLS")" -eq 2 ]
 }
 

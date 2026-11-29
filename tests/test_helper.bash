@@ -49,6 +49,11 @@ setup_fixture() {
   printf 'radar fixture\n' >"$TMP/radar-source/README.md"
   cp "$ROOT/tests/fixtures/radar-plugin.toml" "$TMP/radar-source/herdr-plugin.toml"
   git -C "$TMP/radar-source" add README.md herdr-plugin.toml
+  git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm old-radar
+  RADAR_OLD=$(git -C "$TMP/radar-source" rev-parse HEAD)
+  export RADAR_OLD
+  printf 'pinned radar fixture\n' >>"$TMP/radar-source/README.md"
+  git -C "$TMP/radar-source" add README.md
   git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm radar
   RADAR_PIN=$(git -C "$TMP/radar-source" rev-parse HEAD)
   printf 'newer radar fixture\n' >>"$TMP/radar-source/README.md"
@@ -141,6 +146,9 @@ EOF
 #!/usr/bin/env bash
 if [ "${1:-}" = -e ]; then
   # Stands in for Radar's control endpoint: the pid of this session's daemon.
+  # Like Radar's lib/paths.js, the endpoint lives in the state directory the plugin variables name.
+  state=${HERDR_PLUGIN_STATE_DIR:-plugins/${HERDR_PLUGIN_ID:-hhdebb.herdr-radar}}
+  case "$state" in */hhdebb.herdr-radar) ;; *) exit 0 ;; esac
   { [ -f "$TMP/daemon.pid" ] && kill -0 "$(cat "$TMP/daemon.pid")" 2>/dev/null && cat "$TMP/daemon.pid"; } || true
   exit 0
 fi

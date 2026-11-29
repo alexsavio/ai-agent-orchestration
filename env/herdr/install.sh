@@ -143,8 +143,9 @@ prepare_plugin() {
 }
 
 # radar_daemon <checkout>: pid of the daemon answering this Herdr session's control endpoint, empty when none does.
+# Radar's endpoint path follows the plugin variables; a caller inside another plugin (the settings popup) carries that plugin's.
 radar_daemon() {
-  "$RADAR_NODE" -e 'require(process.argv[1] + "/lib/control").request({ cmd: "ping" }).then((r) => { if (r && r.ok && r.pid) console.log(r.pid); })' "$1" 2>/dev/null || true
+  env -u HERDR_PLUGIN_ID -u HERDR_PLUGIN_STATE_DIR "$RADAR_NODE" -e 'require(process.argv[1] + "/lib/control").request({ cmd: "ping" }).then((r) => { if (r && r.ok && r.pid) console.log(r.pid); })' "$1" 2>/dev/null || true
 }
 
 # radar_daemon_wait <stop|start> <checkout> <pid before>: succeeds once this session's daemon is not the pid before (stop) or is a running pid other than it (start).
@@ -180,18 +181,22 @@ env_install() {
     say "note" "ORCH_RADAR_PATH is empty; using $path (set it in $CONFIG)"
   fi
   url=$RADAR_URL
+  local may_keep=1
 
   if [ ! -e "$path" ]; then
     mkdir -p "$(dirname "$path")"
     git clone -q "$url" "$path"
     say "cloned" "$path"
+    may_keep=0
   else
     [ -e "$path/.git" ] || die "$path exists but is not a git clone. Move it away or set ORCH_RADAR_PATH."
     refuse_local_changes "$path" "the Herdr Radar checkout"
     origin=$(git -C "$path" remote get-url origin 2>/dev/null || true)
     if ! radar_origin_matches "$origin"; then
+      may_keep=0
+      # origin names the fork only after its fetch succeeds.
+      git -C "$path" fetch -q "$url" '+refs/heads/*:refs/remotes/origin/*'
       git -C "$path" remote set-url origin "$url"
-      git -C "$path" fetch -q origin
       say "replaced" "Radar origin $origin -> $url"
     fi
   fi
@@ -201,11 +206,17 @@ env_install() {
   if [ "$head" = "$pin" ]; then
     say "radar" "already at pin ${pin:0:7} ($path)"
   else
+    # Ancestry is only known with full history.
+    [ "$(git -C "$path" rev-parse --is-shallow-repository)" != true ] || git -C "$path" fetch -q --unshallow origin '+refs/heads/*:refs/remotes/origin/*'
     git -C "$path" cat-file -e "$pin^{commit}" 2>/dev/null || git -C "$path" fetch -q origin
     git -C "$path" cat-file -e "$pin^{commit}" 2>/dev/null || die "pinned commit $pin not found in $path (origin $(git -C "$path" remote get-url origin 2>/dev/null)). Fix: git -C $path remote set-url origin $RADAR_URL"
-    git -C "$path" checkout -q --detach "$pin"
-    say "checked out" "$path at pin ${pin:0:7} (was ${head:0:7})"
-    moved=1
+    if [ "$may_keep" = 1 ] && git -C "$path" merge-base --is-ancestor "$pin" "$head"; then
+      say "radar" "kept ${head:0:7}, which contains pin ${pin:0:7} ($path)"
+    else
+      git -C "$path" checkout -q --detach "$pin"
+      say "checked out" "$path at pin ${pin:0:7} (was ${head:0:7})"
+      moved=1
+    fi
   fi
 
   install_runtime
@@ -231,7 +242,7 @@ env_install() {
   radar_start
   if ! radar_daemon_wait start "$path" "$known"; then
     radar_start
-    radar_daemon_wait start "$path" "$known" || die "Radar daemon is not running after state-start; run install.sh again, or see: $HERDR_EXE plugin log"
+    radar_daemon_wait start "$path" "$known" || die "no new Radar daemon answered this Herdr session after two state-start runs; run install.sh again, or see: $HERDR_EXE plugin log list --plugin $RADAR_ID"
   fi
   say "running" "Radar daemon (mise Node $RADAR_NODE)"
   install_popups
