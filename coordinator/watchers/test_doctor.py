@@ -155,6 +155,98 @@ class DoctorTest(IsolatedTestCase):
         self.ctx.values["ORCH_PROVIDERS"] = "claude,gemini"
         self.assertFalse(doctor.agy_rules(self.ctx).ok)
 
+    def codex_install(self):
+        self.ctx.values["ORCH_PROVIDERS"] = "claude,codex"
+        self.ctx.clone = self.home / "clone"
+        skill = self.ctx.clone / "skills/demo"
+        skill.mkdir(parents=True)
+        agents = self.home / ".agents/skills"
+        agents.mkdir(parents=True)
+        (agents / "demo").symlink_to(skill)
+        codex = self.home / "codex-home"
+        codex.mkdir()
+        (codex / "AGENTS.md").write_text("\n".join(doctor.CODEX_MARKERS) + "\n")
+        self.ctx.env["CODEX_HOME"] = str(codex)
+        return codex, agents / "demo"
+
+    def test_codex_rules_only_when_enabled(self):
+        self.ctx.values["ORCH_PROVIDERS"] = "claude"
+        self.assertTrue(doctor.codex_setup(self.ctx).ok)
+        self.ctx.values["ORCH_PROVIDERS"] = "claude,codex"
+        self.assertFalse(doctor.codex_setup(self.ctx).ok)
+
+    def test_codex_installed(self):
+        self.codex_install()
+        self.assertTrue(doctor.codex_setup(self.ctx).ok)
+        self.assertIn("Codex rules", [name for name, _, _ in doctor.CHECKS])
+
+    def test_codex_rules_block_missing(self):
+        codex, _ = self.codex_install()
+        (codex / "AGENTS.md").write_text("my own text\n")
+        self.assertIn("marker", doctor.codex_setup(self.ctx).message)
+        (codex / "AGENTS.md").write_text(doctor.CODEX_MARKERS[0] + "\n")
+        self.assertIn("marker", doctor.codex_setup(self.ctx).message)
+
+    def test_codex_markers_the_installer_refuses(self):
+        codex, _ = self.codex_install()
+        start, end = (marker + "\n" for marker in doctor.CODEX_MARKERS)
+        edited = start.replace(" -->", " x -->")
+        cases = (end, end + start, start + start + end, start + end + end, edited + end)
+        for text in cases:
+            with self.subTest(text=text):
+                (codex / "AGENTS.md").write_text(text)
+                self.assertFalse(doctor.codex_setup(self.ctx).ok)
+
+    def test_codex_lines_end_at_lf_only(self):
+        codex, _ = self.codex_install()
+        agents = codex / "AGENTS.md"
+        for separator, ok in (("\r\n", True), ("\r", False), ("\u2028", False)):
+            with self.subTest(separator=separator):
+                text = separator.join(("own", *doctor.CODEX_MARKERS, ""))
+                agents.write_bytes(text.encode())
+                self.assertEqual(doctor.codex_setup(self.ctx).ok, ok)
+
+    def test_codex_agents_linked_to_claude_md(self):
+        codex, link = self.codex_install()
+        claude = self.home / ".claude/CLAUDE.md"
+        claude.parent.mkdir(exist_ok=True)
+        claude.write_text("my rules\n")
+        (codex / "AGENTS.md").unlink()
+        (codex / "AGENTS.md").symlink_to(claude)
+        self.assertTrue(doctor.codex_setup(self.ctx).ok)
+        link.unlink()
+        self.assertIn("demo", doctor.codex_setup(self.ctx).message)
+
+    def test_codex_markers_match_the_installer(self):
+        installer = (Path(doctor.ROOT) / "install.sh").read_text()
+        for marker in doctor.CODEX_MARKERS:
+            self.assertIn(f"='{marker}'", installer)
+
+    def test_codex_default_home(self):
+        codex, _ = self.codex_install()
+        codex.rename(self.home / ".codex")
+        self.ctx.env.pop("CODEX_HOME")
+        self.assertTrue(doctor.codex_setup(self.ctx).ok)
+
+    def test_codex_unreadable_settings(self):
+        self.ctx.values = {}
+        result = doctor.codex_setup(self.ctx)
+        self.assertFalse(result.ok)
+        self.assertIn("Fix settings", result.message)
+
+    def test_codex_override_hides_rules(self):
+        codex, _ = self.codex_install()
+        (codex / "AGENTS.override.md").write_text("\n")
+        self.assertTrue(doctor.codex_setup(self.ctx).ok)
+        (codex / "AGENTS.override.md").write_text("mine\n")
+        self.assertIn("override", doctor.codex_setup(self.ctx).message)
+
+    def test_codex_skill_not_ours(self):
+        _, link = self.codex_install()
+        link.unlink()
+        link.mkdir()
+        self.assertIn("demo", doctor.codex_setup(self.ctx).message)
+
     def test_prunable_git_records(self):
         self.ctx.run = Mock(
             return_value="worktree /gone\0HEAD abc\0prunable gitdir missing\0\0"

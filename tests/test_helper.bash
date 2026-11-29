@@ -8,6 +8,7 @@ setup_fixture() {
   FIXTURE_TMP=$TMP
   HOME="$TMP/home"
   export HOME XDG_CONFIG_HOME="$HOME/.config"
+  unset CODEX_HOME
   BIN="$TMP/bin"
   SRC="$TMP/source"
   ORIGIN="$TMP/origin.git"

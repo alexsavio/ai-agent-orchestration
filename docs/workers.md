@@ -118,6 +118,18 @@ clear line. The architect should use `list` to recover pending IDs after recycle
 
 Codex has no automatic watcher usage sensor; its architect checks native context readings at idle/done and before new work, and sends asks through `codex queue`. Model-window lookup and the complete decision procedure are in [`worker-recycle.md`](../skills/architect/references/worker-recycle.md).
 
+## Codex global rules and skills
+
+Codex gets the same global rules and orch skills as agy.
+
+- **Rules.** `install.sh` keeps one marked block in `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`) with a copy of your `~/.claude/CLAUDE.md` and each `~/.claude/rules/<name>.md` without `paths:` (a top-level key of its closed frontmatter; agy follows the same rule). It is a copy because Codex has no include syntax. Every install or update run, `--links-only` too, rebuilds the block; run `install.sh` after editing those files. Starting a Codex worker does not rebuild it.
+- **Your text.** Every line outside the block stays. The file is backed up before a change and keeps its mode; a symlinked `AGENTS.md` stays a link. Edits inside the block are replaced. The installer prints a `skipped` line and leaves the file as it is when its markers are incomplete or repeated or are not whole lines ending in LF or CRLF, when a copied file holds a marker line, or when `AGENTS.md` is your `CLAUDE.md` or one of the `~/.claude/rules` files, also through a link to a missing file.
+- **Override.** Codex ignores `AGENTS.md` when `AGENTS.override.md` beside it has text; the installer prints a `warning` line.
+- **Skills.** Codex reads `~/.agents/skills`, linked folders included, where `install.sh` links every orch skill (see the [installer](installer.md#-what-the-installer-does)). A name that another skill already holds there stays as it is (`collision` line), and `orch-doctor` reports it. Nothing is added under `$CODEX_HOME/skills`.
+- **Size.** The installer prints no size warning for the block: codex-cli 0.172.0 loads a 40,000-byte global `AGENTS.md` whole.
+
+While Codex is enabled, `orch-doctor` checks the override, the skill links and that the block has one ordered marker pair. It does not check the block's content, and skips the marker check when `AGENTS.md` is your `CLAUDE.md`.
+
 ## Gemini workers (agy)
 
 A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings, `--mode auto` and `--settings` (the session's sandbox paths and command rules, below). Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, with no other arguments; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.

@@ -57,6 +57,7 @@ def check_installer(repo, root, push_cwd):
     gh.write_text('#!/bin/sh\n[ "$1 $2" = "auth status" ]\n')
     gh.chmod(0o755)
     env = os.environ.copy()
+    env.pop("CODEX_HOME", None)
     env.update(
         HOME=str(home),
         PATH=f"{bindir}:{env['PATH']}",

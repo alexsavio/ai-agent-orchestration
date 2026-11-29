@@ -463,6 +463,22 @@ agy_size_check() {
   [ "$2" -le "$AGY_RULE_CAP" ] || say "warning" "$1 is $2 bytes; agy cuts a rule file at $AGY_RULE_CAP bytes, so gemini workers miss its end"
 }
 
+# rule_has_paths <rule file>: the top-level mapping of its closed frontmatter has a paths key.
+rule_has_paths() {
+  LC_ALL=C awk '
+    { sub(/\r$/, "") }
+    NR == 1 { if ($0 != "---") exit; next }
+    /^---$/ { closed = 1; exit }
+    /^[ \t]*(#|$)/ { next }
+    {
+      match($0, /^ */)
+      if (!seen++) top = RLENGTH
+      if (RLENGTH == top && substr($0, top + 1) ~ /^paths[ \t]*:/) found = 1
+    }
+    END { exit !(closed && found) }
+  ' "$1"
+}
+
 # write_file <dest> <text> <note>: writes text to dest, backing up a different file.
 write_file() {
   local backup
@@ -514,7 +530,7 @@ link_agy_plugin() {
     [ -f "$src" ] || continue
     name=${src##*/}
     dest="$AGY_PLUGIN/rules/claude-$name"
-    if [ "$(head -n 1 "$src")" = --- ] && sed -n '2,/^---$/p' "$src" | grep -q '^paths:'; then
+    if rule_has_paths "$src"; then
       skip "$src for agy (paths: scopes it in Claude; agy would load it always)"
       [ ! -f "$dest" ] || rm "$dest"
       continue
@@ -1206,6 +1222,20 @@ append_claude_md_block() (
   tmp=""
 )
 
+# block_markers <file> <start> <end>: "absent", "invalid" or "managed:<start line>:<end line>".
+block_markers() {
+  LC_ALL=C awk -v start="$2" -v end="$3" '
+    { line = $0; sub(/\r$/, "", line) }
+    line == start { starts++; if (!start_line) start_line = NR }
+    line == end { ends++; if (!start_line) end_before = 1; else if (!end_line) end_line = NR }
+    END {
+      if (!starts && !ends) print "absent"
+      else if (starts != 1 || ends != 1 || end_before || !end_line) print "invalid"
+      else print "managed:" start_line ":" end_line
+    }
+  ' "$1" 2>/dev/null || printf '%s' absent
+}
+
 claude_md_hint() {
   local claude_md snippet marker_info marker_state start_line end_line backup mode
   local start='<!-- orchestration:start (managed by ai-agent-orchestration install.sh; edits inside are replaced) -->'
@@ -1216,16 +1246,7 @@ claude_md_hint() {
     return
   fi
 
-  marker_info=$(LC_ALL=C awk -v start="$start" -v end="$end" '
-    { line = $0; sub(/\r$/, "", line) }
-    line == start { starts++; if (!start_line) start_line = NR }
-    line == end { ends++; if (!start_line) end_before = 1; else if (!end_line) end_line = NR }
-    END {
-      if (!starts && !ends) print "absent"
-      else if (starts != 1 || ends != 1 || end_before || !end_line) print "invalid"
-      else print "managed:" start_line ":" end_line
-    }
-  ' "$claude_md" 2>/dev/null || printf '%s' absent)
+  marker_info=$(block_markers "$claude_md" "$start" "$end")
   marker_state=${marker_info%%:*}
 
   if [ "$marker_state" = managed ]; then
@@ -1263,6 +1284,118 @@ claude_md_hint() {
   fi
 }
 
+# real_path <path>: the path with its links and parent folder resolved; the file may be missing.
+real_path() {
+  local path dir
+  path=$(resolve_link_path "$1") || return
+  dir=$(cd -P "$(dirname "$path")" 2>/dev/null && pwd) || dir=$(dirname "$path")
+  printf '%s/%s\n' "$dir" "${path##*/}"
+}
+
+# same_file <a> <b>: one file now, or one destination for a write through either path.
+same_file() {
+  local a b
+  [ "$1" -ef "$2" ] && return 0
+  a=$(real_path "$1") && b=$(real_path "$2") && [ "$a" = "$b" ]
+}
+
+# codex_rules_block <start> <end>: the managed block holding your global Claude rules; Codex has no include syntax.
+codex_rules_block() {
+  local src
+  printf '%s\n' "$1"
+  printf 'Copied from your Claude global rules. Edit those files, then run install.sh.\n'
+  for src in "$CLAUDE_DIR/CLAUDE.md" "$CLAUDE_DIR"/rules/*.md; do
+    [ -f "$src" ] || continue
+    if [ "$src" != "$CLAUDE_DIR/CLAUDE.md" ] && rule_has_paths "$src"; then
+      skip "$src for Codex (paths: scopes it in Claude; Codex would load it always)" >&2
+      continue
+    fi
+    printf '\n<!-- from %s -->\n\n' "$src"
+    tr -d '\r' <"$src"
+    [ -z "$(tail -c 1 "$src")" ] || printf '\n'
+  done
+  printf '%s\n' "$2"
+}
+
+# Keeps one managed block in Codex's global AGENTS.md; every line outside it stays.
+codex_rules() {
+  local dir="${CODEX_HOME:-$HOME/.codex}" src target snippet info range start_line end_line="" backup="" mode=""
+  local start='<!-- orchestration-rules:start (managed by ai-agent-orchestration install.sh; edits inside are replaced) -->'
+  local end='<!-- orchestration-rules:end -->'
+  if ! target=$(resolve_link_path "$dir/AGENTS.md"); then
+    skip "$dir/AGENTS.md: cannot resolve symlink; leaving it unchanged"
+    return
+  fi
+  if [ -f "$dir/AGENTS.override.md" ] && grep -q '[^[:space:]]' "$dir/AGENTS.override.md"; then
+    say "warning" "$dir/AGENTS.override.md makes Codex ignore AGENTS.md, so it misses your Claude rules; empty or remove the override"
+  fi
+  if same_file "$target" "$CLAUDE_DIR/CLAUDE.md"; then
+    skip "$dir/AGENTS.md is your CLAUDE.md; Codex gets no copy of ~/.claude/rules"
+    return
+  fi
+  for src in "$CLAUDE_DIR"/rules/*.md; do
+    [ -e "$src" ] || [ -L "$src" ] || continue
+    if same_file "$target" "$src"; then
+      skip "$dir/AGENTS.md is the same file as $src; Codex gets no copy of your rules until they are two files"
+      return
+    fi
+  done
+  info=absent
+  [ ! -f "$target" ] || info=$(block_markers "$target" "$start" "$end")
+  # With no whole marker line, marker text anywhere (as in a CR-only file) is ambiguous.
+  if [ "$info" = absent ] && [ -f "$target" ] && grep -qF -e "$start" -e "$end" "$target"; then
+    info=invalid
+  fi
+  if [ "$info" = invalid ]; then
+    skip "$target: orchestration-rules markers are incomplete or ambiguous; fix the start and end markers, then rerun install.sh"
+    return
+  fi
+  snippet=$(mktemp)
+  codex_rules_block "$start" "$end" >"$snippet"
+  case "$(block_markers "$snippet" "$start" "$end")" in
+    managed:*) ;;
+    *)
+      for src in "$CLAUDE_DIR/CLAUDE.md" "$CLAUDE_DIR"/rules/*.md; do
+        [ -f "$src" ] || continue
+        if [ "$src" != "$CLAUDE_DIR/CLAUDE.md" ] && rule_has_paths "$src"; then continue; fi
+        if tr -d '\r' <"$src" | grep -qxF -e "$start" -e "$end"; then
+          skip "$src holds an orchestration-rules marker line; $target is unchanged until you remove it"
+        fi
+      done
+      rm -f "$snippet"
+      return
+      ;;
+  esac
+  if [ "$info" != absent ]; then
+    range=${info#managed:}
+    start_line=${range%:*}
+    end_line=${range#*:}
+    if sed -n "${start_line},${end_line}p" "$target" | tr -d '\r' | cmp -s - "$snippet"; then
+      rm -f "$snippet"
+      say "already set" "$target: Claude rules for Codex"
+      n_ok=$((n_ok + 1))
+      return
+    fi
+  fi
+  if [ -e "$target" ]; then
+    backup=$(backup_name "$target")
+    cp -p "$target" "$backup"
+    say "backed up" "$target -> $backup"
+    n_backup=$((n_backup + 1))
+    mode=$(claude_md_mode "$target") || die "cannot determine mode for $target"
+  else
+    mkdir -p "$(dirname "$target")"
+  fi
+  if [ -n "$end_line" ]; then
+    replace_claude_md_block "$target" "$start_line" "$end_line" "$snippet" "$mode"
+  else
+    append_claude_md_block "$target" "$snippet" "$mode"
+  fi
+  rm -f "$snippet"
+  say "wrote" "$target: Claude rules for Codex"
+  n_linked=$((n_linked + 1))
+}
+
 run_env() {
   local envs="" d
   if [ "$ENV_GIVEN" = 0 ]; then
@@ -1292,6 +1425,7 @@ link_shared_files
 write_manifest
 # shellcheck disable=SC2031
 if [ "$LINKS_ONLY" = 1 ]; then
+  codex_rules
   if [ "${ORCH_LINKS_ONLY_UPDATED:-0}" = 1 ]; then
     echo "Run install.sh without --links-only to apply settings and service changes."
   fi
@@ -1314,6 +1448,8 @@ register_chrome_host
 platform_migrate_legacy_watchers
 register_services
 claude_md_hint
+# After claude_md_hint, which edits CLAUDE.md.
+codex_rules
 
 echo
 # shellcheck disable=SC2031
