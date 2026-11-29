@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# The one command agy's session allow rule names: it runs outside agy's sandbox with no prompt.
+# Agy's session allowlist names this wrapper's full path.
 # -p ignores BASH_ENV and exported functions.
 set -euo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the agy --settings JSON for a worker whose folder is --cwd: sandbox paths and one command rule.
+"""Print agy --settings JSON with sandbox paths and command rules for a worker at --cwd.
 
 Read: the orch checkout, each --read, the paths git_config_files lists, the pane's git common dir.
 """
@@ -103,7 +103,7 @@ def grant(rules, action, path):
 
 
 def settings(cwd, reads, writes, wrapper):
-    """The settings object: read_file/write_file rules and one command rule, for `wrapper`."""
+    """Build the sandbox path rules and command allowlist for the worker session."""
     rules = []
     orch_repo = Path(os.path.realpath(__file__)).parent.parent
     for path in [str(orch_repo), *reads, *git_config_files(cwd)]:
@@ -113,7 +113,19 @@ def settings(cwd, reads, writes, wrapper):
         grant(rules, "read_file", common)
     for path in writes:
         grant(rules, "write_file", path)
-    rules.append(f"command({wrapper})")
+    rules.extend(
+        [
+            f"command({wrapper})",
+            "command(gh pr view)",
+            "command(gh pr list)",
+            "command(gh pr diff)",
+            "command(gh pr checks)",
+            "command(gh issue view)",
+            "command(gh issue list)",
+            "command(gh run view)",
+            "command(gh run list)",
+        ]
+    )
     return {"permissions": {"allow": rules}}
 
 

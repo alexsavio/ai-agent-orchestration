@@ -14,6 +14,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 GUARD = Path(__file__).resolve().parent / "guard-bash.py"
 GUARD_TIMEOUT = 8  # seconds; the agy hook timeout is 10
@@ -43,14 +44,25 @@ BYPASS_LIST = {
 UNQUOTED_STOPS = set(";&|<>()#{}")
 HEAVY_SLOT_OPTIONS = ("--wait-max", "--note")
 EXPANDING_CHARS = set("$*?[]~")
+GH_READ_BOOLEAN_SHORTS = {
+    ("pr", "view"): "c",
+    ("pr", "list"): "d",
+    ("pr", "diff"): "",
+    ("pr", "checks"): "",
+    ("issue", "view"): "c",
+    ("issue", "list"): "",
+    ("run", "view"): "v",
+    ("run", "list"): "a",
+}
 FORCE_ASK_REASON = (
     "Outside the terminal sandbox, the guard asks for every command except one "
     "simple listed command: orch-signal, orch-signal-agy, github-write with listed "
     "gh arguments, heavy-slot (take only with a listed command after --), herdr "
     "read and report-metadata subcommands, git add|commit|push, gh pr|issue|api "
     "and gh run list|view|watch, with no redirect, pipe, chain, comment, brace, $ "
-    "or backtick outside single quotes, backslash, second line, -c or -e. Approve this "
-    "command only if you expect it."
+    "or backtick outside single quotes, backslash, second line, -c or -e. For gh, "
+    "web flags and explicit URLs or repositories on other hosts also require approval. "
+    "Approve this command only if you expect it."
 )
 GUARD_ERROR_REASON = (
     "The Bash guard could not read or check this command outside the terminal "
@@ -134,10 +146,66 @@ def github_write_args(args):
     return args
 
 
+def listed_gh_options(args):
+    subcommand = tuple(args[:2])
+    boolean_shorts = GH_READ_BOOLEAN_SHORTS.get(subcommand)
+    for i, word in enumerate(args):
+        _, scheme_sep, address = word.partition("://")
+        if scheme_sep and (
+            "://" in address or urlsplit("//" + address).hostname != "github.com"
+        ):
+            return False
+
+        if word.startswith("--"):
+            name, _, value = word.partition("=")
+        elif word.startswith("-"):
+            short = word[1:]
+            if boolean_shorts is None:
+                # For other subcommands, the guard cannot tell a bundle from an attached value.
+                flags = short.split("=", 1)[0]
+                if flags[:1] not in ("R", "w") and any(c in flags for c in "Rw"):
+                    return False
+            elif boolean_shorts:
+                short = short.lstrip(boolean_shorts)
+            if short.startswith("w") and subcommand == ("run", "list"):
+                continue  # -w selects the workflow here.
+            name = {"R": "--repo", "w": "--web"}.get(short[:1])
+            value = short[1:].removeprefix("=")
+        else:
+            continue
+        if name == "--web":
+            return False
+        if name == "--repo":
+            if not value and i + 1 < len(args):
+                value = args[i + 1]
+            if value.startswith(
+                (
+                    "https://",
+                    "http://",
+                    "ssh://",
+                    "git://",
+                    "git+ssh://",
+                    "git+https://",
+                )
+            ):
+                continue
+            if value.startswith("git@"):
+                host = value.removeprefix("git@").partition(":")[0]
+            elif value.count("/") >= 2:
+                host = value.split("/", 1)[0]
+            else:
+                continue
+            if host.lower() != "github.com":
+                return False
+    return True
+
+
 def listed_words(words):
     if not words or any(w in ("-c", "-e") for w in words[1:]):
         return False
     program = program_name(words[0])
+    if program == "gh" and not listed_gh_options(words[1:]):
+        return False
     if program == "github-write":
         gh = github_write_args(words[1:])
         return gh is not None and listed_words(["gh", *gh])
