@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ["ORCH_ENV"] = "none"
 
@@ -21,6 +22,7 @@ _adapter = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_adapter)
 FORCE_ASK_REASON = _adapter.FORCE_ASK_REASON
 GUARD_ERROR_REASON = _adapter.GUARD_ERROR_REASON
+SANDBOX_ASK_REASON = _adapter.SANDBOX_ASK_REASON
 
 
 def git(path, *args):
@@ -87,7 +89,7 @@ def denied(result, reason):
 
 
 def force_asked(result, reason):
-    if result.returncode != 0 or result.stderr:
+    if result.returncode != 0 or result.stderr or not result.stdout:
         return False
     reply = json.loads(result.stdout)
     return reply["decision"] == "force_ask" and reply["reason"] == reason
@@ -114,7 +116,7 @@ LISTED = [
     "gh issue list --label heavy-slot -- agent",
     "orch-signal ask --text heavy-slot -- git push origin main",
     "git add -- pkill heavy-slot",
-    "gh pr comment 250 --body 'Verified heavy-slot take a-b -- git push origin main'",
+    "github-write pr comment 250 --body 'Verified heavy-slot take a-b -- git push origin main'",
     'orch-signal done --summary "ok: \' > b"',
     f"{ROOT}/orch-signal heartbeat",
     f"{ROOT}/orch-signal-agy done --outcome succeeded",
@@ -280,10 +282,212 @@ GH_FORCE_ASK = [
     "gh pr view 1 -w=true",
     "gh pr list -dw",
     "gh pr create -fw",
-    "gh pr merge 1 -sR other.example/o/r",
     "github-write pr view https://other.example/o/r/pull/1",
     "heavy-slot take x -- gh run view 1 --web",
 ]
+
+
+def test_worker_git(root, home, repo, single):
+    for command in (
+        "git add -- README.md",
+        "git commit -m 'Update README'",
+        "git push -u origin HEAD",
+        "git push origin HEAD:feature",
+    ):
+        assert passed(run(bypass(command, repo), home)), command
+
+
+def test_worker_git_dash_path(root, home, repo, single):
+    (repo / "-example").touch()
+    assert passed(run(bypass("git add -- -example", repo), home))
+
+
+def test_worker_git_needs_approval(root, home, repo, single):
+    for command in (
+        "git push --force origin feature",
+        "git push -f origin feature",
+        "git push origin +feature",
+        "git push origin feature:other",
+        "git push origin other",
+        "git push origin --delete feature",
+        "git add --pathspec-from-file=/tmp/list",
+        "git commit -F /tmp/message",
+    ):
+        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+
+
+def test_worker_push_config(root, home, repo, single):
+    command = "git push origin HEAD"
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature")
+    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    for key, value in (
+        ("remote.origin.mirror", "true"),
+        ("push.recurseSubmodules", "on-demand"),
+        ("push.followTags", "true"),
+    ):
+        git(repo, "config", key, value)
+        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), key
+        git(repo, "config", "--unset", key)
+
+
+def test_worker_push_unknown_default(root, home, repo, single):
+    command = "git push origin HEAD"
+    git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), (
+        "missing origin/HEAD"
+    )
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/trunk")
+    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), (
+        "invalid origin/HEAD"
+    )
+
+
+def test_worker_github(root, home, repo, single):
+    for command in (
+        "github-write --timeout 60 pr create --head feature --draft --title Title --body Text",
+        "github-write pr edit 1 --add-label testing",
+        "github-write api repos/o/r/pulls/1/comments/2/replies -f body=Text",
+        "github-write pr comment 1 --body 'Docs at https://example.org/'",
+    ):
+        assert passed(run(bypass(command, repo), home)), command
+
+
+def test_worker_github_needs_approval(root, home, repo, single):
+    for command in (
+        "github-write pr merge 1 --squash",
+        "github-write api repos/o/r/pulls/1 -X PATCH -f state=closed",
+        "github-write pr comment 1 --body-file /tmp/outside",
+        "github-write pr create --draft --title Title --body Text",
+        "github-write pr create --head= --title Title --body Text",
+        "github-write pr edit 1 --repo=other.example/o/r --add-label testing",
+    ):
+        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+
+
+def docker_env(home):
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text("#!/bin/sh\nprintf '%s\\n' unix:///var/run/docker.sock\n")
+    docker.chmod(0o755)
+    env = dict(os.environ)
+    for key in (
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "BUILDX_CONFIG",
+        "BUILDX_BUILDER",
+    ):
+        env.pop(key, None)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    return patch.dict(os.environ, env, clear=True)
+
+
+def test_worker_docker(root, home, repo, single):
+    with docker_env(home):
+        assert_worker_docker(home, repo)
+
+
+def assert_worker_docker(home, repo):
+    for command in (
+        "docker build -t smoke .",
+        "docker buildx build .",
+        "docker run --rm smoke",
+    ):
+        assert passed(run(bypass(command, repo), home)), command
+
+    docker_config = home / ".docker/buildx"
+    docker_config.mkdir(parents=True)
+    (docker_config / "current").write_text('{"Name":"remote"}')
+    command = "docker buildx build ."
+    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    (docker_config / "current").unlink()
+    (docker_config / "defaults").mkdir()
+    (docker_config / "defaults/configured").write_text("remote")
+    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+
+    docker = home / "bin/docker"
+    docker.write_text("#!/bin/sh\nprintf '%s\\n' tcp://remote:2376\n")
+    command = "docker run --rm smoke"
+    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+
+
+def test_worker_docker_needs_approval(root, home, repo, single):
+    (repo / "https:/example.org/repo.git").mkdir(parents=True)
+    with docker_env(home):
+        for command in (
+            "docker build /tmp",
+            "docker build https://example.org/repo.git",
+            "docker buildx build --push .",
+            "docker run --privileged smoke",
+            "docker run -v /tmp:/host smoke",
+            "docker run --mount type=bind,source=/tmp,target=/host smoke",
+        ):
+            assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), (
+                command
+            )
+
+
+def test_worker_sandbox(root, home, repo, single):
+    for command in (
+        "rspec spec/example_spec.rb",
+        "bundle exec rspec",
+        "bats test.bats",
+        "vitest run",
+        "yarn test",
+        "npm test",
+        "pytest",
+        "python -m pytest",
+        "python3 -m unittest",
+        "heavy-slot take worker-tests -- bats test.bats",
+        "mise exec -- bats test.bats",
+    ):
+        assert passed(run(bypass(command, repo, False), home)), command
+        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    for command in (
+        "kamal deploy",
+        "./scripts/deploy-staging",
+        "mise exec -- ./scripts/deploy-production",
+        "git clean -fd",
+        "git reset --hard",
+        "github-write --timeout 60 pr merge 1",
+        "gh pr merge 1 -sR other.example/o/r",
+        "bats test.bats && ./scripts/deploy-staging",
+        "bash ./scripts/deploy-staging",
+        "npm run deploy:production",
+        "git push --force-with-lease origin feature",
+    ):
+        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+        assert force_asked(
+            run(bypass(command, repo, False), home), SANDBOX_ASK_REASON
+        ), command
+    for command in ("mise trust", "touch /tmp/outside"):
+        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+
+
+def test_worker_sandbox_comment(root, home, repo, single):
+    command = "printf '%s' ok # example; git clean -fd"
+    assert passed(run(bypass(command, repo, False), home)), command
+    command = "printf '%s' ok # comment\ngit clean -fd"
+    assert force_asked(run(bypass(command, repo, False), home), SANDBOX_ASK_REASON)
+
+
+def test_worker_deploy_plan_test(root, home, repo, single):
+    command = "heavy-slot take worker-tests -- mise run ci:deploy-plan:test"
+    assert passed(run(bypass(command, repo, False), home)), command
+    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    for task in (
+        "deploy:test",
+        "deploy:staging",
+        "deploy-staging:test",
+        "release:test",
+        "kamal:test",
+    ):
+        command = f"mise run {task}"
+        assert force_asked(
+            run(bypass(command, repo, False), home), SANDBOX_ASK_REASON
+        ), command
 
 
 def test_bypass_listed(root, home, repo, single):
@@ -299,7 +503,7 @@ def test_bypass_listed(root, home, repo, single):
 def test_bypass_force_ask(root, home, repo, single):
     for command in [*FORCE_ASK, *GH_FORCE_ASK]:
         result = run(bypass(command, repo), home)
-        assert result.stdout and force_asked(result, FORCE_ASK_REASON), (
+        assert force_asked(result, FORCE_ASK_REASON), (
             command,
             result,
         )
@@ -358,9 +562,9 @@ def test_shell_words(root, home, repo, single):
 
 def test_github_write_options(root, home, repo, single):
     listed = _adapter.listed_words
-    assert listed(["github-write", "--timeout", "5", "pr", "view", "1"])
-    assert not listed(["github-write", "--bogus", "pr", "view", "1"])
-    assert not listed(["github-write", "--timeout"])
+    assert listed(["github-write", "--timeout", "5", "pr", "view", "1"], str(repo))
+    assert not listed(["github-write", "--bogus", "pr", "view", "1"], str(repo))
+    assert not listed(["github-write", "--timeout"], str(repo))
 
 
 def test_bypass_deny_wins(root, home, repo, single):
@@ -461,6 +665,7 @@ def setup(root):
         "init",
     )
     git(repo, "worktree", "add", "-q", str(root / "linked"), "-b", "other")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
     single = root / "single"
     single.mkdir()
     git(single, "init", "-q")
@@ -480,6 +685,78 @@ def test_cwd(root, home, repo, single):
 def test_workspace_path(root, home, repo, single):
     result = run(agy("git stash", workspacePaths=[str(repo)]), home)
     assert "decision" in json.loads(result.stdout), result
+
+
+def test_command_cwd_protected_branches(root, home, repo, single):
+    command = "git push -u origin HEAD"
+    observed = {}
+    for branch in ("main", "trunk"):
+        checkout = root / branch
+        git(repo, "worktree", "add", "-q", "-b", branch, str(checkout))
+        payload = bypass(command, repo)
+        payload["toolCall"]["args"]["Cwd"] = str(checkout)
+        result = run(payload, home)
+        observed[branch] = json.loads(result.stdout) if result.stdout else {}
+    assert observed["main"].get("decision") == "deny", observed
+    assert observed["trunk"].get("decision") == "force_ask", observed
+    assert observed["trunk"].get("reason") == FORCE_ASK_REASON, observed
+
+
+def test_command_cwd_workspace_scope(root, home, repo, single):
+    alias = root / "checkout-link"
+    alias.symlink_to(repo, target_is_directory=True)
+    payload = bypass("git push origin HEAD", repo)
+    payload["toolCall"]["args"]["Cwd"] = str(alias)
+    assert passed(run(payload, home))
+    payload["workspacePaths"] = [str(single)]
+    result = run(payload, home)
+    assert result.stdout and json.loads(result.stdout)["decision"] == "force_ask"
+    payload["workspacePaths"] = [str(repo)]
+    del payload["cwd"]
+    assert passed(run(payload, home))
+    payload["toolCall"]["args"].update(BypassSandbox=False, Cwd="relative")
+    result = run(payload, home)
+    assert result.stdout and json.loads(result.stdout)["decision"] == "force_ask"
+
+
+def test_command_cwd_subfolder(root, home, repo, single):
+    subfolder = repo / "app"
+    subfolder.mkdir()
+    cases = (("git status", False), ("npm test", False), ("git push origin HEAD", True))
+    results = {}
+    for command, outside_sandbox in cases:
+        payload = bypass(command, repo, outside_sandbox)
+        payload["workspacePaths"] = [str(repo)]
+        payload["toolCall"]["args"]["Cwd"] = str(subfolder)
+        results[command] = passed(run(payload, home))
+    assert all(results.values()), results
+
+
+def test_command_cwd_other_checkouts(root, home, repo, single):
+    nested = repo / "nested"
+    git(repo, "worktree", "add", "-q", "-b", "nested-feature", str(nested))
+    for path in (root / "linked", repo / ".." / "linked", nested):
+        payload = bypass("git push origin HEAD", repo)
+        payload["workspacePaths"] = [str(root)]
+        payload["toolCall"]["args"]["Cwd"] = str(path)
+        result = run(payload, home)
+        assert result.stdout and json.loads(result.stdout)["decision"] == "force_ask", (
+            path,
+            result,
+        )
+
+
+def test_sandbox_git_global_options(root, home, repo, single):
+    for command in (
+        "git -C . clean -fdx",
+        "git -c x=y reset --hard",
+        "git --no-pager -C. -cx=y clean -fdx",
+        "git --git-dir=.git --work-tree=. reset --hard",
+        "git --git-dir .git --work-tree . clean -fdx",
+    ):
+        result = run(bypass(command, repo, False), home)
+        assert force_asked(result, SANDBOX_ASK_REASON), (command, result)
+    assert passed(run(bypass("git -c x=y status", repo, False), home))
 
 
 def test_send_input(root, home, repo, single):

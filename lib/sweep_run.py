@@ -28,6 +28,8 @@ sys.path.insert(0, str(LIB))
 import orch_settings  # noqa: E402
 import sweep_record  # noqa: E402
 
+from coordinator.watchers import agy_conversation  # noqa: E402
+
 LIMIT = sweep_record.SLICE_LINES
 DEFAULT_MAX_SLICES = 25
 PER_VALIDATOR = 40
@@ -999,7 +1001,18 @@ def worker_session(no_transcripts):
         )
         if done.returncode:
             raise ValueError("Herdr could not identify the worker")
-        session = json.loads(done.stdout)["result"]["agent"]["agent_session"]["value"]
+        agent = json.loads(done.stdout)["result"]["agent"]
+        if not isinstance(agent, dict):
+            raise ValueError("invalid Herdr agent record")
+        if agent.get("agent") == "agy" and agent.get("agent_session") is None:
+            workspace = agent.get("cwd")
+            if not isinstance(workspace, str) or not Path(workspace).is_absolute():
+                raise ValueError("Herdr did not report a Gemini pane directory")
+            session = agy_conversation.resolve(workspace, sweep_record.agy_store())
+            if session is None:
+                raise ValueError("no unique Gemini conversation for the Herdr pane")
+        else:
+            session = agent["agent_session"]["value"]
         if not isinstance(session, str) or not sweep_record.TOKEN.fullmatch(session):
             raise ValueError("invalid worker session id")
         return session

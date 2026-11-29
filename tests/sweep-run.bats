@@ -18,6 +18,7 @@ setup() {
 #!/usr/bin/env bash
 [ "$*" = 'agent get test-pane' ] || exit 1
 [ -z "${FAKE_NO_SESSION:-}" ] || { echo '{}'; exit 0; }
+[ ! -f "$TMP/herdr-agent.json" ] || { cat "$TMP/herdr-agent.json"; exit 0; }
 echo '{"result":{"agent":{"agent_session":{"value":"worker-session"}}}}'
 EOF
   chmod +x "$TMP/bin/herdr"
@@ -1271,6 +1272,44 @@ json.dump(r,open(sys.argv[1],"w"))' "$TMP/record.json" "$mutation" "$runtime"
   [ ! -e "$TMP/agent.calls" ]
   FAKE_NO_SESSION=1 run_sweep --no-comment --no-transcripts
   [ "$status" -eq 0 ]
+}
+
+@test "a Gemini pane without a Herdr session can attest a Claude sweep" {
+  local session=11111111-1111-1111-1111-111111111111
+  export AGY_CONVERSATIONS_DIR="$TMP/agy"
+  mkdir -p "$AGY_CONVERSATIONS_DIR"
+  python3 - "$TMP/herdr-agent.json" "$REPO" "$AGY_CONVERSATIONS_DIR/$session.db" <<'PY'
+import json, sqlite3, sys
+from pathlib import Path
+
+record, workspace, database = map(Path, sys.argv[1:])
+record.write_text(json.dumps({"result": {"agent": {
+    "agent": "agy", "pane_id": "test-pane", "cwd": str(workspace),
+}}}))
+uri = workspace.as_uri().encode()
+size = bytearray()
+n = len(uri)
+while n > 127:
+    size.append((n & 127) | 128)
+    n >>= 7
+size.append(n)
+with sqlite3.connect(database) as db:
+    db.execute("CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)")
+    db.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (b"\x0a" + size + uri,))
+PY
+
+  FAKE_FINDINGS=1 FAKE_PERSIST=1 run_sweep --runtime claude --no-comment
+  [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
+  [ "$(field 'r["runtime"]')" = claude ]
+  run --separate-stderr "$ROOT/orch-sweep-record" check --record "$TMP/record.json" --head "$HEAD_SHA" --exact --session "$session"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
+
+  cp "$AGY_CONVERSATIONS_DIR/$session.db" "$AGY_CONVERSATIONS_DIR/22222222-2222-2222-2222-222222222222.db"
+  rm "$TMP/agent.calls"
+  run_sweep --runtime claude --no-comment
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *'worker session unavailable'* ]]
+  [ ! -e "$TMP/agent.calls" ]
 }
 
 @test "ORCH_HERDR_SESSION_TIMEOUT_S is how long the herdr session lookup may take" {

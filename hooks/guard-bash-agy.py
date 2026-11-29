@@ -4,12 +4,14 @@ a manage_task send_input types into a running command.
 A deny prints {"decision": "deny", "reason": ...}; a pass prints nothing: agy reads
 "{}" as a deny. Errors fail open, except on a BypassSandbox run_command.
 A BypassSandbox run_command that is not one simple listed command prints
-{"decision": "force_ask", ...}; so does any error on that path.
+{"decision": "force_ask", ...}; so does any error on that path. Recognized
+destructive or deployment commands also require confirmation in the sandbox.
 """
 
 import datetime
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -25,7 +27,6 @@ ORCH_TOOLS = ("orch-signal", "orch-signal-agy", "heavy-slot", "github-write")
 BYPASS_LIST = {
     "orch-signal": None,
     "orch-signal-agy": None,
-    "github-write": None,  # its gh arguments are checked against "gh"
     "heavy-slot": dict.fromkeys(("count", "list", "stop")),
     "herdr": {
         "pane": dict.fromkeys(
@@ -34,11 +35,6 @@ BYPASS_LIST = {
         "workspace": dict.fromkeys(("get", "list", "report-metadata")),
         "tab": dict.fromkeys(("list",)),
         "agent": dict.fromkeys(("list", "get", "read", "wait")),
-    },
-    "git": dict.fromkeys(("add", "commit", "push")),
-    "gh": {
-        **dict.fromkeys(("pr", "issue", "api")),
-        "run": dict.fromkeys(("list", "view", "watch")),
     },
 }
 UNQUOTED_STOPS = set(";&|<>()#{}")
@@ -56,10 +52,10 @@ GH_READ_BOOLEAN_SHORTS = {
 }
 FORCE_ASK_REASON = (
     "Outside the terminal sandbox, the guard asks for every command except one "
-    "simple listed command: orch-signal, orch-signal-agy, github-write with listed "
-    "gh arguments, heavy-slot (take only with a listed command after --), herdr "
-    "read and report-metadata subcommands, git add|commit|push, gh pr|issue|api "
-    "and gh run list|view|watch, with no redirect, pipe, chain, comment, brace, $ "
+    "simple listed command: orch-signal, orch-signal-agy, selected GitHub reads "
+    "and github-write pull request writes, heavy-slot (take only with a listed "
+    "command after --), herdr reads and report-metadata, routine Git on the current "
+    "branch, or a local Docker build or run, with no redirect, pipe, chain, comment, brace, $ "
     "or backtick outside single quotes, backslash, second line, -c or -e. For gh, "
     "web flags and explicit URLs or repositories on other hosts also require approval. "
     "Approve this command only if you expect it."
@@ -67,6 +63,14 @@ FORCE_ASK_REASON = (
 GUARD_ERROR_REASON = (
     "The Bash guard could not read or check this command outside the terminal "
     "sandbox; approve it only if you expect it."
+)
+SANDBOX_ASK_REASON = (
+    "This destructive or deployment command requires approval even in the "
+    "terminal sandbox. Approve it only if you expect it."
+)
+CWD_ASK_REASON = (
+    "The command's working directory differs from the hook's scope or could "
+    "not be verified. Approve it only if you expect it."
 )
 
 
@@ -82,8 +86,7 @@ def log_failure(exc, command=None, kind="fail-open"):
 
 
 def simple_words(command):
-    """Words of one simple command; None on an unquoted operator, brace or #, a $ or
-    backtick outside single quotes, a backslash or a line break."""
+    """Words of one command without shell operators, comments, expansions or line breaks."""
     if any(c in command for c in "\n\r\\"):
         return None
     quote = None
@@ -98,7 +101,7 @@ def simple_words(command):
                 quote = None
         elif c in "'\"":
             quote = c
-        elif c in UNQUOTED_STOPS:
+        elif c in UNQUOTED_STOPS or c in EXPANDING_CHARS:
             return None
     return shlex.split(command)
 
@@ -200,15 +203,259 @@ def listed_gh_options(args):
     return True
 
 
-def listed_words(words):
+def inside_checkout(path, cwd):
+    if not path or any(c in path for c in EXPANDING_CHARS):
+        return False
+    root = Path(cwd).resolve()
+    return (root / path).resolve().is_relative_to(root)
+
+
+def command_value(cwd, *args):
+    result = subprocess.run(
+        args, cwd=cwd, capture_output=True, text=True, timeout=2, check=False
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def listed_git(args, cwd):
+    if not args:
+        return False
+    subcommand, *args = args
+    if subcommand not in ("add", "commit", "push"):
+        return False
+    if subcommand == "add":
+        if args and args[0] in ("-A", "--all", "-u", "--update"):
+            args = args[1:]
+        literal_paths = args[:1] == ["--"]
+        if literal_paths:
+            args = args[1:]
+        return all(
+            not a.startswith(":")
+            and (literal_paths or not a.startswith("-"))
+            and inside_checkout(a, cwd)
+            for a in args
+        )
+    if subcommand == "commit":
+        if args[:1] in (["-a"], ["--all"], ["--allow-empty"]):
+            args = args[1:]
+        if len(args) < 2 or args[0] not in ("-m", "--message"):
+            return False
+        paths = args[2:]
+        return not paths or (
+            paths[0] == "--"
+            and all(
+                not a.startswith(":") and inside_checkout(a, cwd) for a in paths[1:]
+            )
+        )
+    if args[:1] in (["-u"], ["--set-upstream"]):
+        args = args[1:]
+    if len(args) != 2 or args[0] != "origin":
+        return False
+    branch = command_value(cwd, "git", "symbolic-ref", "--quiet", "HEAD").removeprefix(
+        "refs/heads/"
+    )
+    default = command_value(
+        cwd, "git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"
+    )
+    if (
+        not branch
+        or branch in ("main", "master")
+        or not default.startswith("refs/remotes/origin/")
+        or default == f"refs/remotes/origin/{branch}"
+    ):
+        return False
+    if args[1] not in (
+        branch,
+        "HEAD",
+        f"HEAD:{branch}",
+        f"HEAD:refs/heads/{branch}",
+        f"refs/heads/{branch}",
+    ):
+        return False
+    return (
+        command_value(
+            cwd, "git", "config", "--type=bool", "--get", "remote.origin.mirror"
+        )
+        != "true"
+        and command_value(cwd, "git", "config", "--get", "push.recurseSubmodules")
+        in ("", "no", "check")
+        and command_value(
+            cwd, "git", "config", "--type=bool", "--get", "push.followTags"
+        )
+        != "true"
+    )
+
+
+def listed_github_write(args, cwd):
+    if args[:1] == ["api"]:
+        if len(args) < 2 or not re.fullmatch(
+            r"repos/[\w.-]+/[\w.-]+/pulls/[1-9]\d*/comments/[1-9]\d*/replies", args[1]
+        ):
+            return False
+        tail = args[2:]
+        if tail[:2] in (["-X", "POST"], ["--method", "POST"]):
+            tail = tail[2:]
+        return (
+            len(tail) == 2
+            and tail[0] in ("-f", "--raw-field")
+            and tail[1].startswith("body=")
+        )
+    if args[:2] not in (["pr", "create"], ["pr", "comment"], ["pr", "edit"]):
+        return False
+    switches = {
+        "--draft",
+        "-d",
+        "--fill",
+        "-f",
+        "--fill-first",
+        "--fill-verbose",
+        "--no-maintainer-edit",
+        "--edit-last",
+        "--create-if-none",
+    }
+    fields = {
+        "--title",
+        "-t",
+        "--body",
+        "-b",
+        "--body-file",
+        "-F",
+        "--base",
+        "-B",
+        "--head",
+        "-H",
+        "--label",
+        "-l",
+        "--add-label",
+        "--remove-label",
+        "--repo",
+        "-R",
+        "--reviewer",
+        "-r",
+        "--assignee",
+        "-a",
+        "--milestone",
+        "-m",
+        "--project",
+        "-p",
+    }
+    provided = set()
+    remaining = iter(args[2:])
+    for word in remaining:
+        name, separator, value = word.partition("=")
+        if name in switches:
+            provided.add(name)
+            continue
+        if not word.startswith("-"):
+            if not listed_gh_options([*args[:2], word]):
+                return False
+            continue
+        if name not in fields:
+            return False
+        value = value if separator else next(remaining, None)
+        if value is None:
+            return False
+        if name in ("-H", "--head") and not value:
+            return False
+        if name in ("-F", "--body-file") and not inside_checkout(value, cwd):
+            return False
+        if name in ("-R", "--repo") and (
+            not value
+            or value.startswith("-")
+            or not listed_gh_options([*args[:2], name, value])
+        ):
+            return False
+        provided.add(name)
+    body = bool(provided & {"--body", "-b", "--body-file", "-F"})
+    if args[1] == "create":
+        # An explicit head tells gh to use the branch already on GitHub.
+        return bool(provided & {"--head", "-H"}) and (
+            bool(provided & {"--fill", "-f", "--fill-first", "--fill-verbose"})
+            or body
+            and bool(provided & {"--title", "-t"})
+        )
+    if args[1] == "comment":
+        return body
+    return bool(provided - {"--repo", "-R"})
+
+
+def listed_gh_read(args):
+    return (
+        tuple(args[:2]) in GH_READ_BOOLEAN_SHORTS
+        or args[:2] == ["run", "watch"]
+        or args[:1] == ["api"]
+        and len(args) == 2
+        and not args[1].startswith("-")
+    ) and listed_gh_options(args)
+
+
+def listed_docker(args, cwd):
+    buildx = args[:2] == ["buildx", "build"]
+    if buildx:
+        args = args[1:]
+    if args[:1] == ["build"]:
+        args = args[1:]
+        if (
+            len(args) >= 3
+            and args[0] in ("-t", "--tag")
+            and not args[1].startswith("-")
+        ):
+            args = args[2:]
+        if (
+            len(args) != 1
+            or args[0].startswith("-")
+            or ":" in args[0]
+            or not inside_checkout(args[0], cwd)
+            or not (Path(cwd) / args[0]).is_dir()
+        ):
+            return False
+        if os.environ.get("BUILDX_BUILDER") or buildx and has_builder_override():
+            return False
+    elif args[:1] == ["run"]:
+        args = args[1:]
+        if args[:1] == ["--rm"]:
+            args = args[1:]
+        if not args or args[0].startswith("-"):
+            return False
+    else:
+        return False
+    host = os.environ.get("DOCKER_HOST")
+    if not host or os.environ.get("DOCKER_CONTEXT"):
+        host = command_value(
+            cwd,
+            "docker",
+            "context",
+            "inspect",
+            "--format",
+            "{{.Endpoints.docker.Host}}",
+        )
+    return host.startswith("unix://")
+
+
+def has_builder_override():
+    docker_config = Path(os.environ.get("DOCKER_CONFIG") or Path.home() / ".docker")
+    buildx_config = Path(os.environ.get("BUILDX_CONFIG") or docker_config / "buildx")
+    current = buildx_config / "current"
+    # Buildx also keeps per-context defaults when switching between contexts.
+    return bool(
+        (current.exists() and json.loads(current.read_text()).get("Name"))
+        or next((buildx_config / "defaults").glob("*"), None)
+    )
+
+
+def listed_words(words, cwd):
     if not words or any(w in ("-c", "-e") for w in words[1:]):
         return False
     program = program_name(words[0])
-    if program == "gh" and not listed_gh_options(words[1:]):
-        return False
+    if program == "git":
+        return listed_git(words[1:], cwd)
+    if program == "docker":
+        return listed_docker(words[1:], cwd)
+    if program == "gh":
+        return listed_gh_read(words[1:])
     if program == "github-write":
         gh = github_write_args(words[1:])
-        return gh is not None and listed_words(["gh", *gh])
+        return gh is not None and (listed_gh_read(gh) or listed_github_write(gh, cwd))
     node = BYPASS_LIST.get(program, False)
     rest = iter(words[1:])
     while node is not None:
@@ -220,7 +467,7 @@ def listed_words(words):
             return (
                 child is not None
                 and program_name(child[0]) != "heavy-slot"
-                and listed_words(child)
+                and listed_words(child, cwd)
             )
         node = node.get(word, False)
     return True
@@ -244,7 +491,7 @@ def guard(command, cwd):
     return None
 
 
-def shell_words(command):
+def shell_words(command, skip_comments=False):
     """Each word of command with its quotes removed, the offset where it ends, and
     whether it is the first word of a command."""
     text = command + " "
@@ -255,6 +502,11 @@ def shell_words(command):
     i = 0
     while i < len(text):
         c = text[i]
+        if skip_comments and quote is None and word is None and c == "#":
+            i = text.find("\n", i)
+            if i < 0:
+                break
+            continue
         if c == quote:
             quote = None
         elif quote is None and c in "'\"":
@@ -275,6 +527,120 @@ def shell_words(command):
     return words
 
 
+def git_subcommand_args(args):
+    value_options = (
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--config-env",
+        "--attr-source",
+    )
+    flag_options = (
+        "-p",
+        "-P",
+        "--paginate",
+        "--no-pager",
+        "--bare",
+        "--no-replace-objects",
+        "--no-lazy-fetch",
+        "--no-optional-locks",
+        "--no-advice",
+        "--literal-pathspecs",
+        "--glob-pathspecs",
+        "--noglob-pathspecs",
+        "--icase-pathspecs",
+    )
+    index = 0
+    while index < len(args):
+        option = args[index]
+        name, separator, _ = option.partition("=")
+        if option in value_options:
+            index += 2
+        elif (
+            option in flag_options
+            or separator
+            and name in (*value_options, "--exec-path")
+            or option.startswith(("-C", "-c"))
+        ):
+            index += 1
+        else:
+            break
+    return args[index:]
+
+
+def needs_confirmation(command):
+    """Ask before direct destructive or deployment commands, even in the sandbox."""
+    words = []
+    stages = []
+    for word, _, first in shell_words(command, skip_comments=True):
+        if first:
+            words = []
+            stages.append(words)
+        words.append(word)
+    for stage in stages:
+        while stage:
+            program, *args = stage
+            name = Path(program).name
+            if "=" in program and not program.startswith("="):
+                stage = args
+            elif name in ("mise", "heavy-slot", "bundle") and "--" in args:
+                stage = args[args.index("--") + 1 :]
+            elif name in ("bundle", "mise") and args[:1] == ["exec"]:
+                stage = args[1:]
+            elif name in ("bash", "sh", "zsh") and args and not args[0].startswith("-"):
+                stage = args
+            else:
+                break
+        if not stage:
+            continue
+        if name == "git":
+            args = git_subcommand_args(args)
+        if (
+            name == "git"
+            and (
+                args[:1] == ["clean"]
+                or args[:1] == ["reset"]
+                and "--hard" in args
+                or args[:1] == ["push"]
+                and any(
+                    a in ("-f", "--force", "--force-if-includes")
+                    or a.startswith(("+", "--force-with-lease"))
+                    for a in args[1:]
+                )
+            )
+            or name in ("gh", "github-write")
+            and listed_merge(name, args)
+            or name == "kamal"
+            and "deploy" in args
+            or name in ("mise", "npm", "yarn")
+            and deploy_task(args)
+            or "deploy" in re.split(r"[-_.:]", name)
+        ):
+            return True
+    return False
+
+
+def deploy_task(args):
+    if args[:1] == ["run"]:
+        args = args[1:]
+    if not args:
+        return False
+    task = args[0]
+    first, *rest = task.split(":")
+    if first in ("deploy", "release", "kamal") or first.startswith("deploy-"):
+        return True
+    return "deploy" in re.split(r"[-_.:]", task) and (not rest or rest[-1] != "test")
+
+
+def listed_merge(program, args):
+    if program == "github-write":
+        args = github_write_args(args) or []
+    return args[:2] == ["pr", "merge"]
+
+
 def bypass_reply(command, cwd, flag_ok):
     take = False
     for word, end, first in shell_words(command):
@@ -287,9 +653,61 @@ def bypass_reply(command, cwd, flag_ok):
     if not flag_ok:
         raise ValueError("BypassSandbox is not a boolean")
     words = simple_words(command)
-    if not listed_words(words):
+    if not listed_words(words, cwd):
         return {"decision": "force_ask", "reason": FORCE_ASK_REASON}
     return None
+
+
+def real_directory(value):
+    if not isinstance(value, str) or not os.path.isabs(value):
+        return None
+    try:
+        directory = Path(value).resolve(strict=True)
+        return directory if directory.is_dir() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def same_checkout_scope(cwd, root):
+    if root is None or not cwd.is_relative_to(root):
+        return False
+    while cwd != root:
+        try:
+            (cwd / ".git").lstat()
+        except FileNotFoundError:
+            cwd = cwd.parent
+        except OSError:
+            return False
+        else:
+            return False
+    return True
+
+
+def command_directory(data, requested):
+    hook_cwd = data.get("cwd")
+    workspaces = data.get("workspacePaths") or []
+    if requested is None:
+        return hook_cwd or (workspaces[0] if workspaces else None), False
+
+    cwd = real_directory(requested)
+    if cwd is None:
+        return None, True
+    matches_hook = (
+        same_checkout_scope(cwd, real_directory(hook_cwd))
+        if hook_cwd
+        else bool(workspaces)
+    )
+    matches_workspace = not workspaces or (
+        isinstance(workspaces, list)
+        and any(
+            root is not None
+            and (
+                cwd.is_relative_to(root) if hook_cwd else same_checkout_scope(cwd, root)
+            )
+            for root in map(real_directory, workspaces)
+        )
+    )
+    return str(cwd), not (matches_hook and matches_workspace)
 
 
 def main():
@@ -311,13 +729,20 @@ def main():
             command = args["Input"]
         else:
             return 0
-        cwd = data.get("cwd") or (data.get("workspacePaths") or [None])[0]
+        cwd, ask_cwd = command_directory(data, args.get("Cwd") if run else None)
+        if ask_cwd and cwd is None:
+            print(json.dumps({"decision": "force_ask", "reason": CWD_ASK_REASON}))
+            return 0
         if not isinstance(command, str) or not isinstance(cwd, str):
             raise ValueError("invalid hook input")
         reason = guard(command, cwd)
         reply = {"decision": "deny", "reason": reason} if reason is not None else None
         if reply is None and bypass:
             reply = bypass_reply(command, cwd, flag_ok)
+        if reply is None and ask_cwd:
+            reply = {"decision": "force_ask", "reason": CWD_ASK_REASON}
+        if reply is None and run and needs_confirmation(command):
+            reply = {"decision": "force_ask", "reason": SANDBOX_ASK_REASON}
         if reply is not None:
             print(json.dumps(reply))
     except Exception as exc:

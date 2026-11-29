@@ -178,7 +178,7 @@ teardown() {
   [ -d "$HOME/.claude/heavy-slots" ]
 }
 
-@test "agy gets only the wrapper and eight GitHub command prefixes" {
+@test "agy gets only the routine worker command prefixes" {
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
   LC_ALL=C sort <<RULES | diff -u - <(allow_rules | grep -vE '^(read_file|write_file)\(/' | LC_ALL=C sort)
@@ -191,6 +191,13 @@ command(gh issue view)
 command(gh issue list)
 command(gh run view)
 command(gh run list)
+command(git add)
+command(git commit)
+command(git push)
+command(github-write)
+command(docker build)
+command(docker buildx build)
+command(docker run)
 RULES
 }
 

@@ -124,6 +124,13 @@ def settings(cwd, reads, writes, wrapper):
             "command(gh issue list)",
             "command(gh run view)",
             "command(gh run list)",
+            "command(git add)",
+            "command(git commit)",
+            "command(git push)",
+            "command(github-write)",
+            "command(docker build)",
+            "command(docker buildx build)",
+            "command(docker run)",
         ]
     )
     return {"permissions": {"allow": rules}}
