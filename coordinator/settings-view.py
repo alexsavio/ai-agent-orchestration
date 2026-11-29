@@ -129,6 +129,7 @@ APPLIES = {
         "herdr.socket",
         "herdr.todo_popup",
         "herdr.settings_popup",
+        "herdr.update_popup",
     ),
     **_applies(SCRIPTS_AND_SERVICES, "watchers.python3", "herdr.bin"),
     **_applies(ALL_READERS, "heavy_slots.max", "recycle.pct"),

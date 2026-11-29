@@ -12,8 +12,6 @@ import importlib.util
 import json
 import os
 import re
-import socket
-import stat
 import sys
 import time
 from pathlib import Path
@@ -36,7 +34,7 @@ from feed_attach import (
     read_record,
     will_read,
 )
-from peer_binding import binding, binding_data, owns_session
+from peer_binding import binding, binding_data, owns_session, send_to_socket
 
 POLICY_KEY = "delivery"
 PR_MODES = ("audit", "pulls")
@@ -61,23 +59,6 @@ OWNER = re.compile(
 spec = importlib.util.spec_from_file_location("reader", w.ROOT / "read-alerts.py")
 reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
-
-
-def send_to_socket(path, token, message):
-    info = path.lstat()
-    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-        raise ValueError("socket is not an owned socket")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-        stream.settimeout(5)
-        stream.connect(str(path))
-        frames = [
-            {"type": "auth", "token": token},
-            {"type": "user", "message": {"role": "user", "content": message}},
-        ]
-        stream.sendall(
-            ("\n".join(json.dumps(frame) for frame in frames) + "\n").encode()
-        )
-        stream.shutdown(socket.SHUT_WR)
 
 
 def stale_binding_alerts(args, cursor):

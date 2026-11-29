@@ -64,6 +64,16 @@ if __name__ == "__main__":
 import orch_doctor as doctor  # noqa: E402
 
 
+def state_folder(environ):
+    return (
+        Path(
+            environ.get("XDG_STATE_HOME")
+            or Path(environ.get("HOME") or Path.home()) / ".local/state"
+        )
+        / "orch-doctor"
+    )
+
+
 class DoctorTab:
     def __init__(self, environ):
         self.env = environ
@@ -78,13 +88,7 @@ class DoctorTab:
         self.index = 0
         self.scroll = 0
         self.process = None
-        self.folder = (
-            Path(
-                environ.get("XDG_STATE_HOME")
-                or Path(environ.get("HOME") or Path.home()) / ".local/state"
-            )
-            / "orch-doctor"
-        )
+        self.folder = state_folder(environ)
         self.log = ""
         self.ctx = None
         self.asking = False

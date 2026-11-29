@@ -39,13 +39,37 @@ def rpc(method, params):
             return json.loads(stream.readline(1024 * 1024))
 
 
-def pidfile():
+def plugin_state_dirs(plugin=None):
+    plugin = PLUGIN if plugin is None else plugin
+    configured = os.environ.get("HERDR_PLUGIN_STATE_DIR")
+    if configured:
+        base = Path(configured)
+        if plugin == PLUGIN:
+            return [base]
+        return [base.parent / plugin, base] if base.name == PLUGIN else [base]
+    home = Path(os.environ.get("HOME") or Path.home())
+    dirs = [home / ".local/state/herdr/plugins" / plugin]
+    xdg = os.environ.get("XDG_STATE_HOME")
+    if xdg:
+        alt = Path(xdg) / "herdr/plugins" / plugin
+        if alt not in dirs:
+            dirs.append(alt)
+    return dirs
+
+
+def pidfiles(plugin=None, stem=None):
+    stem = STEM if stem is None else stem
     session = hashlib.sha256(os.environ["HERDR_SOCKET_PATH"].encode()).hexdigest()[:16]
-    directory = Path(
-        os.environ.get("HERDR_PLUGIN_STATE_DIR", Path.home() / ".claude/coordinator")
-    )
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory / f"{STEM}-{session}.json"
+    return [
+        directory / f"{stem}-{session}.json" for directory in plugin_state_dirs(plugin)
+    ]
+
+
+def pidfile():
+    paths = pidfiles()
+    chosen = next((path for path in paths if path.parent.is_dir()), paths[0])
+    chosen.parent.mkdir(parents=True, exist_ok=True)
+    return chosen
 
 
 def process_identity(pid):
@@ -162,6 +186,13 @@ def open_popup():
     path = pidfile()
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        legacy = (
+            Path(os.environ.get("HOME") or Path.home())
+            / ".claude/coordinator"
+            / path.name
+        )
+        if legacy != path and legacy.is_file():
+            replace(legacy)
         replace(path)
         token = uuid.uuid4().hex
         command = [

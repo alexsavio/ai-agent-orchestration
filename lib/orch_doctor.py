@@ -232,10 +232,10 @@ CHECKS = [
 ]
 
 
-def inspect(ctx, publish=None):
+def inspect(ctx, publish=None, advisor_only=False):
     from doctor_advisor import advisor_checks
 
-    checks = CHECKS + advisor_checks(ctx)
+    checks = advisor_checks(ctx) if advisor_only else CHECKS + advisor_checks(ctx)
 
     def one(check):
         name, fn, hint = check
@@ -346,9 +346,14 @@ def main(argv=None):
     parser.add_argument(
         "--ai", action="store_true", help="ask Claude for suggested changes"
     )
+    parser.add_argument(
+        "--advisor",
+        action="store_true",
+        help="run only model and tool upgrade checks",
+    )
     args = parser.parse_args(argv)
     ctx = Context(os.environ)
-    results, code = inspect(ctx)
+    results, code = inspect(ctx, advisor_only=True) if args.advisor else inspect(ctx)
     if args.ai:
         try:
             ai = ask_ai(ctx, results)

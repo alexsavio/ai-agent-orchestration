@@ -338,6 +338,48 @@ class PopupTest(IsolatedTestCase):
         with patch.object(self.popup, "rpc", side_effect=OSError("offline")):
             self.assertTrue(self.popup.pane_exists("w1:p9"))
 
+    def test_open_replaces_popup_registered_at_legacy_coordinator_path(self):
+        home = Path(self.tmp.name) / "home"
+        legacy_dir = home / ".claude/coordinator"
+        legacy_dir.mkdir(parents=True)
+        with patch.dict(
+            os.environ,
+            {"HOME": str(home), "HERDR_SOCKET_PATH": "/test/herdr.sock"},
+            clear=False,
+        ):
+            os.environ.pop("HERDR_PLUGIN_STATE_DIR", None)
+            os.environ.pop("XDG_STATE_HOME", None)
+            new_path = self.popup.pidfile()
+            new_path.unlink(missing_ok=True)
+            legacy_path = legacy_dir / new_path.name
+            legacy_path.write_text(json.dumps(self.record))
+            events = []
+
+            def fake_open(cmd, **kwargs):
+                events.append("open")
+                tok = cmd[cmd.index("--env") + 1].split("=", 1)[1]
+                new_path.write_text(
+                    json.dumps({**self.record, "pid": 54321, "token": tok})
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                patch.object(
+                    self.popup,
+                    "process_identity",
+                    side_effect=[self.identity, self.identity, None],
+                ),
+                patch.object(
+                    self.popup.os,
+                    "kill",
+                    side_effect=lambda *args: events.append("terminate"),
+                ) as kill,
+                patch.object(self.popup.subprocess, "run", side_effect=fake_open),
+            ):
+                self.assertEqual(self.popup.open_popup(), 0)
+        self.assertEqual(events, ["terminate", "open"])
+        kill.assert_called_once_with(12345, self.popup.signal.SIGTERM)
+
 
 if __name__ == "__main__":
     unittest.main()

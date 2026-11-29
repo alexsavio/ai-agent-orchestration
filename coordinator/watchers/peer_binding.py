@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import stat
 from pathlib import Path
 
@@ -46,3 +47,20 @@ def binding(path):
     os.kill(int(value["pid"]), 0)
     owns_session(value)
     return Path(value["socket"]), value["token"]
+
+
+def send_to_socket(path, token, message):
+    info = path.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError("socket is not an owned socket")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(5)
+        stream.connect(str(path))
+        frames = [
+            {"type": "auth", "token": token},
+            {"type": "user", "message": {"role": "user", "content": message}},
+        ]
+        stream.sendall(
+            ("\n".join(json.dumps(frame) for frame in frames) + "\n").encode()
+        )
+        stream.shutdown(socket.SHUT_WR)

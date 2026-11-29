@@ -568,6 +568,13 @@ SETTINGS = [
         "install.sh links a Herdr plugin that opens a settings editor for this file in a popup on prefix+shift+s, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env",
     ),
     _g(
+        "herdr.update_popup",
+        "ORCH_HERDR_UPDATE_POPUP",
+        "bool",
+        True,
+        'install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env',
+    ),
+    _g(
         "user_todo.status_dir",
         "ORCH_USER_TODO_STATUS_DIR",
         "str",

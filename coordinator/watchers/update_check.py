@@ -6,6 +6,7 @@ and a lock in the clone allows one update per clone.
 
 import contextlib
 import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -16,6 +17,7 @@ from pathlib import Path
 
 BRANCH = "main"
 SHOWN = 8
+POPUP_SHOWN = 5
 FETCH_S = 60
 PULL_S = 120
 GIT_S = 15
@@ -28,8 +30,12 @@ CHECKING = "Checking for updates..."
 CURRENT = "Orchestrator is up to date."
 PULLING = "Updating: getting the new changes..."
 INSTALLING = "Updating: installing..."
+UPDATING_TOOLS = "Updating: updating tools..."
 UPDATED = "Updated. Close and reopen this popup to use the new version."
+TOOLS_BUSY = "Updated orchestrator; another tool update batch is already running."
+TOOLS_FAILED = "Updated orchestrator; a tool update failed (see Doctor update log)."
 INSTALL_MARK = "== install"
+TOOLS_MARK = "== tools"
 
 
 class Blocked(Exception):
@@ -136,8 +142,8 @@ def require_clean_main(repo, runs=None):
         raise Blocked("This copy has local changes, so it cannot be updated here.")
 
 
-def check(repo, runs=None):
-    """The lines to show and whether an update can be offered."""
+def inspect_clone(repo, runs=None, fetch=True, shown=SHOWN):
+    """State of repo against its upstream; fetch=False reads only local refs."""
 
     def ask(*args, timeout=GIT_S):
         return git(repo, *args, timeout=timeout, runs=runs)
@@ -146,36 +152,95 @@ def check(repo, runs=None):
         with clone_lock(repo, runs):
             pass
         require_clean_main(repo, runs)
-        ask("fetch", "--quiet", timeout=FETCH_S)
+        if fetch:
+            ask("fetch", "--quiet", timeout=FETCH_S)
+        upstream_sha = ask("rev-parse", "@{u}")
         if int(ask("rev-list", "--count", "@{u}..HEAD")):
             raise Blocked(
                 "This copy has its own commits, so it cannot be updated here."
             )
         count = int(ask("rev-list", "--count", "HEAD..@{u}"))
-        if not count:
-            return [CURRENT], False
-        subjects = ask("log", f"-{SHOWN}", "--format=%s", "HEAD..@{u}")
+        subjects = (
+            ask("log", f"-{shown}", "--format=%s", "HEAD..@{u}").splitlines()
+            if count
+            else []
+        )
     except Blocked as blocked:
-        return [str(blocked)], False
+        return {
+            "offer": False,
+            "current": False,
+            "upstream_sha": "",
+            "count": 0,
+            "subjects": [],
+            "error": str(blocked),
+        }
     except subprocess.TimeoutExpired:
-        return [f"Could not check for updates: {TOO_LONG}"], False
+        return {
+            "offer": False,
+            "current": False,
+            "upstream_sha": "",
+            "count": 0,
+            "subjects": [],
+            "error": f"Could not check for updates: {TOO_LONG}",
+        }
     except (OSError, RuntimeError) as error:
-        return [f"Could not check for updates: {error}"], False
+        return {
+            "offer": False,
+            "current": False,
+            "upstream_sha": "",
+            "count": 0,
+            "subjects": [],
+            "error": f"Could not check for updates: {error}",
+        }
+    return {
+        "offer": count > 0,
+        "current": count == 0,
+        "upstream_sha": upstream_sha,
+        "count": count,
+        "subjects": subjects,
+        "error": None,
+    }
+
+
+def format_status(info, heading="Update available:", tail=".", shown=SHOWN):
+    if info["error"]:
+        return [info["error"]], False
+    if not info["offer"]:
+        return [CURRENT], False
+    count = info["count"]
     noun = "change" if count == 1 else "changes"
-    lines = [f"Update available: {count} new {noun}.", ""]
-    lines += [f"- {subject}" for subject in subjects.splitlines()]
-    if count > SHOWN:
-        lines.append(f"and {count - SHOWN} more")
+    lines = [f"{heading} {count} new {noun}{tail}", ""]
+    lines += [f"- {subject}" for subject in info["subjects"]]
+    if count > shown:
+        lines.append(f"and {count - shown} more")
     return lines, True
 
 
-class Updater:
-    """What the update tab shows; lines and offer change only through check, update and poll."""
+def check(repo, runs=None):
+    """The lines to show and whether an update can be offered."""
+    return format_status(inspect_clone(repo, runs=runs))
 
-    def __init__(self):
-        self.lines, self.offer = [CHECKING], False
+
+class Updater:
+    """What the update view shows; lines and offer change only through seed, check, update and poll."""
+
+    def __init__(
+        self,
+        heading="Update available:",
+        tail=".",
+        shown=SHOWN,
+        updated=UPDATED,
+    ):
+        self.heading, self.tail, self.shown, self.updated = (
+            heading,
+            tail,
+            shown,
+            updated,
+        )
+        self.lines, self.offer, self.upstream_sha = [CHECKING], False, ""
         self.thread, self.found = None, None
         self.process, self.log, self.repo = None, None, None
+        self.saw_install, self.saw_tools = False, False
         self.ran, self.runs = False, Runs()
 
     def close(self):
@@ -185,6 +250,19 @@ class Updater:
     def busy(self):
         return self.thread is not None or self.process is not None
 
+    def seed(self, repo):
+        """Loads any already-fetched upstream changes without a network fetch."""
+        if self.busy() or self.ran:
+            return False
+        info = inspect_clone(repo, self.runs, fetch=False, shown=self.shown)
+        if not info["offer"]:
+            return False
+        self.lines, self.offer = format_status(
+            info, self.heading, self.tail, self.shown
+        )
+        self.upstream_sha = info["upstream_sha"]
+        return True
+
     def check(self, repo):
         """Looks for new commits in the background; an update's result stays."""
         if self.busy() or self.ran:
@@ -192,29 +270,64 @@ class Updater:
         self.lines, self.offer = [CHECKING], False
 
         def work():
-            self.found = check(repo, self.runs)
+            if (
+                self.heading == "Update available:"
+                and self.tail == "."
+                and self.shown == SHOWN
+            ):
+                self.found = (*check(repo, self.runs), "")
+            else:
+                info = inspect_clone(repo, self.runs, fetch=True, shown=self.shown)
+                lines, offer = format_status(info, self.heading, self.tail, self.shown)
+                self.found = (lines, offer, info["upstream_sha"])
 
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
 
-    def update(self, repo):
+    def update(
+        self, repo, commands=None, state_folder=None, notify=False, environ=None
+    ):
         """Starts the offered update in its own session, writing to a log file."""
         if self.busy() or not self.offer:
             return
         self.repo, self.offer, self.ran = repo, False, True
+        self.saw_install, self.saw_tools = False, False
         self.lines = [PULLING]
+        argv = [sys.executable, str(Path(__file__).resolve()), str(repo)]
+        spawn_env = {**os.environ, **(environ or {})}
         try:
             with tempfile.NamedTemporaryFile(
                 prefix="orch-update-", suffix=".log", delete=False
             ) as log:
                 self.log = Path(log.name)
-                self.process = subprocess.Popen(
-                    [sys.executable, str(Path(__file__).resolve()), str(repo)],
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=log,
-                    start_new_session=True,
-                )
+                if commands or notify:
+                    with tempfile.TemporaryFile(mode="w+") as plan:
+                        json.dump(
+                            {
+                                "commands": commands or [],
+                                "folder": str(state_folder or ""),
+                                "notify": bool(notify),
+                            },
+                            plan,
+                        )
+                        plan.seek(0)
+                        self.process = subprocess.Popen(
+                            [*argv, "--with-tools"],
+                            stdin=plan,
+                            stdout=log,
+                            stderr=log,
+                            env=spawn_env,
+                            start_new_session=True,
+                        )
+                else:
+                    self.process = subprocess.Popen(
+                        argv,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=log,
+                        env=spawn_env,
+                        start_new_session=True,
+                    )
         except OSError as error:
             self.lines = [f"Update failed: {error.strerror or error}"]
 
@@ -228,7 +341,9 @@ class Updater:
         if self.thread and not self.thread.is_alive():
             self.thread = None
             if self.found:
-                self.lines, self.offer = self.found
+                self.lines, self.offer, sha = self.found
+                if sha:
+                    self.upstream_sha = sha
                 self.found = None
             else:
                 self.lines = ["Could not check for updates: the check stopped"]
@@ -236,27 +351,83 @@ class Updater:
             code = self.process.poll()
             text = self.output()
             head, mark, installed = text.partition(INSTALL_MARK)
+            if mark:
+                self.saw_install = True
+            if TOOLS_MARK in (installed if mark else text).splitlines():
+                self.saw_tools = True
             if code is None:
-                self.lines = [INSTALLING if mark else PULLING]
+                self.lines = [
+                    UPDATING_TOOLS
+                    if self.saw_tools
+                    else INSTALLING
+                    if self.saw_install
+                    else PULLING
+                ]
                 return
             self.process = None
             self.log.unlink(missing_ok=True)
-            if code:
+            if self.saw_tools and code == 2:
+                self.lines = [TOOLS_BUSY]
+            elif self.saw_tools and code:
+                self.lines = [TOOLS_FAILED]
+            elif code:
                 why = reason(installed if mark else head, self.repo)
                 self.lines = [f"Update failed: {why}"]
             else:
-                self.lines = [UPDATED]
+                self.lines = [self.updated]
 
 
-def run_update(repo):
+def run_update(repo, plan=None):
     """Pulls and installs; run as its own process so closing the popup leaves it whole."""
     try:
         with clone_lock(repo):
             require_clean_main(repo)
+            before = None
+            if plan and plan.get("notify"):
+                with contextlib.suppress(
+                    OSError, RuntimeError, subprocess.SubprocessError
+                ):
+                    before = git(repo, "rev-parse", "HEAD")
             git(repo, "pull", "--ff-only", "--quiet", timeout=PULL_S)
             print(INSTALL_MARK, flush=True)
             # No timeout: stopping install.sh partway leaves the links half made.
-            return subprocess.run(["./install.sh"], cwd=repo).returncode
+            code = subprocess.run(
+                ["./install.sh"], cwd=repo, stdin=subprocess.DEVNULL
+            ).returncode
+            if code:
+                return code
+            if plan and plan.get("notify") and before:
+                try:
+                    after = git(repo, "rev-parse", "HEAD")
+                    count = int(git(repo, "rev-list", "--count", f"{before}..{after}"))
+                    import update_popup
+
+                    update_popup.record_completed_update(repo, count)
+                except (
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    subprocess.SubprocessError,
+                ) as error:
+                    print(f"WARNING: post-update note failed: {error}", flush=True)
+            if not plan or not plan.get("commands"):
+                return 0
+        print(TOOLS_MARK, flush=True)
+        lib_dir = str(Path(__file__).resolve().parents[2] / "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        import doctor_tab
+
+        folder = (
+            Path(plan["folder"])
+            if plan.get("folder")
+            else doctor_tab.state_folder(os.environ)
+        )
+        try:
+            batch = doctor_tab.start_batch(folder, plan["commands"])
+        except BlockingIOError:
+            return 2
+        return 3 if batch.wait() else 0
     except Blocked as blocked:
         why = "an update is already running" if str(blocked) == RUNNING else blocked
     except subprocess.TimeoutExpired:
@@ -268,4 +439,5 @@ def run_update(repo):
 
 
 if __name__ == "__main__":
-    sys.exit(run_update(sys.argv[1]))
+    extra = json.load(sys.stdin) if "--with-tools" in sys.argv[2:] else None
+    sys.exit(run_update(sys.argv[1], extra))

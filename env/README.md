@@ -49,6 +49,8 @@ An env without the file, or `install.env = "none"`, has no open work: the watche
 
 - Unless `herdr.settings_popup` is `false`, does the same for `env/herdr/settings-plugin` as `combinaut.settings` (a popup pane titled `Settings Orchestrator` running `~/.claude/coordinator/settings-view.py --popup`) with its own `# >>> ai-agent-orchestration settings key` block that binds `prefix+shift+s`. The two popups switch independently; an unpaired marker of either stops the install before either popup's plugin or key block changes.
 
+- Unless `herdr.update_popup` is `false`, links `env/herdr/update-plugin` as `combinaut.update` (a popup pane titled `Update Orchestrator` running `~/.claude/coordinator/update-view.py --popup`, with no key binding); `false` unlinks it.
+
 - `open_work.py`: one `herdr workspace list` and one `herdr pane list`; a workspace without a Herdr worktree takes the checkout of its first pane's directory.
 
 To move either pin, change `env/herdr/radar.pin` (a full commit SHA from `combinaut/herdr-radar`) or `env/herdr/node.pin` (an exact Node version) in a PR.

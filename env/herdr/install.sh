@@ -237,7 +237,7 @@ env_install() {
   install_popups
 }
 
-# popup_select <todo|settings>: sets the popup the functions below work on.
+# popup_select <todo|settings|update>: sets the popup the functions below work on.
 popup_select() {
   case "$1" in
     todo)
@@ -247,6 +247,10 @@ popup_select() {
     settings)
       POPUP_NAME="settings" POPUP_ID="combinaut.settings" POPUP_DIR=settings-plugin POPUP_KEY="prefix+shift+s"
       POPUP_DESCRIPTION="orchestration settings" POPUP_SETTING=ORCH_HERDR_SETTINGS_POPUP
+      ;;
+    update)
+      POPUP_NAME="update" POPUP_ID="combinaut.update" POPUP_DIR=update-plugin POPUP_KEY=""
+      POPUP_DESCRIPTION="orchestrator updates" POPUP_SETTING=ORCH_HERDR_UPDATE_POPUP
       ;;
   esac
   KEY_START="# >>> ai-agent-orchestration $POPUP_NAME key (managed by install.sh; edits inside are replaced)"
@@ -382,7 +386,7 @@ install_popup() {
     "$HERDR_EXE" plugin unlink "$POPUP_ID" >/dev/null
     say "unlinked" "Herdr plugin $POPUP_ID"
   fi
-  if popup_config_sync "$enabled"; then
+  if [ -n "$POPUP_KEY" ] && popup_config_sync "$enabled"; then
     "$HERDR_EXE" server reload-config >/dev/null 2>&1 || say "note" "Herdr did not reload its config; run: $HERDR_EXE server reload-config"
   fi
 }
@@ -390,7 +394,7 @@ install_popup() {
 install_popups() {
   local name
   popup_config_check
-  for name in todo settings; do
+  for name in todo settings update; do
     popup_select "$name"
     install_popup
   done
