@@ -2142,6 +2142,11 @@ PYTEST
 
 @test "an explicit --runtime codex without codex on PATH names the claude runtime" {
   rm "$TMP/bin/codex"
+  mkdir "$TMP/tools"
+  ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$TMP/tools/python3"
+  ln -s "$(command -v git)" "$TMP/tools/git"
+  PATH="$TMP/bin:$TMP/tools:/usr/bin:/bin"
+  run ! command -v codex
   run_sweep --no-comment --runtime codex
   [ "$status" -ne 0 ]
   [[ "$stderr" == *'codex is not on PATH; use --runtime claude'* ]]

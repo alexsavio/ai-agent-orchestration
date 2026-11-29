@@ -7,8 +7,17 @@ macOS denies host service-manager and
 Herdr execution with `sandbox-exec`; Linux uses Bubblewrap tripwires over those
 paths and an empty fixture runtime directory as a second layer.
 
+`tests/scrub-env.bash` unsets inherited `GIT_*`, `HERDR_*`, `ORCH_*` (except
+`ORCH_TEST_JOBS`), `CONFIG_FILE`, `CODEX_HOME` and `XDG_CACHE_HOME`, and sets
+`PYTHONNOUSERSITE=1` and `GIT_CONFIG_GLOBAL=/dev/null`, so Git reads no user-wide
+config file. `tests/run.sh` calls it before any suite starts; Bats suite
+setup and the Python fixture call it too.
+
 Python's module-level fixture installs logging fakes for `launchctl`, `systemctl`,
-and `herdr` before test discovery. A discovery check requires every test case to
+and `herdr` before test discovery, points `HOME` at a per-run temporary
+directory and clears other inherited path overrides.
+`python3` on its `PATH` is the interpreter that runs the suite.
+A discovery check requires every test case to
 inherit `IsolatedTestCase`; existing command mocks still provide scenario-specific
 responses.
 

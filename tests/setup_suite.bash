@@ -66,7 +66,8 @@ fi
 exec "${HERDR_TEST_STUB:?}" "$@"
 EOF
   chmod +x "$BATS_SERVICE_STUB_BIN/herdr"
-  for tool in $(compgen -v HERDR_); do unset "$tool"; done
+  . "${BASH_SOURCE[0]%/*}/scrub-env.bash"
+  scrub_test_env
   export PATH="$BATS_SERVICE_STUB_BIN:$PATH"
   [ "$(command -v launchctl)" = "$BATS_SERVICE_STUB_BIN/launchctl" ]
   [ "$(command -v systemctl)" = "$BATS_SERVICE_STUB_BIN/systemctl" ]
