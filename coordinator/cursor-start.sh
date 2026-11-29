@@ -14,6 +14,7 @@ root="$(cd "$(dirname "$0")" && pwd)"
 name=$1 pane=$2 tier=$3
 shift 3
 case "$tier" in worker | smart) ;; *) echo "cursor-start.sh: tier must be worker or smart, not '$tier'" >&2; exit 2 ;; esac
+orch_validate_worker_name cursor-start.sh "$name"
 trust=(--trust)
 if [ $# -gt 0 ]; then
   if [ $# -eq 1 ] && [ "$1" = --no-trust ]; then

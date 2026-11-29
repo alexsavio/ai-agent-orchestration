@@ -9,7 +9,7 @@ root="$(cd "$(dirname "$0")" && pwd)"
 [ $# -eq 3 ] || { echo "usage: codex-start.sh <agent-name> <pane-id> <worker|smart|reviewer|smart-reviewer> (no extra arguments)" >&2; exit 2; }
 name=$1 pane=$2 tier=$3
 case "$tier" in worker | smart | reviewer | smart-reviewer) ;; *) echo "codex-start.sh: tier must be worker, smart, reviewer or smart-reviewer, not '$tier'" >&2; exit 2 ;; esac
-[[ "$name" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || { echo "codex-start.sh: bad agent name '$name'" >&2; exit 2; }
+orch_validate_worker_name codex-start.sh "$name"
 [[ "$pane" =~ ^[A-Za-z0-9][A-Za-z0-9:_-]{0,63}$ ]] || { echo "codex-start.sh: bad pane id '$pane'" >&2; exit 2; }
 
 orch_load_config

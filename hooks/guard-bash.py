@@ -2166,10 +2166,38 @@ def pi_info(args):
 
 def herdr_subcommand(args):
     """The (group, verb) pair of a herdr call and the arguments after it."""
-    for index in range(len(args) - 1):
-        if (args[index], args[index + 1]) in HERDR_PAIRS:
-            return (args[index], args[index + 1]), args[index + 2 :]
+    index = 0
+    while (
+        index < len(args)
+        and args[index] != "--"
+        and args[index].startswith(("-", "$", "`"))
+    ):
+        if args[index] in (
+            "--machine",
+            "--remote",
+            "--remote-keybindings",
+            "--session",
+            "--socket",
+        ):
+            index += 2
+        else:
+            index += 1
+    pair = tuple(args[index : index + 2])
+    if pair in HERDR_PAIRS:
+        return pair, args[index + 2 :]
     return None, []
+
+
+def herdr_start_name(args):
+    args = iter(args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("--kind", "--pane", "--timeout"):
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg
+    return ""
 
 
 def pi_kind(args):
@@ -2181,7 +2209,7 @@ def pi_kind(args):
 
 
 def guard_pi(executable, args, where=".", disabled=()):
-    """Enforce the pi, Cursor and agy launchers and model restrictions on agent starts."""
+    """Enforce launcher, name and model restrictions on agent starts."""
     if executable == "agy":
         if any(
             re.sub(r"^-+", "--", a.split("=", 1)[0]) in AGY_BYPASS_FLAGS for a in args
@@ -2198,7 +2226,11 @@ def guard_pi(executable, args, where=".", disabled=()):
         pair, rest = herdr_subcommand(args)
         text = " ".join(rest[1:][1 if rest[1:2] == ["--"] else 0 :])
         if pair == ("agent", "start"):
-            kinds = pi_kind(args)
+            if "architect" in herdr_start_name(rest).lower():
+                return (
+                    "Herdr agent names cannot contain 'architect'; choose a job name."
+                )
+            kinds = pi_kind(rest)
             if "cursor" in kinds:
                 return CURSOR_REASON
             if "agy" in kinds or "gemini" in kinds:

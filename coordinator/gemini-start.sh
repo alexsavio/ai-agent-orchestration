@@ -17,6 +17,7 @@ name=$1 pane=$2 tier=$3 report_dir=$4 report_arg=$4
 shift 4
 [ $# -eq 0 ] || { echo "gemini-start.sh: takes no extra arguments" >&2; exit 2; }
 case "$tier" in worker | smart) ;; *) echo "gemini-start.sh: tier must be worker or smart, not '$tier'" >&2; exit 2 ;; esac
+orch_validate_worker_name gemini-start.sh "$name"
 
 reports="$HOME/.claude/worker-reports"
 report_dir=${report_dir%/}

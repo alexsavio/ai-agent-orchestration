@@ -13,6 +13,7 @@ root="$(cd "$(dirname "$0")" && pwd)"
 [ $# -ge 3 ] || { echo "usage: pi-start.sh <agent-name> <pane-id> <worker|smart|provider/model-id> [extra pi args]" >&2; exit 2; }
 name=$1 pane=$2 tier=$3
 shift 3
+orch_validate_worker_name pi-start.sh "$name"
 for arg in "$@"; do
   case "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')" in
     --provider | --provider=* | --model | --model=* | --models | --models=* | *deepseek* | -e | --extension | --extension=* | \

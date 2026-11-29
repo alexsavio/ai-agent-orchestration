@@ -105,3 +105,18 @@ teardown() {
   [ "$status" -eq 1 ]
   [ ! -e "$HERDR_CALLS" ]
 }
+
+@test "an architect name is refused in any case" {
+  for bad in architect Architect-x my-architect; do
+    run "$SCRIPT" "$bad" w1-p2 worker
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"cannot contain 'architect'"* ]] || false
+  done
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a normal job name starts" {
+  run "$SCRIPT" fix-login-bug w1-p2 worker
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind codex --pane w1-p2 -- --no-daemon --dangerously-bypass-hook-trust --model worker-model -c allow_login_shell=false -c model_reasoning_effort=medium" ]
+}

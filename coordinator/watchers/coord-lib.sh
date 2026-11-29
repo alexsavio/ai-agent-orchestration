@@ -129,3 +129,19 @@ orch_export_config() {
   local name
   for name in $ORCH_SETTINGS; do export "${name?}"; done
 }
+
+# orch_validate_worker_name <script> <name>: refuse invalid or architect-named worker agents.
+orch_validate_worker_name() {
+  local script=$1 name=$2
+  if (
+    shopt -s nocasematch
+    [[ "$name" == *architect* ]]
+  ); then
+    echo "$script: worker name '$name' cannot contain 'architect'" >&2
+    exit 2
+  fi
+  [[ "$name" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || {
+    echo "$script: bad agent name '$name'" >&2
+    exit 2
+  }
+}
