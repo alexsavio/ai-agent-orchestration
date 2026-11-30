@@ -56,7 +56,7 @@ class Setting:
         self.nonempty = nonempty
         self.shared = shared
         self.pattern, self.pattern_doc = pattern, pattern_doc
-        # Number range, enforced by edit_setting.
+        # Number range for settings edits.
         self.minimum, self.maximum, self.above = minimum, maximum, above
 
     @property
@@ -2079,8 +2079,15 @@ def read_bytes(path):
     return data
 
 
-def write_value(path, setting, value, check=None, create=False):
+def write_value(path, setting, value):
     """Atomically sets one setting in the file (through a symlink, keeping its mode); starts over when another writer changed the file."""
+    write_config(
+        path,
+        lambda label, text, _: changed_text(label, text, setting, value),
+    )
+
+
+def write_config(path, change, check=None, create=False):
     label = os.fspath(path)
     target = Path(os.path.realpath(path))
     for _ in range(WRITE_ATTEMPTS):
@@ -2092,12 +2099,16 @@ def write_value(path, setting, value, check=None, create=False):
             text = source.decode()
         except UnicodeDecodeError as error:
             raise ConfigError(f"{label}: cannot read: {error}") from None
-        new = changed_text(label, text, setting, value)
+        new = change(label, text, original is not None).encode()
+        if len(new) > MAX_FILE_BYTES:
+            raise ConfigError(
+                f"{label}: too large to edit (over {MAX_FILE_BYTES} bytes)"
+            )
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
         try:
             with os.fdopen(fd, "wb") as stream:
-                stream.write(new.encode())
+                stream.write(new)
             if original is not None:
                 os.chmod(name, target.stat().st_mode & 0o7777)
             if check:
@@ -2108,6 +2119,22 @@ def write_value(path, setting, value, check=None, create=False):
         finally:
             Path(name).unlink(missing_ok=True)
     raise ConfigError(f"{label}: the file keeps changing; nothing written")
+
+
+def edit_settings(path, pending, environ, create=False):
+    """Writes staged values together after checking their original values."""
+    for setting, (_, value) in pending.items():
+        validate_edit(path, setting, value, environ)
+
+    def change(label, text, exists):
+        current = validate(parse(text, label), label, "global") if exists else {}
+        for setting, (original, value) in pending.items():
+            if current.get(setting, setting.default) != original:
+                raise ConfigError(f"{label}: {setting.key} changed in the file")
+            text = changed_text(label, text, setting, value)
+        return text
+
+    write_config(path, change, check=check_resolves, create=create)
 
 
 def value_problem(setting, value):
@@ -2127,8 +2154,7 @@ def value_problem(setting, value):
     return None
 
 
-def edit_setting(path, setting, value, environ, create=False):
-    """One user edit of the global file: refused when a variable overrides it or the result would not load."""
+def validate_edit(path, setting, value, environ):
     if setting.env in environ:
         raise ConfigError(f"{setting.key}: env {setting.env} wins; nothing written")
     if not check_type(setting, value):
@@ -2136,7 +2162,7 @@ def edit_setting(path, setting, value, environ, create=False):
     problem = value_problem(setting, value)
     if problem:
         raise ConfigError(f"{setting.key}: {problem}")
-    write_value(path, setting, value, check=check_resolves, create=create)
+    validate({setting.table: {setting.name: value}}, os.fspath(path), "global")
 
 
 def set_key(path, env, text):

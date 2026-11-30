@@ -199,11 +199,17 @@ class SetKeyTest(SettingsTest):
 
 
 class WriteSettingTest(SettingsTest):
-    def edit(self, text, key, value, **options):
+    def edit(self, text, key, value):
         path = self.write("c.toml", "")
         path.write_bytes(text.encode())
-        s.edit_setting(path, s.BY_KEY[key], value, {}, **options)
+        self.write_edit(path, text, key, value)
         return path.read_bytes().decode()
+
+    def write_edit(self, path, text, key, value):
+        setting = s.BY_KEY[key]
+        table = s.parse(text, str(path)).get(setting.table, {})
+        original = table.get(setting.name, setting.default)
+        s.edit_settings(path, {setting: (original, value)}, {})
 
     def test_a_trailing_comment_on_the_changed_line_stays(self):
         self.assertEqual(
@@ -283,7 +289,7 @@ class WriteSettingTest(SettingsTest):
         real.chmod(0o640)
         link = real.with_name("link.toml")
         link.symlink_to(real)
-        s.edit_setting(link, s.BY_KEY["pr.author"], "b", {})
+        s.edit_settings(link, {s.BY_KEY["pr.author"]: ("a", "b")}, {})
         self.assertTrue(link.is_symlink())
         self.assertEqual(real.read_text(), '[pr]\nauthor = "b"\n')
         self.assertEqual(real.stat().st_mode & 0o777, 0o640)
@@ -303,7 +309,7 @@ class WriteSettingTest(SettingsTest):
             real_check(candidate, label)
 
         with patch.object(s, "check_resolves", check):
-            s.edit_setting(path, s.BY_KEY["pr.author"], "b", {})
+            s.edit_settings(path, {s.BY_KEY["pr.author"]: ("a", "b")}, {})
         self.assertEqual(path.read_text(), '[pr]\nauthor = "b"\nsince = "other"\n')
 
     def test_a_file_that_keeps_changing_is_left_to_the_other_writer(self):
@@ -312,18 +318,20 @@ class WriteSettingTest(SettingsTest):
 
         def check(candidate, label):
             calls.append(label)
-            path.write_text(f'[pr]\nauthor = "{len(calls)}"\n')
+            path.write_text(f'[pr]\nauthor = "a"\nsince = "{len(calls)}"\n')
             real_check(candidate, label)
 
         with patch.object(s, "check_resolves", check):
             with self.assertRaisesRegex(s.ConfigError, "keeps changing"):
-                s.edit_setting(path, s.BY_KEY["pr.author"], "b", {})
-        self.assertEqual((len(calls), path.read_text()), (3, '[pr]\nauthor = "3"\n'))
+                s.edit_settings(path, {s.BY_KEY["pr.author"]: ("a", "b")}, {})
+        self.assertEqual(
+            (len(calls), path.read_text()), (3, '[pr]\nauthor = "a"\nsince = "3"\n')
+        )
 
     def refuses(self, key, value, pattern, text="[pr]\n"):
         path = self.write("c.toml", text)
         with self.assertRaisesRegex(s.ConfigError, pattern):
-            s.edit_setting(path, s.BY_KEY[key], value, {})
+            self.write_edit(path, text, key, value)
         self.assertEqual(path.read_text(), text)
 
     def test_a_value_the_schema_rejects_writes_nothing(self):
@@ -374,7 +382,9 @@ class WriteSettingTest(SettingsTest):
     def test_an_exported_variable_blocks_the_write(self):
         path = self.write("c.toml", "[pr]\n")
         with self.assertRaisesRegex(s.ConfigError, "ORCH_PR_AUTHOR wins"):
-            s.edit_setting(path, s.BY_KEY["pr.author"], "b", {"ORCH_PR_AUTHOR": ""})
+            s.edit_settings(
+                path, {s.BY_KEY["pr.author"]: ("", "b")}, {"ORCH_PR_AUTHOR": ""}
+            )
         self.assertEqual(path.read_text(), "[pr]\n")
 
     def test_a_value_that_cannot_be_set_in_place_writes_nothing(self):
@@ -386,7 +396,9 @@ class WriteSettingTest(SettingsTest):
     def test_a_missing_file_starts_from_the_example_when_asked(self):
         path = self.write("c.toml", "")
         path.unlink()
-        s.edit_setting(path, s.BY_KEY["herdr.todo_pane"], False, {}, create=True)
+        s.edit_settings(
+            path, {s.BY_KEY["herdr.todo_pane"]: (True, False)}, {}, create=True
+        )
         self.assertEqual(
             path.read_text(),
             (REPO / "config/orchestration.toml.example")

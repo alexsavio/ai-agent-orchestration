@@ -31,24 +31,24 @@ It lists every setting the global file accepts by its short name, such as `codex
 | Update | [Orchestrator updates](#-update-from-the-popup) |
 | Advanced | `install`, `doctor` |
 
-For a setting that is not a list, Enter edits the value inside its row: Enter saves, Esc cancels. A list opens its own list editor, where `s` saves. An on/off setting or a fixed set of values shows `‹ value ›`, and ← and → change it.
+Enter edits a value in its row or opens the list editor. Enter confirms a value, `s` confirms a list, and Esc cancels the field or list edit. Confirmed changes stay in the popup until Apply writes them to the file. An on/off setting or a fixed set of values shows `‹ value ›`, and ← and → change it.
 
 | Setting type | How to change it |
 |---|---|
-| on/off | Enter, ← or →, Enter. Space switches and saves at once |
-| a fixed set of values (effort levels) | Enter, ← or →, Enter. Space saves the next value |
-| a list of fixed values (providers) | Enter, Space to tick, `s` to save |
+| on/off | Enter, ← or →, Enter. Space switches the value directly |
+| a fixed set of values (effort levels) | Enter, ← or →, Enter. Space selects the next value |
+| a list of fixed values (providers) | Enter, Space to tick, `s` to confirm |
 | text and numbers | Enter, type, Enter. Ctrl-U clears the field |
-| other lists | Enter, then `a` add, Enter edit, `x` delete, `J`/`K` move, `s` save |
+| other lists | Enter, then `a` add, Enter edit, `x` delete, `J`/`K` move, `s` confirm |
 
-On a selected setting, `u` writes its default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups the matches by tab name; clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter, then closes the popup; `q` closes it from the main list. Clicking a row selects it; clicking its value does what Enter does.
+On a selected setting, `u` selects its default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups matches by tab name. Clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter. Opening Settings again keeps an existing popup and its edits. Esc or `q` from the settings list closes the popup immediately when it is clean. With unsaved changes, `a` applies and closes, `s` discards and closes, and Esc returns to the editor. Clicking a row selects it, and clicking its value opens the editor for that setting.
 
 - A value is checked before it is written: its type, its allowed values, and that the whole file still loads. The popup also checks number ranges (finite and not negative; `audit.page_prs` and `audit.page_nodes` 1-100; `alerts.escalate_ratio` above 1; `workers.wait_repeat_s` at least 60; `host.pressure_min_pct` and `recycle.pct` at most 100; `heavy_slots.max`, `audit.packs_max`, `audit.worktrees_max`, `legacy.scans_max`, `legacy.reads_max`, `workers.ask_timeout_s` and `doctor.timeout_s` at least 1) and refuses control characters.
 - Only the changed value is rewritten. Comments, other lines, line endings, the file mode and a symlink stay. Comments inside a multi-line list you change move above its key. A key written in a form that cannot be changed in place (such as an inline table) is refused; edit it by hand.
-- A file that does not load is shown with its error and is not edited. A missing default file is created from the example on the first change; a missing `ORCH_CONFIG` file is an error.
+- A file that does not load is shown with its error and is not edited. Apply creates a missing default file from the example. A missing `ORCH_CONFIG` file is an error.
 - A setting overridden by an `ORCH_*` variable shows that value and cannot be changed. The editor sees only its own environment (in the popup, the one Herdr runs it in): a variable exported in another shell or service is not shown.
-- Saving a setting never runs `install.sh` and restarts nothing.
-- **Apply.** The footer counts the settings you saved a new value for and have not sent (`2 changes not applied`); one you set back stays counted. `a` appends one line, `SETTINGS APPLY <key>, <key> ...`, to the Coordinator's feed, shows `Sent to the Coordinator` and clears the count. The Coordinator then acts on each key's `Applies:` text ([the rule](../skills/coordinate/SKILL.md)). Unless the Feed Monitor's heartbeat is at most 180 seconds old and the process it names runs, or when the feed cannot be written, the popup shows the error and keeps the count. Closing the popup forgets the count.
+- **Apply.** The footer counts changes still waiting to be applied. `a` checks for a running Feed Monitor with a heartbeat at most 180 seconds old, writes confirmed changes together, and appends one `SETTINGS APPLY <key>, <key> ...` line to the Coordinator's feed. The Coordinator handles any follow-up steps for the changed settings ([the rule](../skills/coordinate/SKILL.md)). If a staged edit conflicts with a value on disk, select its row and press `r` to discard that edit before applying the rest.
+- If notification fails after the write, the saved values stay on disk. On the close prompt, `a` applies any new edits and retries the notification, then closes on success. Press `s` to discard new edits, drop the notification, and close. Esc returns to the editor.
 
 Limits: file 1 MiB, text field 4096 characters, list 200 entries, filter 64 characters, 3 write attempts when another program changes the file. One settings popup per Herdr session.
 
@@ -63,13 +63,13 @@ Each time the `update` tab opens, it runs `git fetch` in the background in the c
 - `An update is already running.` while an update, started from this or another popup, has not finished.
 - `Fix the settings file first.` when the settings file does not load and `ORCH_REPO_PATH` is not set. Nothing is checked or updated until it loads.
 
-When an update is available, `u` runs `git pull --ff-only` in the clone and then its `./install.sh`, and shows `Updated` or the error in one line. It never forces, resets or stashes. On Doctor, `u` previews pending tool updates. On a selected setting, including filter matches, `u` writes its default. The update runs in its own session with no terminal, so `install.sh` asks no questions.
+When an update is available, `u` runs `git pull --ff-only` in the clone and then its `./install.sh`, and shows `Updated` or the error in one line. It never forces, resets or stashes. On Doctor, `u` previews pending tool updates. On a selected setting, including filter matches, `u` selects its default. Apply writes the default to the file. The update runs in its own session with no terminal, so `install.sh` asks no questions.
 
 A lock file in the clone's git directory allows one update per clone. Closing the popup stops a check that is still running; a started update keeps going.
 
 Limits, per open popup: one check or one update at a time; `git fetch` 60 seconds, `git pull` 120 seconds, other git commands 15 seconds. A git command that runs out of time is stopped with its child processes. `install.sh` has no time limit, because stopping it partway leaves the links half made. If it fails after the pull, the next popup reports the clone as up to date: run `./install.sh` in the clone.
 
-With the herdr env and `herdr.update_popup = true`, the answers watcher also checks the clone in the background and opens a popup titled "Update Orchestrator" when new upstream changes arrive on `main` and no other popup is open. It shows `New version: N new changes`, up to 5 commit subjects and `and K more`, plus any newer models and pending tool updates from `orch-doctor --json`. `u` updates the orchestrator, appends `- <date time>: orch updated to <version>: N changes` to `~/.claude/coordinator/notes.md`, sends the same line to the Coordinator, and runs pending tool updates in the same step; `r` opens the shared reminder picker to reopen at the chosen time (a newer upstream commit before then opens the popup again); `Esc` stays quiet until a newer upstream commit arrives. `herdr.update_popup = false` plus `install.sh` unlinks the plugin and stops opening the popup.
+With the herdr env and `herdr.update_popup = true`, the answers watcher also checks the clone in the background and opens a popup titled "Update Orchestrator" when new upstream changes arrive on `main` and no other popup is open. It shows `New version: N new changes`, up to 5 commit subjects and `and K more`, plus any newer models and pending tool updates from `orch-doctor --json`. `u` updates the orchestrator, appends `- <date time>: orch updated to <version>: N changes` to `~/.claude/coordinator/notes.md`, sends the same line to the Coordinator, and runs pending tool updates in the same step; `r` opens the shared reminder picker to reopen at the chosen time (a newer upstream commit before then opens the popup again); `Esc` stays quiet until a newer upstream commit arrives. Changes to `herdr.update_popup` take effect after the watchers restart. Run `install.sh` to link or unlink the popup plugin.
 
 ## 📁 Repo files
 
@@ -102,7 +102,7 @@ A family left out is never started: the installer does not ask for its models, a
 
 Run `./orch-doctor` from a checkout, or `orch-doctor` after installation. It prints a line for each check. Exit status 0 means all checks passed, 1 means a problem was found, and 2 means the doctor failed. Use `--json` for scripts. The Doctor tab runs the same checks in the background when opened. Its install check runs `git fetch` in the configured clone. The watcher check reads producer heartbeats. The Codex rules check reads the [rules block and skill links](workers.md#codex-global-rules-and-skills).
 
-The model checks use the Claude and Codex CLI catalogs and the model listings of enabled providers. Each suggestion names the setting and reason. For a configured scalar model with no environment override, press **m**, select the change and press **Enter** to save it to the global file. Suggestions for lists such as `models.pi_models` and for environment overrides appear as text. The checks also compare installed tools against their release sources. Press **u** to preview the exact update commands and **Enter** to run the batch. Herdr uses handoff. The batch runs sequentially, continues when the popup closes, and gives each command ten minutes. Press **l** to read output and exit statuses, including after reopening the popup.
+The model checks use the Claude and Codex CLI catalogs and the model listings of enabled providers. Each suggestion names the setting and reason. For a configured scalar model with no environment override, press **m**, select the change and press **Enter** to confirm it, and press **a** to apply it to the global file. Suggestions for lists such as `models.pi_models` and for environment overrides appear as text. The checks also compare installed tools against their release sources. Press **u** to preview the exact update commands and **Enter** to run the batch. Herdr uses handoff. The batch runs sequentially, continues when the popup closes, and gives each command ten minutes. Press **l** to read output and exit statuses, including after reopening the popup.
 
 Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the first enabled Claude worker tier and the configured worker effort. The request contains check outcomes, numeric settings, and enumerated choices. Free-text settings are represented by whether they are configured. Paths, slot notes, binding files and raw command output stay local. Set `doctor.ai = false` to disable the request. `doctor.timeout_s` defaults to 60 seconds.
 

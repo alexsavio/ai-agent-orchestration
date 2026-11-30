@@ -29,6 +29,15 @@ host = load("pr_tabs_host_test", ROOT / "chrome/pr-tabs/host/pr_tabs_host.py")
 
 
 class PrTabsTest(IsolatedTestCase):
+    def test_loading_host_settings_preserves_the_shared_registry(self):
+        settings = importlib.import_module("orch_settings")
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "orchestration.toml"
+            config.write_text('[pr]\nauthor = "example"\n')
+            with patch.dict(os.environ, {"ORCH_CONFIG": str(config)}):
+                self.assertEqual(host.orch_values(ROOT)["ORCH_PR_AUTHOR"], "example")
+        self.assertIs(importlib.import_module("orch_settings"), settings)
+
     def test_repo_numbers_supports_qualified_and_configured_repositories(self):
         data = {
             "r0": {"pullRequests": {"nodes": [{"number": 10}]}},

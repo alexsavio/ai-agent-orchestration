@@ -26,6 +26,7 @@ WATCHER = (
 )
 BOTH = "next script run; watchers after they restart"
 INSTALL = "after you run install.sh"
+UPDATE_POPUP = "after the watchers restart; plugin setup after you run install.sh"
 SCRIPTS_AND_SERVICES = "next script run; services after you run install.sh"
 WATCHER_SESSION = "watchers after they restart; sessions at their next recycle"
 SCRIPTS_AND_SESSIONS = "next script run; a running session at its next recycle"
@@ -129,13 +130,115 @@ APPLIES = {
         "herdr.socket",
         "herdr.todo_popup",
         "herdr.settings_popup",
-        "herdr.update_popup",
     ),
     **_applies(SCRIPTS_AND_SERVICES, "watchers.python3", "herdr.bin"),
     **_applies(ALL_READERS, "heavy_slots.max", "recycle.pct"),
     "recycle.tokens": WATCHER_SESSION,
     "review.finalize_commands": SCRIPTS_AND_SESSIONS,
     "herdr.todo_pane": COORDINATOR_PANE,
+    "herdr.update_popup": UPDATE_POPUP,
+}
+
+EFFECT = {
+    RUN: "Takes effect on the next run.",
+    SESSION: "Takes effect when the session starts or recycles.",
+    WATCHER: "Takes effect after the watchers restart.",
+    BOTH: "Takes effect on the next run and after the watchers restart.",
+    INSTALL: "Takes effect after you rerun the installer.",
+    UPDATE_POPUP: "Takes effect after the watchers restart. Enabling may need the installer.",
+    SCRIPTS_AND_SERVICES: "Takes effect on the next run and for services after reinstalling.",
+    WATCHER_SESSION: "Takes effect after watcher restart and session recycle.",
+    SCRIPTS_AND_SESSIONS: "Takes effect on the next run and at session recycle.",
+    ALL_READERS: "Takes effect on the next run, watcher restart or session recycle.",
+    COORDINATOR_PANE: "Takes effect after Apply or at the next Coordinator start or recycle.",
+}
+
+HELP = {
+    "doctor.ai": "Offers AI advice in the Doctor tab.",
+    "doctor.timeout_s": "Limits how long Doctor waits for AI advice.",
+    "pr.author": "Chooses whose open pull requests the audit watches.",
+    "pr.since": "Sets the earliest update date for pull requests in the audit.",
+    "pr.bot_reviewer_login": "Chooses which review bot can trigger an alert.",
+    "audit.packs_max": "Sets the Git pack file count that triggers an alert.",
+    "audit.worktrees_max": "Sets the Git worktree count that triggers an alert.",
+    "audit.page_prs": "Sets how many pull requests GitHub returns per search page.",
+    "audit.page_nodes": "Sets how many results GitHub returns per page of a nested query.",
+    "legacy.scans_max": "Limits how many pull requests each audit checks for legacy code.",
+    "legacy.reads_max": "Limits extra file reads when scanning a pull request for legacy code.",
+    "legacy.map_repo": "Chooses the checkout used to build the daily legacy code map.",
+    "heavy_slots.max": "Limits how many heavy jobs can run at once.",
+    "heavy_slots.dir": "Sets the folder that tracks active heavy jobs.",
+    "heavy_slots.kill_grace": "Sets how long a stopped job has to exit on its own.",
+    "heavy_slots.long_run": "Sets how long a heavy job can run before raising an alert.",
+    "providers.enabled": "Chooses which agent providers can run workers.",
+    "providers.claude": "Chooses which Claude tiers workers can use.",
+    "models.coordinator": "Chooses the Coordinator's model.",
+    "models.architect": "Chooses the architects' model.",
+    "models.coordinator_effort": "Sets the Coordinator's reasoning effort.",
+    "models.architect_effort": "Sets the architects' reasoning effort.",
+    "models.worker_effort": "Sets reasoning effort for Claude workers.",
+    "models.reviewer_effort": "Sets reasoning effort for Claude reviewers.",
+    "models.codex_worker": "Chooses the Codex model for routine work.",
+    "models.codex_smart": "Chooses the Codex model for complex work.",
+    "models.codex_smart_reasoning_effort": "Sets reasoning effort for Codex workers on complex tasks.",
+    "models.codex_worker_reasoning_effort": "Sets reasoning effort for Codex workers on routine tasks.",
+    "models.codex_review_reasoning_effort": "Sets reasoning effort for Codex reviewers.",
+    "models.pi_worker": "Chooses the Pi model for routine work.",
+    "models.pi_smart": "Chooses the Pi model for complex work.",
+    "models.pi_models": "Adds more Pi models to the choices for a task.",
+    "models.cursor_worker": "Chooses the Cursor model for routine work.",
+    "models.cursor_smart": "Chooses the Cursor model for complex work.",
+    "models.gemini_worker": "Chooses the Gemini model for routine work.",
+    "models.gemini_smart": "Chooses the Gemini model for complex work.",
+    "remote_control.architects": "Enables Remote Control for architect sessions.",
+    "recycle.tokens": "Sets how many tokens trigger a fresh session.",
+    "recycle.worker_soft_tokens": "Sets when a worker is asked to find a point to restart.",
+    "recycle.worker_hard_tokens": "Sets the upper token limit for a worker session.",
+    "recycle.worker_ask_timeout_s": "Sets how long to wait for a worker to give a restart point.",
+    "recycle.pct": "Sets the context limit for restarting sessions when token counts are unavailable.",
+    "recycle.park_idle": "Parks architects that have no active work.",
+    "install.repo_path": "Chooses the orchestrator checkout to install and update.",
+    "install.env": "Chooses which environment integration to install.",
+    "install.radar_path": "Chooses the checkout used to install Herdr Radar.",
+    "watchers.service": "Runs watchers as background services.",
+    "watchers.python3": "Chooses the Python executable used by watchers.",
+    "watchers.pr_scope": "Chooses which GitHub pull requests the watchers search.",
+    "watchers.worker_model": "Sets the model label shown in dispatch records.",
+    "watchers.primary_repo": "Sets the main repository shown in dispatch records.",
+    "watchers.path": "Sets where background services and the Chrome host look for commands.",
+    "watchers.closed_dir": "Sets the folder that tracks intentionally closed panes.",
+    "herdr.bin": "Sets the location of the Herdr executable.",
+    "herdr.socket": "Sets the connection used to talk to Herdr.",
+    "herdr.todo_popup": "Enables the keyboard shortcut for opening your to-do list in a popup.",
+    "herdr.todo_pane": "Shows your to-do list beside the Coordinator.",
+    "herdr.settings_popup": "Enables the keyboard shortcut for opening this settings popup.",
+    "herdr.update_popup": "Shows a popup when a new orchestrator version is ready.",
+    "user_todo.status_dir": "Sets the folder the to-do list reads for work status.",
+    "user_todo.output": "Sets where the to-do list is written.",
+    "user_todo.state": "Sets where the to-do list stores its state.",
+    "user_questions.dir": "Sets the folder where worker questions are stored.",
+    "host.pressure_min_pct": "Sets the free memory percentage that triggers an alert.",
+    "host.swap_max_mb": "Sets how much swap use triggers an alert.",
+    "host.procs_max": "Sets the process count that triggers an alert.",
+    "host.files_max": "Sets the open file count that triggers an alert.",
+    "host.load_max": "Sets the system load that triggers an alert.",
+    "alerts.escalate_ratio": "Sets how much a problem must grow before its alert escalates.",
+    "alerts.digest_s": "Sets how often the feed summarizes active alerts.",
+    "alerts.quiet_s": "Sets how long a problem must stay clear before the feed reports it.",
+    "hog.gb": "Sets the process memory use that triggers an alert.",
+    "hog.git_gb": "Sets the Git process memory use that triggers an alert.",
+    "hog.git_age_s": "Sets how long a Git process can run before raising an alert.",
+    "workers.ask_timeout_s": "Sets how long a worker waits for an answer.",
+    "workers.wait_s": "Sets how long a worker can be idle or done before the first waiting alert.",
+    "workers.wait_repeat_s": "Sets how often waiting and failed-answer alerts repeat.",
+    "workers.idle_s": "Sets how long a worker without an open pull request can sit idle before an alert.",
+    "pr_tabs.org": "Chooses the GitHub organization for the PR Tabs extension.",
+    "pr_tabs.default_repo": "Chooses the default repository for pull request numbers.",
+    "pr_tabs.repos": "Chooses which repositories can be opened by pull request number.",
+    "pr_tabs.open_all": "Sets the GitHub search used by the Open all button.",
+    "pr_tabs.terminal_app": "Chooses which terminal app opens when you jump to a pane from PR Tabs.",
+    "review.finalize_commands": "Chooses the checks workers run before handing off a pull request.",
+    "review.finalize_comment": "Posts review sweep findings on the pull request.",
 }
 
 # Every section of the schema is on exactly one tab.
@@ -160,16 +263,18 @@ VALUE_COLUMN = max(len(x.name) for x in orch_settings.listed("global")) + 5
 FIELD_ROOM = 20
 REFRESH_S = 3
 BROKEN_FILE = "Fix the settings file first."
-ENV_NOTE = "Only this editor's environment is visible; a variable exported elsewhere is not shown."
+ENV_NOTE = "Overridden in this editor."
+CLOSE_HINT = "Unsaved changes. a Apply · s Skip · Esc back"
+RETRY_CLOSE_HINT = "Apply pending. a Retry · s Skip · Esc back"
 MAIN_HINT = (
     "←→ tab · ↑↓ select · Enter edit · u default · a Apply · / filter · Esc/q close"
 )
 UPDATE_HINT = "←→ tab · a Apply · / filter · Esc/q close"
 OFFER_HINT = "u Update now · " + UPDATE_HINT
 SENT = "Sent to the Coordinator"
-LIST_HINT = "Enter edit · a add · x delete · J/K move · s save · Esc discard"
-CHECK_HINT = "↑↓ select · space tick · s save · Esc discard"
-FIELD_HINT = "Enter save · Esc cancel"
+LIST_HINT = "Enter edit · a add · x delete · J/K move · s confirm · Esc discard"
+CHECK_HINT = "↑↓ select · space tick · s confirm · Esc discard"
+FIELD_HINT = "Enter confirm · Esc cancel"
 ENTRY_HINT = "Enter ok · Ctrl-U clear · Esc discard"
 ARROWS = {"A": "up", "B": "down", "C": "right", "D": "left"}
 ARROW = re.compile(r"\x1b[\[O]([ABCD])")
@@ -243,7 +348,7 @@ class Field:
 
 
 class Editor:
-    """The entries of one list setting being changed; nothing is written before save."""
+    """The entries of a list setting. Confirmation stages the edits."""
 
     def __init__(self, setting, original):
         self.setting, self.original = setting, original
@@ -269,8 +374,9 @@ class App:
         self.on_doctor = False
         self.updates = updates or update_check.Updater()
         self.on_update, self.shown_update = False, None
-        self.feed_path, self.unapplied = Path(feed), []
-        self.closing = False
+        self.feed_path = Path(feed)
+        self.pending, self.unsent = {}, {}
+        self.closing = self.confirm_close = False
         self.buf, self.status, self.error = "", "", ""
         self.filter, self.filtering = "", False
         self.field, self.editor = None, None
@@ -299,6 +405,8 @@ class App:
         self.last_refresh = time.monotonic()
 
     def value(self, setting):
+        if setting in self.pending:
+            return self.pending[setting][1]
         return self.values.get(setting, setting.default)
 
     def blocked(self, setting):
@@ -309,57 +417,86 @@ class App:
         return ""
 
     def save(self, setting, value, original):
-        """Writes one value; returns the reason it was not written, else an empty string."""
+        """Stages one value and returns any validation error."""
         self.load()
         reason = self.blocked(setting)
-        if not reason and self.value(setting) != original:
-            reason = "changed in the file while you edited; Esc and open it again"
         if reason:
             return reason
+        current = self.values.get(setting, setting.default)
+        baseline, _ = self.pending.get(setting, (current, current))
+        if current != baseline:
+            if self.doctor_open():
+                return (
+                    f"Changed on disk. Search for {setting.key} with /, then press r."
+                )
+            if self.field or self.editor:
+                return "changed in the file. Esc, then r to revert this edit."
+            return "changed in the file. Press r to revert this edit."
+        if self.value(setting) != original:
+            return "changed in the file while you edited. Press Esc and reopen it."
         try:
-            orch_settings.edit_setting(
-                self.path, setting, value, self.environ, create=self.create
-            )
-        except (orch_settings.ConfigError, OSError) as error:
+            orch_settings.validate_edit(self.path, setting, value, self.environ)
+        except orch_settings.ConfigError as error:
             return str(error).removeprefix(f"{self.path}: ")
-        self.load()
-        if value != original and setting.key not in self.unapplied:
-            self.unapplied.append(setting.key)
-        self.status = "saved" + self.missing_models(setting)
+        if value == baseline:
+            self.pending.pop(setting, None)
+        else:
+            self.pending[setting] = (baseline, value)
+        self.status = self.missing_models(setting)
         return ""
 
     def missing_models(self, setting):
         if setting.table not in ("providers", "models"):
             return ""
         try:
-            values = orch_settings.resolved_global(self.path, self.environ)
+            values = {
+                **orch_settings.as_env({row: self.value(row) for row in self.settings}),
+                **self.environ,
+            }
             missing = [
                 name
                 for name in orch_settings.required_models(values)
                 if not orch_settings.filled(values.get(name, ""))
             ]
         except orch_settings.ConfigError as error:
-            return f"; {error}"
-        return f"; still to set: {' '.join(missing)}" if missing else ""
+            return str(error)
+        return f"Still to set {' '.join(missing)}" if missing else ""
 
     # --- apply ---
 
-    def send_apply(self):
-        """One feed line naming the unapplied settings; only a running Feed Monitor reads it."""
-        if not self.unapplied:
+    def apply(self):
+        if not (self.pending or self.unsent):
             self.status = "nothing to apply"
-            return
+            return True
         now = time.time()
         try:
             monitor = self.feed_path.with_name(feed_attach.MONITOR_NAME)
             if not feed_attach.follower_runs(monitor, now):
                 self.status = "not sent: no Coordinator Feed Monitor is running"
-                return
-            feed_attach.append_line(self.feed_path, apply_line(self.unapplied, now))
+                return False
+            if self.pending:
+                self.load()
+                if self.error:
+                    self.status = self.error
+                    return False
+                orch_settings.edit_settings(
+                    self.path, self.pending, self.environ, create=self.create
+                )
+                self.unsent.update(
+                    dict.fromkeys(setting.key for setting in self.pending)
+                )
+                self.pending.clear()
+                self.load()
+            feed_attach.append_line(self.feed_path, apply_line(self.unsent, now))
+        except orch_settings.ConfigError as error:
+            self.status = str(error).removeprefix(f"{self.path}: ")
+            return False
         except OSError as error:
             self.status = f"not sent: {error.strerror or error}"
-            return
-        self.unapplied, self.status = [], SENT
+            return False
+        self.unsent.clear()
+        self.status = SENT
+        return True
 
     # --- update ---
 
@@ -372,7 +509,7 @@ class App:
     def clone(self):
         """The folder install.sh keeps up to date: the environment, the file, the default."""
         setting = orch_settings.BY_KEY["install.repo_path"]
-        path = self.environ.get(setting.env, self.value(setting))
+        path = self.environ.get(setting.env, self.values.get(setting, setting.default))
         return os.path.expanduser(path or "~/.claude/ai-agent-orchestration")
 
     def clone_unknown(self):
@@ -543,7 +680,14 @@ class App:
             token = ARROWS[arrow[1]]
         elif len(token) != 1:
             return
-        if self.field:
+        if self.confirm_close:
+            if token == "a":
+                self.closing = self.apply()
+            elif token == "s":
+                self.pending.clear()
+                self.unsent.clear()
+                self.closing = True
+        elif self.field:
             self.field_key(token)
         elif self.editor:
             self.editor_key(token)
@@ -573,9 +717,13 @@ class App:
             if not self.filter:
                 self.show_tab(self.tab + (-1 if token == "left" else 1))
         elif token == "q":
-            self.closing = True
+            self.request_close()
         elif token == "a":
-            self.send_apply()
+            self.apply()
+        elif token == "r" and (setting := self.current()) in self.pending:
+            del self.pending[setting]
+            self.load()
+            self.status = ""
         elif token == "u" and self.update_open():
             self.load()
             if not self.clone_unknown():
@@ -590,7 +738,14 @@ class App:
             if action:
                 self.change(action)
 
+    def request_close(self):
+        self.confirm_close = bool(self.pending or self.unsent)
+        self.closing = not self.confirm_close
+
     def escape(self):
+        if self.confirm_close:
+            self.confirm_close = False
+            return
         if self.doctor_open() and self.doctor.escape():
             return
         if self.field:
@@ -600,10 +755,10 @@ class App:
         elif self.filtering or self.filter:
             self.close_filter()
         else:
-            self.closing = True
+            self.request_close()
 
     def click(self, column, line):
-        if self.field or self.editor or line not in self.hits:
+        if self.confirm_close or self.field or self.editor or line not in self.hits:
             return
         self.selected, self.status = self.hits[line], ""
         if column >= VALUE_COLUMN:
@@ -668,7 +823,9 @@ class App:
             text = str(value)
         else:
             text = f'"{value}"'
-        return clean(text) + ("" if setting in self.values else "  default")
+        return clean(text) + (
+            "" if setting in self.values or setting in self.pending else "  default"
+        )
 
     def tab_bar(self, width):
         """The tab names, the active one filled, and the rule under them."""
@@ -758,16 +915,28 @@ class App:
     def footer(self, width, limit):
         """At most limit rows; help rows go first, then the hint."""
         lines = ["─" * width]
+        if self.confirm_close:
+            hint = CLOSE_HINT if self.pending else RETRY_CLOSE_HINT
+            lines += wrap(hint, width)
+            if self.pending and self.unsent:
+                lines += wrap(
+                    "Skip discards new edits and drops the notification. Saved settings stay.",
+                    width,
+                )
+            return lines[:limit]
         error = (self.field and self.field.error) or (self.editor and self.editor.error)
         if error:
             lines += wrap(clean(error), width)[:3]
         help_rows = []
         setting = self.editor.setting if self.editor else self.current()
         if setting:
-            help_rows += wrap(clean(setting.doc), width)[:3]
-            help_rows += wrap(f"Applies: {APPLIES[setting.key]}", width)[:2]
-        if not self.update_open() and not self.doctor_open():
-            help_rows += wrap(ENV_NOTE, width)[:2]
+            help_rows += wrap(HELP[setting.key], width)
+            effect = (
+                ENV_NOTE
+                if setting.env in self.environ
+                else EFFECT[APPLIES[setting.key]]
+            )
+            help_rows += wrap(effect, width)
         if self.field:
             hint = FIELD_HINT if self.field.entry is None else ENTRY_HINT
         elif self.editor:
@@ -778,9 +947,12 @@ class App:
             hint = OFFER_HINT if self.offered() else UPDATE_HINT
         else:
             hint = MAIN_HINT
+            if setting in self.pending:
+                hint = "r Revert · " + hint
         hints = [f"\033[2m{row}{RESET}" for row in wrap(hint, width)[:2]]
-        if self.unapplied:
-            count = len(self.unapplied)
+        unapplied = self.unsent.keys() | {setting.key for setting in self.pending}
+        if unapplied:
+            count = len(unapplied)
             noun = "change" if count == 1 else "changes"
             hints = [f"{count} {noun} not applied", *hints]
         spare = max(0, limit - len(lines) - len(hints))
@@ -803,7 +975,8 @@ class App:
             )
         body, focus, rows = self.body(width)
         room = max(1, height - 1 - len(head))
-        footer = self.footer(width, max(0, room - 3))
+        footer_limit = max(0, room - (1 if self.confirm_close else 3))
+        footer = self.footer(width, footer_limit)
         room = max(1, room - len(footer))
         if focus is None:
             self.doctor.scroll = max(0, min(self.doctor.scroll, len(body) - room))
@@ -846,7 +1019,7 @@ def main():
         "settings popup",
     )
     if "--open-popup" in sys.argv[1:]:
-        return todo_popup.open_popup()
+        return todo_popup.open_popup(keep_existing=True)
     popup = "--popup" in sys.argv[1:]
     updates = update_check.Updater()
     doctor = doctor_tab.DoctorTab(os.environ)

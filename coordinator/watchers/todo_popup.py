@@ -182,7 +182,7 @@ def registered_after(record, opened_at):
         return False
 
 
-def open_popup():
+def open_popup(keep_existing=False):
     path = pidfile()
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -191,9 +191,13 @@ def open_popup():
             / ".claude/coordinator"
             / path.name
         )
-        if legacy != path and legacy.is_file():
-            replace(legacy)
-        replace(path)
+        records = (legacy, path) if legacy != path and legacy.is_file() else (path,)
+        if keep_existing:
+            if any(owns(read_record(candidate)) for candidate in records):
+                return 0
+        else:
+            for candidate in records:
+                replace(candidate)
         token = uuid.uuid4().hex
         command = [
             os.environ.get("HERDR_BIN_PATH", "herdr"),
