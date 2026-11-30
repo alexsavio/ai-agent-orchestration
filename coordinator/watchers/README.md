@@ -130,10 +130,10 @@ stale-but-alive producers; these guards do not sample or terminate live services
 
 ## Install
 
-The linking installer must link the complete `coordinator/watchers/` tree, including shell
-entrypoints (executable), Python programs, `README.md`, tests, and `fixtures/`.
-It must create the runtime-only directories `bindings/` and `prod-context/` without
-linking state. It must make the files under the selected `service/<platform>/`
+The installer links Git-tracked watcher runtime files, including shell entrypoints,
+Python programs and service templates. The watcher README, test runner, tests and fixtures
+stay in the clone. It creates real `bindings/` and `prod-context/` directories for watcher state.
+It makes the files under the selected `service/<platform>/`
 directory available as templates, substituting installer settings and paths: `@ORCH_PYTHON3@`, `@ORCH_CLAUDE_DIR@`, `@ORCH_CONFIG@`, `@ORCH_HERDR_BIN@`,
 `@ORCH_HERDR_SOCKET@`, and `@ORCH_PATH@`. Every producer and notifier service
 carries `HERDR_BIN_PATH`, `HERDR_ENV=1` and `HERDR_SOCKET_PATH`. It also carries

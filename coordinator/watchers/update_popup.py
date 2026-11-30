@@ -476,20 +476,27 @@ def watch_pass(environ=None, now=None, check_interval=CHECK_INTERVAL_S):
     with state_lock(env) as path:
         data = read_state(path)
         checked_at = data.get("checked_at")
+        current_range = data.get("current_range")
         need_fetch = not isinstance(checked_at, (int, float)) or (
             now - checked_at >= check_interval
         )
     if need_fetch:
         fetched = update_check.inspect_clone(
-            clone, fetch=True, shown=update_check.POPUP_SHOWN
+            clone,
+            fetch=True,
+            shown=update_check.POPUP_SHOWN,
+            current_range=current_range,
+            environ=env,
         )
         with state_lock(env) as path:
             data = read_state(path)
             data["checked_at"] = now
             if fetched["offer"]:
-                data["available_sha"] = fetched["upstream_sha"]
+                data["available_sha"] = fetched["update_sha"]
+                data.pop("current_range", None)
             elif fetched["current"]:
                 data["available_sha"] = ""
+                data["current_range"] = fetched["current_range"]
                 question_remind.remind_path(path).unlink(missing_ok=True)
             write_state(path, data)
     with state_lock(env) as path:
@@ -498,17 +505,18 @@ def watch_pass(environ=None, now=None, check_interval=CHECK_INTERVAL_S):
     if not available:
         return
     local = update_check.inspect_clone(
-        clone, fetch=False, shown=update_check.POPUP_SHOWN
+        clone, fetch=False, shown=update_check.POPUP_SHOWN, environ=env
     )
     if not local["offer"]:
         if local["current"]:
             with state_lock(env) as path:
                 data = read_state(path)
                 data["available_sha"] = ""
+                data["current_range"] = local["current_range"]
                 write_state(path, data)
                 question_remind.remind_path(path).unlink(missing_ok=True)
         return
-    available = local["upstream_sha"]
+    available = local["update_sha"]
     with state_lock(env) as path:
         data = read_state(path)
         if data.get("available_sha") != available:

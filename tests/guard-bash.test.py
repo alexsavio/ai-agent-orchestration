@@ -86,6 +86,13 @@ def hook_in_process(command, cwd, timeout=20):
 
 
 def check_installer(repo, root, push_cwd):
+    def installer_copy(name):
+        folder = root / f"{name}-repo"
+        shutil.copytree(repo, folder, ignore=shutil.ignore_patterns(".git"))
+        git(folder, "init", "-q")
+        git(folder, "add", "--", "coordinator")
+        return folder
+
     home = root / "install-home"
     bindir = root / "install-bin"
     home.mkdir()
@@ -347,8 +354,7 @@ def check_installer(repo, root, push_cwd):
     )
     assert protected.returncode == 2, (protected.returncode, protected.stderr)
 
-    broken_repo = root / "broken-repo"
-    shutil.copytree(repo, broken_repo, ignore=shutil.ignore_patterns(".git"))
+    broken_repo = installer_copy("broken")
     (broken_repo / "hooks/guard-bash.py").write_text("import sys\nsys.exit(0)\n")
     broken_home = root / "broken-home"
     broken_home.mkdir()
@@ -368,8 +374,7 @@ def check_installer(repo, root, push_cwd):
         ("silent-deny", "import sys\nsys.exit(2)\n"),
         ("missing", None),
     ]:
-        bad_repo = root / (name + "-repo")
-        shutil.copytree(repo, bad_repo, ignore=shutil.ignore_patterns(".git"))
+        bad_repo = installer_copy(name)
         if guard_source is None:
             (bad_repo / "hooks/guard-bash.py").unlink()
         else:

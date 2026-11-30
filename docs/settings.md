@@ -59,7 +59,7 @@ Limits: file 1 MiB, text field 4096 characters, list 200 entries, filter 64 char
 Each time the `update` tab opens, it runs `git fetch` in the background in the clone `install.repo_path` names and compares the checked-out commit with its upstream. It shows `Checking for updates...`, then one of:
 
 - `Orchestrator is up to date.`
-- `Update available: N new changes.`, the subjects of up to 8 new commits, newest first, and `and N more`.
+- `Update available: N new changes.`, the subjects of up to 8 commits that affect installed files, newest first, and `and N more`.
 - Why it cannot update: a branch other than `main`, local changes, or commits that are not upstream.
 - `Could not check for updates:` and the reason.
 - `An update is already running.` while an update, started from this or another popup, has not finished.
@@ -77,7 +77,7 @@ Limits, per open popup: one check or one update at a time; `git fetch` 60 second
 
 ![Update popup with sample changes and controls to update or defer](assets/update-popup.png)
 
-With the herdr env and `herdr.update_popup = true`, the answers watcher also checks the clone in the background and opens a popup titled "Update Orchestrator" when new upstream changes arrive on `main` and no other popup is open. It shows `New version: N new changes`, up to 5 commit subjects and `and K more`, plus any newer models and pending tool updates from `orch-doctor --json`. `u` updates the orchestrator, appends `- <date time>: orch updated to <version>: N changes` to `~/.claude/coordinator/notes.md`, sends the same line to the Coordinator, and runs pending tool updates in the same step; `r` opens the shared reminder picker to reopen at the chosen time (a newer upstream commit before then opens the popup again); `Esc` stays quiet until a newer upstream commit arrives. Changes to `herdr.update_popup` take effect after the watchers restart. Run `install.sh` to link or unlink the popup plugin.
+With the herdr env and `herdr.update_popup = true`, the answers watcher also checks the clone in the background and opens a popup titled "Update Orchestrator" when new commits on `main` affect installed files and no other popup is open. It shows `New version: N new changes`, up to 5 commit subjects and `and K more`, plus any newer models and pending tool updates from `orch-doctor --json`. `u` updates the orchestrator, appends `- <date time>: orch updated to <version>: N changes` to `~/.claude/coordinator/notes.md`, sends the same line to the Coordinator, and runs pending tool updates in the same step. Press `r` to open the shared reminder picker to reopen at the chosen time. A newer commit affecting installed files reopens the popup early. Press `Esc` to dismiss the offer until a newer commit affecting installed files arrives. Changes to `herdr.update_popup` take effect after the watchers restart. Run `install.sh` to link or unlink the popup plugin.
 
 ## 📁 Repo files
 

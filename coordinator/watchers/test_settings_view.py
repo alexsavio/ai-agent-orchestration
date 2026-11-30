@@ -658,8 +658,12 @@ class UpdateTest(ViewCase):
         ).stdout.strip()
 
     def commit(self, *subjects):
+        fixture = self.origin / "lib/test-fixture.py"
+        fixture.parent.mkdir(exist_ok=True)
         for subject in subjects:
-            self.git(self.origin, "commit", "-q", "--allow-empty", "-m", subject)
+            fixture.write_text(subject + "\n")
+            self.git(self.origin, "add", "lib/test-fixture.py")
+            self.git(self.origin, "commit", "-q", "-m", subject)
 
     def settle(self, app):
         if self.updates.thread:

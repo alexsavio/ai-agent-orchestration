@@ -34,6 +34,8 @@ setup() {
   [ "$HOME/.local/bin/orch-signal-agy" -ef "$CLONE/orch-signal-agy" ]
   [ -L "$HOME/.claude/skills/architect" ]
   [ -L "$HOME/.claude/coordinator/watchers/watchers.py" ]
+  [ ! -L "$HOME/.claude/coordinator/watchers/test_update_popup.py" ]
+  [ ! -L "$HOME/.claude/coordinator/watchers/fixtures/answers.json" ]
   [ -L "$HOME/.claude/coordinator/legacy-scan.sh" ]
   [ -d "$HOME/.claude/coordinator/watchers/bindings" ]
 
@@ -99,6 +101,64 @@ setup() {
   [ "$status" -ne 0 ]
   contains "$output" 'run a full install first'
   [ ! -e "$HOME/.claude/settings.json" ]
+}
+
+@test "an upgrade removes excluded links from a previous installer" {
+  fresh_install
+  local watchers="$HOME/.claude/coordinator/watchers" source path
+  source="$(cd "$CLONE" && pwd -P)/coordinator/watchers"
+  mkdir -p "$watchers/fixtures"
+  for path in test_update_popup.py fixtures/answers.json; do
+    ln -s "$source/$path" "$watchers/$path"
+    printf '%s\n' "$watchers/$path" >>"$HOME/.claude/.orch-links"
+  done
+  ln -s "$source/fixtures/answers.json" "$watchers/local-fixture.json"
+
+  run /bin/bash "$CLONE/install.sh" --links-only
+  [ "$status" -eq 0 ]
+  for path in test_update_popup.py fixtures/answers.json; do
+    [ ! -L "$watchers/$path" ]
+    [ -f "$source/$path" ]
+  done
+  [ -L "$watchers/local-fixture.json" ]
+  [ -L "$watchers/watchers.py" ]
+}
+
+@test "a Git file list failure preserves the installer manifest and links" {
+  fresh_install
+  local manifest="$HOME/.claude/.orch-links" stale="$HOME/.claude/coordinator/watchers/removed.py"
+  ln -s "$(cd "$CLONE" && pwd -P)/coordinator/watchers/removed.py" "$stale"
+  printf '%s\n' "$stale" >>"$manifest"
+  cp "$manifest" "$TMP/links-before"
+  mv "$BIN/git" "$BIN/git-fixture"
+  cat >"$BIN/git" <<'EOF'
+#!/bin/bash
+case "$*" in *' ls-files -z '*) exit 42 ;; esac
+exec "${0%/*}/git-fixture" "$@"
+EOF
+  chmod +x "$BIN/git"
+
+  run /bin/bash "$CLONE/install.sh" --links-only
+  [ "$status" -ne 0 ]
+  contains "$output" 'cannot list coordinator files'
+  cmp "$TMP/links-before" "$manifest"
+  [ -L "$stale" ]
+  [ -L "$HOME/.claude/coordinator/watchers/watchers.py" ]
+}
+
+@test "a missing install manifest preserves managed links" {
+  fresh_install
+  local stale="$HOME/.claude/coordinator/watchers/removed.py"
+  ln -s "$(cd "$CLONE" && pwd -P)/coordinator/watchers/removed.py" "$stale"
+  printf '%s\n' "$stale" >>"$HOME/.claude/.orch-links"
+  git -C "$CLONE" update-index --skip-worktree install-paths
+  rm "$CLONE/install-paths"
+  [ -z "$(git -C "$CLONE" status --porcelain)" ]
+
+  run /bin/bash "$CLONE/install.sh" --links-only
+  [ "$status" -ne 0 ]
+  [ -L "$stale" ]
+  contains "$output" 'cannot list coordinator files'
 }
 
 @test "CLAUDE.md marked orchestration block is replaced without changing surrounding text" {

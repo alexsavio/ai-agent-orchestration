@@ -394,13 +394,36 @@ remove_stale_links() {
   done <"$MANIFEST"
 }
 
+remove_unmanaged_coordinator_links() {
+  local link target managed=$'\n'$MANAGED
+  [ -f "$MANIFEST" ] || return 0
+  while IFS= read -r link; do
+    case "$link" in "$CLAUDE_DIR"/coordinator/*) ;; *) continue ;; esac
+    [ -L "$link" ] || continue
+    target=$(readlink "$link") || continue
+    [ "$target" = "$ORCH_REPO/${link#"$CLAUDE_DIR"/}" ] || continue
+    case "$managed" in *$'\n'"$link"$'\n'*) continue ;; esac
+    rm "$link"
+    say "removed stale" "$link"
+  done <"$MANIFEST"
+}
+
 write_manifest() {
   printf '%s' "$MANAGED" >"$MANIFEST.tmp"
   mv "$MANIFEST.tmp" "$MANIFEST"
 }
 
+list_coordinator_files() {
+  local kind path
+  local -a paths=()
+  while read -r kind path; do
+    [ "$kind" != coordinator ] || paths+=("$path")
+  done <"$ORCH_REPO/install-paths" || return 1
+  git -C "$ORCH_REPO" ls-files -z -- "${paths[@]}"
+}
+
 link_shared_files() {
-  local d f name backup agents owned real claude_real
+  local coordinator_files=$1 d f name backup agents owned real claude_real kind path
   for d in heavy-slots context-usage; do
     if [ ! -d "$CLAUDE_DIR/$d" ]; then
       mkdir -p "$CLAUDE_DIR/$d"
@@ -436,10 +459,20 @@ link_shared_files() {
       n_backup=$((n_backup + 1))
     fi
   done
+  while read -r kind path; do
+    case "$kind" in
+      claude) link_entry "$ORCH_REPO/$path" "$CLAUDE_DIR/$path" ;;
+      bin) link_entry "$ORCH_REPO/$path" "$HOME/.local/bin/$path" ;;
+      agy/*) link_entry "$ORCH_REPO/$path" "$AGY_PLUGIN/${kind#agy/}" ;;
+    esac
+  done <"$ORCH_REPO/install-paths"
   # Real directories, linked files: the watchers write state next to themselves.
-  while IFS= read -r f; do
+  while IFS= read -r -d '' f; do
+    if [ ! -f "$ORCH_REPO/$f" ] || [ -L "$ORCH_REPO/$f" ]; then
+      continue
+    fi
     link_entry "$ORCH_REPO/$f" "$CLAUDE_DIR/$f"
-  done < <(cd "$ORCH_REPO" && find coordinator -type f ! -name '*.pyc' | LC_ALL=C sort)
+  done <"$coordinator_files"
   for d in $RUNTIME_DIRS; do
     [ -d "$ORCH_REPO/$(dirname "$d")" ] || continue
     real_parents "$CLAUDE_DIR/$d/."
@@ -451,26 +484,10 @@ link_shared_files() {
     [ -e "$f" ] || continue
     link_entry "$f" "$CLAUDE_DIR/rules/$(basename "$f")"
   done
-  link_entry "$ORCH_REPO/statusline-command.sh" "$CLAUDE_DIR/statusline-command.sh"
-  link_entry "$ORCH_REPO/heavy-slot" "$HOME/.local/bin/heavy-slot"
-  link_entry "$ORCH_REPO/github-write" "$HOME/.local/bin/github-write"
-  link_entry "$ORCH_REPO/orch-signal" "$HOME/.local/bin/orch-signal"
-  link_entry "$ORCH_REPO/orch-signal-agy" "$HOME/.local/bin/orch-signal-agy"
-  link_entry "$ORCH_REPO/ask-user-question" "$HOME/.local/bin/ask-user-question"
-  link_entry "$ORCH_REPO/orch-agents" "$HOME/.local/bin/orch-agents"
-  link_entry "$ORCH_REPO/orch-doctor" "$HOME/.local/bin/orch-doctor"
-  link_entry "$ORCH_REPO/orch-settings" "$HOME/.local/bin/orch-settings"
-  link_entry "$ORCH_REPO/orch-usage" "$HOME/.local/bin/orch-usage"
-  link_entry "$ORCH_REPO/orch-sweep" "$HOME/.local/bin/orch-sweep"
-  link_entry "$ORCH_REPO/orch-sweep-record" "$HOME/.local/bin/orch-sweep-record"
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
     *) say "PATH setup" "Add export PATH=\"\$HOME/.local/bin:\$PATH\" to your shell startup file (e.g. $(platform_shell_profile)); then open a new shell for heavy-slot commands." ;;
   esac
-  link_entry "$ORCH_REPO/worker-reports/machine-rules.md" "$CLAUDE_DIR/worker-reports/machine-rules.md"
-  link_entry "$ORCH_REPO/hooks/orch-update-check.sh" "$CLAUDE_DIR/hooks/orch-update-check.sh"
-  link_entry "$ORCH_REPO/hooks/guard-bash.py" "$CLAUDE_DIR/hooks/guard-bash.py"
-  link_entry "$ORCH_REPO/hooks/guard-bash-agy.py" "$CLAUDE_DIR/hooks/guard-bash-agy.py"
   link_agy_plugin
 }
 
@@ -528,13 +545,11 @@ write_agy_hooks() {
 
 link_agy_plugin() {
   local d name src dest text bytes total=0
-  link_entry "$ORCH_REPO/snippets/agy-plugin.json" "$AGY_PLUGIN/plugin.json"
   for d in "$ORCH_REPO"/skills/*/; do
     [ -d "$d" ] || continue
     link_entry "$ORCH_REPO/skills/$(basename "$d")" "$AGY_PLUGIN/skills/$(basename "$d")"
   done
   link_entry "$CLAUDE_DIR/CLAUDE.md" "$AGY_PLUGIN/rules/AGENTS.md"
-  link_entry "$ORCH_REPO/snippets/agy-sandbox.md" "$AGY_PLUGIN/rules/orch-agy-sandbox.md"
   if [ -f "$CLAUDE_DIR/CLAUDE.md" ]; then
     bytes=$(wc -c <"$CLAUDE_DIR/CLAUDE.md" | tr -d ' ')
     agy_size_check "$CLAUDE_DIR/CLAUDE.md" "$bytes"
@@ -1452,9 +1467,16 @@ if [ "$LINKS_ONLY" != 1 ]; then
   done
   step "$STEP_LINKS"
 fi
+coordinator_files=$(mktemp) || die "cannot create the coordinator file list"
+if ! list_coordinator_files >"$coordinator_files"; then
+  rm -f "$coordinator_files"
+  die "cannot list coordinator files"
+fi
 remove_stale_links
 move_skill_backups
-link_shared_files
+link_shared_files "$coordinator_files"
+rm -f "$coordinator_files"
+remove_unmanaged_coordinator_links
 write_manifest
 # shellcheck disable=SC2031
 if [ "$LINKS_ONLY" = 1 ]; then
