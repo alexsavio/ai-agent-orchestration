@@ -34,13 +34,15 @@ teardown() {
   rm -rf "$TMP"
 }
 
-@test "orch-settings prints the built-in default of every global setting when no file exists" {
+@test "orch-settings prints global defaults and empty runtime preferences when no state exists" {
   want=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import orch_settings as s; print(len(s.listed("global")))' "$ROOT/lib")
   run env -u ORCH_CONFIG "$ROOT/orch-settings"
   [ "$status" -eq 0 ]
-  [ "$(printf '%s\n' "$output" | grep -c .)" -eq "$want" ]
+  [ "$(printf '%s\n' "$output" | grep -c .)" -eq "$((want + 2))" ]
   has_line ORCH_RECYCLE_TOKENS=300000
   has_line ORCH_REVIEW_FINALIZE_COMMENT=1
+  has_line ORCH_WORKER_AVOID=
+  has_line ORCH_WORKER_AVOID_UNTIL=
 }
 
 @test "orch-settings resolves default, then the file, then an exported variable" {

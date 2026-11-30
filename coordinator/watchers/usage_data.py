@@ -23,7 +23,6 @@ from usage_records import (
     number,
     quota_sample,
 )
-from usage_workers import live_workers
 
 WEEK = 7 * 86400
 FIVE_HOURS = 5 * 3600
@@ -56,6 +55,45 @@ class Snapshot:
     limits: dict = field(default_factory=dict)
     costs: list | None = None
     workers: list | None = None
+
+
+def pace(window, now):
+    if (
+        window.used is None
+        or window.reset is None
+        or window.reset <= now
+        or window.duration is None
+        or window.observed is None
+    ):
+        return "unknown", None
+    if window.used >= 100:
+        return "short", 0
+    elapsed = window.observed - (window.reset - window.duration)
+    if elapsed <= 0:
+        return "unknown", None
+    if not window.used:
+        return "good", None
+    rate = window.used / elapsed
+    depletion = window.observed + (100 - window.used) / rate
+    if depletion < window.reset:
+        return "short", max(0, depletion - now)
+    if (depletion - window.reset) * rate <= 10:
+        return "tight", depletion - now
+    return "good", depletion - now
+
+
+def duration(seconds):
+    minutes = max(int(seconds // 60), 0)
+    if not minutes:
+        return "<1m"
+    days, short = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(short, 60)
+    parts = [
+        f"{value}{unit}"
+        for value, unit in ((days, "d"), (hours, "h"), (minutes, "m"))
+        if value
+    ]
+    return " ".join(parts[:2])
 
 
 def epoch(value):
@@ -419,16 +457,22 @@ def weekly_costs(path, now):
     return sorted(result, key=lambda row: (-(row[1] or 0), row[0]))
 
 
+def collect_limits(home, codex_home, cancelled, now):
+    return {
+        "claude": claude_limits(home, now),
+        "codex": codex_limits(codex_home, cancelled),
+        "gemini": gemini_limits(cancelled),
+    }
+
+
 def collect(cancelled):
+    from usage_workers import live_workers
+
     home = Path.home()
     codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     now = time.time()
     return Snapshot(
-        {
-            "claude": claude_limits(home, now),
-            "codex": codex_limits(codex_home, cancelled),
-            "gemini": gemini_limits(cancelled),
-        },
+        collect_limits(home, codex_home, cancelled, now),
         weekly_costs(home / ".claude/coordinator/usage-ledger.tsv", now),
         live_workers(
             home, codex_home, lambda args: json_command(args, cancelled), cancelled

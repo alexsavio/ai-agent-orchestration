@@ -180,6 +180,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 | `herdr.settings_popup` | `ORCH_HERDR_SETTINGS_POPUP` | `true` | install.sh links a Herdr plugin that opens a settings editor for this file in a popup on prefix+shift+s, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env |
 | `herdr.usage_popup` | `ORCH_HERDR_USAGE_POPUP` | `true` | install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin |
 | `herdr.update_popup` | `ORCH_HERDR_UPDATE_POPUP` | `true` | install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env |
+| `herdr.quota_popup` | `ORCH_HERDR_QUOTA_POPUP` | `true` | Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset |
 | `user_todo.status_dir` | `ORCH_USER_TODO_STATUS_DIR` | empty | To-do status directory; empty means ~/.claude/coordinator/status |
 | `user_todo.output` | `ORCH_USER_TODO_OUTPUT` | empty | To-do output file; empty means ~/.claude/coordinator/user-todo.md |
 | `user_todo.state` | `ORCH_USER_TODO_STATE` | empty | To-do state file; empty means ~/.claude/coordinator/user-todo.state.json |

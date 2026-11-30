@@ -155,6 +155,8 @@ settings_popup = true
 usage_popup = true
 # install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env
 update_popup = true
+# Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset
+quota_popup = true
 
 [user_todo]
 # To-do status directory; empty means ~/.claude/coordinator/status

@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -582,6 +584,13 @@ SETTINGS = [
         'install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env',
     ),
     _g(
+        "herdr.quota_popup",
+        "ORCH_HERDR_QUOTA_POPUP",
+        "bool",
+        True,
+        "Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset",
+    ),
+    _g(
         "user_todo.status_dir",
         "ORCH_USER_TODO_STATUS_DIR",
         "str",
@@ -1118,6 +1127,37 @@ def resolved_global(path, environ):
     values[BY_KEY["providers.enabled"].env] = ",".join(enabled_providers(values))
     values[BY_KEY["providers.claude"].env] = ",".join(claude_tiers(values))
     return values
+
+
+def quota_state_path(environ):
+    home = Path(environ.get("HOME") or Path.home())
+    return home / ".claude/coordinator/quota-popup.json"
+
+
+def active_worker_avoidances(state, now):
+    saved = state.get("worker_avoidances", {})
+    legacy = state.get("worker_preference", {})
+    entries = list(saved.items()) if isinstance(saved, dict) else []
+    if isinstance(legacy, dict):
+        entries.append((legacy.get("avoid"), legacy.get("until")))
+    avoidances = {}
+    for family, until in entries:
+        if (
+            family in ("claude", "codex", "gemini")
+            and type(until) in (int, float)
+            and now < until < 253402300799
+        ):
+            avoidances[family] = max(avoidances.get(family, 0), until)
+    return avoidances
+
+
+def worker_avoidances(environ, now=None):
+    now = time.time() if now is None else now
+    try:
+        state = json.loads(quota_state_path(environ).read_text())
+    except (OSError, ValueError):
+        return {}
+    return active_worker_avoidances(state, now) if isinstance(state, dict) else {}
 
 
 def config_path(environ):
@@ -2380,7 +2420,14 @@ def main(argv):
                 )
             elif any(k.key == FINALIZE_SETTING for k in shared_values(path)):
                 warn_old_finalize(values[finalize.env].split(finalize.sep), path)
-            sys.stdout.write(print_lines(printed(values)))
+            shown = printed(values)
+            avoidances = sorted(worker_avoidances(os.environ).items())
+            shown["ORCH_WORKER_AVOID"] = ",".join(family for family, _ in avoidances)
+            shown["ORCH_WORKER_AVOID_UNTIL"] = ",".join(
+                datetime.fromtimestamp(until, timezone.utc).isoformat()
+                for _, until in avoidances
+            )
+            sys.stdout.write(print_lines(shown))
         elif command == "repo" and len(argv) == 3:
             selected = {k: v for k, v in os.environ.items() if k == "ORCH_CONFIG"}
             sys.stdout.write(shell_lines(load_repo(argv[2], selected, os.environ)))

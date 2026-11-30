@@ -47,6 +47,7 @@ SGR = re.compile(r"(\x1b\[[0-9;]*m)")
 # bright fill in the button's colour on the selected item; one faint neutral tint on every other button
 COLORS = {
     "answer": (80, 16),
+    "apply": (80, 16),
     "update": (80, 16),
     "dismiss": (174, 16),
     "later": (174, 16),

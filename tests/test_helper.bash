@@ -120,6 +120,7 @@ case "$1 ${2:-}" in
     [ ! -f "$HERDR_SETTINGS_PLUGIN" ] || printf -- '- combinaut.settings (Settings popup) enabled [local:%s]\n' "$(cat "$HERDR_SETTINGS_PLUGIN")"
     [ ! -f "$HERDR_USAGE_PLUGIN" ] || printf -- '- combinaut.usage (AI usage) enabled [local:%s]\n' "$(cat "$HERDR_USAGE_PLUGIN")"
     [ ! -f "$HERDR_UPDATE_PLUGIN" ] || printf -- '- combinaut.update (Update popup) enabled [local:%s]\n' "$(cat "$HERDR_UPDATE_PLUGIN")"
+    [ ! -f "$HERDR_QUOTA_PLUGIN" ] || printf -- '- combinaut.quota (Quota alert) enabled [local:%s]\n' "$(cat "$HERDR_QUOTA_PLUGIN")"
     [ ! -f "$HERDR_PLUGIN" ] || printf -- '- hhdebb.herdr-radar (Radar) enabled [local:%s%s]\n' "$(cat "$HERDR_PLUGIN")" "${HERDR_PLUGIN_DIAGNOSTIC:-}"
     exit 0
     ;;
@@ -129,10 +130,11 @@ case "$1 ${2:-}" in
     [ "$3" != combinaut.settings ] || rm -f "$HERDR_SETTINGS_PLUGIN"
     [ "$3" != combinaut.usage ] || rm -f "$HERDR_USAGE_PLUGIN"
     [ "$3" != combinaut.update ] || rm -f "$HERDR_UPDATE_PLUGIN"
+    [ "$3" != combinaut.quota ] || rm -f "$HERDR_QUOTA_PLUGIN"
     ;;
   'plugin link')
     case "$3" in *"/${HERDR_LINK_FAIL:-none}") echo "link failed: $3" >&2; exit 1 ;; esac
-    case "$3" in */todo-plugin) printf '%s' "$3" >"$HERDR_TODO_PLUGIN" ;; */settings-plugin) printf '%s' "$3" >"$HERDR_SETTINGS_PLUGIN" ;; */usage-plugin) printf '%s' "$3" >"$HERDR_USAGE_PLUGIN" ;; */update-plugin) printf '%s' "$3" >"$HERDR_UPDATE_PLUGIN" ;; *) printf '%s' "$3" >"$HERDR_PLUGIN" ;; esac
+    case "$3" in */todo-plugin) printf '%s' "$3" >"$HERDR_TODO_PLUGIN" ;; */settings-plugin) printf '%s' "$3" >"$HERDR_SETTINGS_PLUGIN" ;; */usage-plugin) printf '%s' "$3" >"$HERDR_USAGE_PLUGIN" ;; */update-plugin) printf '%s' "$3" >"$HERDR_UPDATE_PLUGIN" ;; */quota-plugin) printf '%s' "$3" >"$HERDR_QUOTA_PLUGIN" ;; *) printf '%s' "$3" >"$HERDR_PLUGIN" ;; esac
     ;;
   'plugin action')
     case "$*" in
@@ -284,6 +286,7 @@ EOF
   export MISE_CWDS="$TMP/mise.cwds" MISE_CALLS="$TMP/mise.calls" CURL_CALLS="$TMP/curl.calls"
   export INSTALL_SOURCE="$SRC" ORCH_REPO_URL="file://$ORIGIN"
   export HERDR_CALLS="$TMP/herdr.calls" HERDR_PLUGIN="$TMP/herdr.plugin" HERDR_TODO_PLUGIN="$TMP/herdr.todo-plugin" HERDR_SETTINGS_PLUGIN="$TMP/herdr.settings-plugin" HERDR_UPDATE_PLUGIN="$TMP/herdr.update-plugin"
+  export HERDR_QUOTA_PLUGIN="$TMP/herdr.quota-plugin"
   export HERDR_USAGE_PLUGIN="$TMP/herdr.usage-plugin"
   # shellcheck disable=SC2016 # Expansions belong to the downloaded script.
   export ONE_LINER='s=$(curl -fsSL https://raw.githubusercontent.com/combinaut/ai-agent-orchestration/main/install.sh) && bash -c "${s:?empty download}" _ "$@"'

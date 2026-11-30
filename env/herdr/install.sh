@@ -248,7 +248,7 @@ env_install() {
   install_popups
 }
 
-# popup_select <todo|settings|usage|update>: sets the popup the functions below work on.
+# popup_select <todo|settings|usage|update|quota>: sets the popup the functions below work on.
 popup_select() {
   case "$1" in
     todo)
@@ -266,6 +266,10 @@ popup_select() {
     update)
       POPUP_NAME="update" POPUP_ID="combinaut.update" POPUP_DIR=update-plugin POPUP_KEY=""
       POPUP_DESCRIPTION="orchestrator updates" POPUP_SETTING=ORCH_HERDR_UPDATE_POPUP
+      ;;
+    quota)
+      POPUP_NAME="quota alert" POPUP_ID="combinaut.quota" POPUP_DIR=quota-plugin POPUP_KEY=""
+      POPUP_DESCRIPTION="AI quota alerts" POPUP_SETTING=ORCH_HERDR_QUOTA_POPUP
       ;;
   esac
   KEY_START="# >>> ai-agent-orchestration $POPUP_NAME key (managed by install.sh; edits inside are replaced)"
@@ -409,7 +413,7 @@ install_popup() {
 install_popups() {
   local name
   popup_config_check
-  for name in todo settings usage update; do
+  for name in todo settings usage update quota; do
     popup_select "$name"
     install_popup
   done

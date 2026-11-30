@@ -15,11 +15,13 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "watchers"))
 sys.path.insert(0, str(ROOT.parent / "lib"))
 
+import orch_settings  # noqa: E402
 import popup_terminal  # noqa: E402
 import todo_popup  # noqa: E402
 import usage_data as data  # noqa: E402
 from popup_terminal import ESCAPES, fit, split_input  # noqa: E402
 from reminder_picker import RESET, SGR, cells  # noqa: E402
+from usage_data import duration, pace  # noqa: E402
 
 TABS = ("Overview", *data.PROVIDERS.values())
 REFRESH_INTERVAL = 120
@@ -50,45 +52,6 @@ def style(text, shade, color):
 
 def clean(value):
     return "".join(char if char.isprintable() else "�" for char in str(value))
-
-
-def pace(window, now):
-    if (
-        window.used is None
-        or window.reset is None
-        or window.reset <= now
-        or window.duration is None
-        or window.observed is None
-    ):
-        return "unknown", None
-    if window.used >= 100:
-        return "short", 0
-    elapsed = window.observed - (window.reset - window.duration)
-    if elapsed <= 0:
-        return "unknown", None
-    if not window.used:
-        return "good", None
-    rate = window.used / elapsed
-    depletion = window.observed + (100 - window.used) / rate
-    if depletion < window.reset:
-        return "short", max(0, depletion - now)
-    if (depletion - window.reset) * rate <= 10:
-        return "tight", depletion - now
-    return "good", depletion - now
-
-
-def duration(seconds):
-    minutes = max(int(seconds // 60), 0)
-    if not minutes:
-        return "<1m"
-    days, short = divmod(minutes, 24 * 60)
-    hours, minutes = divmod(short, 60)
-    parts = [
-        f"{value}{unit}"
-        for value, unit in ((days, "d"), (hours, "h"), (minutes, "m"))
-        if value
-    ]
-    return " ".join(parts[:2])
 
 
 def limit_lines(window, now, provider, color, overview=False):
@@ -281,6 +244,7 @@ def content(snapshot, tab, now, color, width):
 class App:
     def __init__(self, out, refresh, size, environ):
         self.out, self.refresh, self.size = out, refresh, size
+        self.environ = environ
         self.color = not environ.get("NO_COLOR")
         self.buf = ""
         self.closing = False
@@ -345,7 +309,16 @@ class App:
                 shade = list(data.PROVIDERS)[idx - 1] if idx else "secondary"
                 tabs.append(style(f" {tab} ", shade, self.color))
         divider = style("─" * width, "secondary", self.color)
-        body = content(self.snapshot, self.tab, time.time(), self.color, width)
+        now = time.time()
+        body = content(self.snapshot, self.tab, now, self.color, width)
+        if self.tab == 0:
+            avoidances = orch_settings.worker_avoidances(self.environ, now)
+            details = [
+                f"{data.PROVIDERS[family]} until {datetime.fromtimestamp(until):%a %H:%M}"
+                for family, until in sorted(avoidances.items())
+            ]
+            if details:
+                body[:0] = [" New workers avoid " + detail for detail in details]
         if self.pending is not None:
             body.insert(0, " Refreshing…")
         room = max(0, height - 3)

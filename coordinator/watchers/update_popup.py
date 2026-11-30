@@ -336,9 +336,9 @@ def own_popup_open(own_paths):
 def other_popup_candidates(own_paths):
     seen = set(own_paths)
     for own_path in own_paths:
-        suffix = own_path.name.removeprefix(STEM)
+        suffix = own_path.name.removeprefix(todo_popup.STEM)
         patterns = [(own_path.parent, f"*-popup{suffix}")]
-        if own_path.parent.name == PLUGIN:
+        if own_path.parent.name == todo_popup.PLUGIN:
             patterns.append((own_path.parent.parent, f"*/*-popup{suffix}"))
         for base, pattern in patterns:
             if not base.is_dir():
@@ -366,12 +366,12 @@ def other_popup_open(own_paths):
     )
 
 
-def open_if_free(environ=None):
+def open_if_free(environ=None, *, configure=configure_popup):
     env = dict(os.environ if environ is None else environ)
     with contextlib.ExitStack() as stack:
         if environ is not None:
             stack.enter_context(_patched_environ(env))
-        configure_popup()
+        configure()
         own_paths = todo_popup.pidfiles()
         path = todo_popup.pidfile()
         with path.with_suffix(".lock").open("a") as lock:
@@ -390,11 +390,11 @@ def open_if_free(environ=None):
                 "pane",
                 "open",
                 "--plugin",
-                PLUGIN,
+                todo_popup.PLUGIN,
                 "--entrypoint",
                 "view",
                 "--env",
-                f"{TOKEN_ENV}={token}",
+                f"{todo_popup.TOKEN_ENV}={token}",
             ]
             opened_at = time.time()
             while True:

@@ -26,7 +26,7 @@ WATCHER = (
 )
 BOTH = "next script run; watchers after they restart"
 INSTALL = "after you run install.sh"
-UPDATE_POPUP = "after the watchers restart; plugin setup after you run install.sh"
+WATCHER_POPUP = "after the watchers restart; plugin setup after you run install.sh"
 SCRIPTS_AND_SERVICES = "next script run; services after you run install.sh"
 WATCHER_SESSION = "watchers after they restart; sessions at their next recycle"
 SCRIPTS_AND_SESSIONS = "next script run; a running session at its next recycle"
@@ -137,7 +137,8 @@ APPLIES = {
     "recycle.tokens": WATCHER_SESSION,
     "review.finalize_commands": SCRIPTS_AND_SESSIONS,
     "herdr.todo_pane": COORDINATOR_PANE,
-    "herdr.update_popup": UPDATE_POPUP,
+    "herdr.update_popup": WATCHER_POPUP,
+    "herdr.quota_popup": WATCHER_POPUP,
 }
 
 EFFECT = {
@@ -146,7 +147,7 @@ EFFECT = {
     WATCHER: "Takes effect after the watchers restart.",
     BOTH: "Takes effect on the next run and after the watchers restart.",
     INSTALL: "Takes effect after you rerun the installer.",
-    UPDATE_POPUP: "Takes effect after the watchers restart. Enabling may need the installer.",
+    WATCHER_POPUP: "Takes effect after the watchers restart. Enabling may need the installer.",
     SCRIPTS_AND_SERVICES: "Takes effect on the next run and for services after reinstalling.",
     WATCHER_SESSION: "Takes effect after watcher restart and session recycle.",
     SCRIPTS_AND_SESSIONS: "Takes effect on the next run and at session recycle.",
@@ -215,6 +216,7 @@ HELP = {
     "herdr.settings_popup": "Enables the keyboard shortcut for opening this settings popup.",
     "herdr.usage_popup": "Enables the keyboard shortcut for opening the AI usage popup.",
     "herdr.update_popup": "Shows a popup when a new orchestrator version is ready.",
+    "herdr.quota_popup": "Warns when a weekly or 5-hour AI quota is below 25% and may run out before reset.",
     "user_todo.status_dir": "Sets the folder the to-do list reads for work status.",
     "user_todo.output": "Sets where the to-do list is written.",
     "user_todo.state": "Sets where the to-do list stores its state.",
