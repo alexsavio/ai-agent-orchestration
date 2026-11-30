@@ -41,6 +41,7 @@ commit_work() {
 
 contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
 
+# bats test_tags=macos
 @test "fresh run clones into ORCH_INSTALL_DIR and runs its install.sh" {
   run /bin/bash "$ROOT/get.sh"
   [ "$status" -eq 0 ]
@@ -221,6 +222,7 @@ contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
   contains "$(cat "$STUB_OUT")" "repo=$HOME/orch"
 }
 
+# bats test_tags=macos
 @test "a redirected stdin stays as it is, even on a terminal" {
   run env PTY_ANSWERS="" python3 "$ROOT/tests/pty_run.py" /bin/bash -c 'exec /bin/bash "$1" </dev/null' _ "$ROOT/get.sh"
   [ "$status" -eq 0 ]
@@ -236,6 +238,7 @@ contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
   [ ! -e "$STUB_OUT" ]
 }
 
+# bats test_tags=macos
 @test "a piped script on a terminal hands the terminal to install.sh" {
   run env PTY_ANSWERS="" python3 "$ROOT/tests/pty_run.py" /bin/bash -c 'cat "$1" | /bin/bash -s -- --links-only' _ "$ROOT/get.sh"
   [ "$status" -eq 0 ]
@@ -243,12 +246,14 @@ contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
   contains "$(cat "$STUB_OUT")" "args=--links-only"
 }
 
+# bats test_tags=macos
 @test "a piped script on a terminal hands the terminal over under the PATH bash too" {
   run env PTY_ANSWERS="" python3 "$ROOT/tests/pty_run.py" /bin/bash -c 'cat "$1" | bash -s' _ "$ROOT/get.sh"
   [ "$status" -eq 0 ]
   contains "$(cat "$STUB_OUT")" "stdin=tty"
 }
 
+# bats test_tags=macos
 @test "bash -c with a redirected stdin keeps it, even on a terminal" {
   for sh in /bin/bash bash; do
     rm -f "$STUB_OUT"
@@ -258,6 +263,7 @@ contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
   done
 }
 
+# bats test_tags=macos
 @test "a piped script with no terminal keeps stdin and still succeeds" {
   run python3 -c '
 import os, sys

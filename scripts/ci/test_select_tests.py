@@ -16,75 +16,117 @@ SPEC.loader.exec_module(ci)
 
 
 class SelectionTests(unittest.TestCase):
-    def test_sweep_python_and_its_documentation(self):
-        self.assertEqual(
-            ci.select(
-                [
-                    "lib/sweep_record.py",
-                    "lib/sweep_run.py",
-                    "tests/sweep-run.bats",
-                    "docs/sweep-script.md",
-                ]
-            ),
-            {"full": False, "macos": False, "suites": sorted(ci.SWEEP)},
-        )
+    FULL = sorted(ci.HEAVY | {"all"})
+    SHORT = ["macos-short"]
 
-    def test_extension_ui(self):
-        self.assertEqual(
-            ci.select(["chrome/pr-tabs/extension/src/App.tsx"]),
-            {"full": False, "macos": False, "suites": ["pr-tabs"]},
-        )
-
-    def test_native_host_and_manifest_consumers(self):
-        host = ci.select(["chrome/pr-tabs/host/pr_tabs_host.py"])
-        self.assertTrue(host["macos"])
-        self.assertEqual(
-            host["suites"], ["bats:chrome-host", "pr-tabs", "pr-tabs-host"]
-        )
-        manifest = ci.select(["chrome/pr-tabs/extension/manifest.json"])
-        self.assertIn("bats:chrome-host", manifest["suites"])
-        self.assertFalse(manifest["macos"])
-
-    def test_shell_source_and_its_integration(self):
-        plan = ci.select(["coordinator/watchers/coord-hog-watch.sh"])
-        self.assertTrue(plan["macos"])
-        self.assertEqual(plan["suites"], ["bats:install", "hog", "units", "watchers"])
-
-    def test_unknown_and_shared_sources_fall_back(self):
-        for path in ["new-component/file", "lib/orch_settings.py", "install.sh"]:
-            with self.subTest(path=path):
-                plan = ci.select([path])
-                self.assertTrue(plan["full"])
-                self.assertEqual(set(plan["suites"]), ci.HEAVY | {"all"})
-        self.assertTrue(ci.select(["new-component/file"])["macos"])
-        self.assertFalse(ci.select(["lib/orch_settings.py"])["macos"])
-
-    def test_ci_and_isolation_helpers_select_everything_on_both_platforms(self):
+    def test_platform_sensitive_paths_select_short_macos(self):
         for path in [
+            "install.sh",
+            "lib/platform/macos.sh",
+            "coordinator/service/macos/orch.coord-legacy-map.plist.template",
+            "coordinator/watchers/service/macos/orch.coord-watcher-host.plist.template",
+            "coordinator/watchers/watcher_platform.py",
+            "coordinator/watchers/watcher_runtime.py",
+            "lib/process_identity.py",
+            "heavy-slot",
+            "tests/heavy-slot.bats",
+            "lib/github_poll.py",
+            "coordinator/watchers/test_github_poll_sleep.py",
+            "skills/review-prs/scripts/prs.py",
+            "coordinator/watchers/test_prs_watch.py",
+            "coordinator/watchers/test_runtime.py",
+            "lib/sweep_run.py",
+            "tests/sweep-run.bats",
+            "orch-sweep",
+            "get.sh",
+            "tests/get.bats",
+            "tests/pty_run.py",
+            "hooks/orch-update-check.sh",
+            "chrome/pr-tabs/host/pr_tabs_host.py",
+            "chrome/pr-tabs/extension.id",
+            "chrome/pr-tabs/extension/manifest.json",
+            "chrome/pr-tabs/public/manifest.json",
+            "statusline-command.sh",
+            "tests/statusline.bats",
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(ci.select([path])["macos_suites"], self.SHORT)
+
+    def test_portable_only_paths_skip_macos(self):
+        for path in [
+            "chrome/pr-tabs/src/popup/App.vue",
+            "chrome/pr-tabs/extension/src/App.tsx",
+            "lib/sweep_record.py",
+            "tests/sweep-record.bats",
+            "hooks/guard-bash.py",
+            "hooks/guard-bash-agy.py",
+            "tests/guard-bash.test.py",
+            "tests/guard-bash-agy.test.py",
+            "tests/todo-panel.test.js",
+            "coordinator/watchers/test_balance.py",
+            "coordinator/watchers/fixtures/audit-pr.json",
+            "coordinator/service/linux/orch.coord-legacy-map.timer.template",
+            "chrome/pr-tabs/host/README.md",
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(ci.select([path])["macos_suites"], [])
+
+    def test_ubuntu_keeps_targeted_dependencies(self):
+        for path, suites in {
+            "chrome/pr-tabs/extension/src/App.tsx": ["pr-tabs"],
+            "chrome/pr-tabs/host/pr_tabs_host.py": [
+                "bats:chrome-host",
+                "pr-tabs",
+                "pr-tabs-host",
+            ],
+            "chrome/pr-tabs/extension/manifest.json": ["bats:chrome-host", "pr-tabs"],
+            "chrome/pr-tabs/public/manifest.json": ["pr-tabs"],
+            "coordinator/watchers/coord-hog-watch.sh": [
+                "bats:install",
+                "hog",
+                "units",
+                "watchers",
+            ],
+            "coordinator/watchers/fixtures/audit-pr.json": [
+                "audit",
+                "balance",
+                "bats:install",
+                "hog",
+                "watchers",
+                "workers",
+            ],
+            "lib/sweep_record.py": sorted(ci.SWEEP),
+            "lib/sweep_run.py": ["bats:sweep-run"],
+            "docs/sweep-script.md": ["bats:sweep-run"],
+            "tests/install.bats": ["bats:install"],
+            "hooks/guard-bash-agy.py": self.FULL,
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(ci.select([path])["ubuntu_suites"], suites)
+
+    def test_unknown_and_shared_paths_select_full_ubuntu_and_short_macos(self):
+        for path in [
+            "new-component/file",
+            "new-component/file.py",
+            "tests/deleted.bats",
+            "lib/orch_settings.py",
             ".github/workflows/validate.yml",
             ".github/actions/validate/action.yml",
             "scripts/ci/select-tests.py",
             "tests/run.sh",
             "tests/run-inner.sh",
             "tests/platform/linux.sh",
+            "tests/platform/macos.sh",
             "tests/test_helper.bash",
             "tests/setup_suite.bash",
         ]:
             with self.subTest(path=path):
-                plan = ci.select([path])
-                self.assertTrue(plan["full"])
-                self.assertTrue(plan["macos"])
+                self.assertEqual(
+                    ci.select([path]),
+                    {"ubuntu_suites": self.FULL, "macos_suites": self.SHORT},
+                )
 
-    def test_poll_deadline_code_runs_on_macos(self):
-        self.assertTrue(ci.select(["lib/github_poll.py"])["macos"])
-
-    def test_watch_loop_runs_on_macos(self):
-        self.assertTrue(ci.select(["skills/review-prs/scripts/prs.py"])["macos"])
-
-    def test_watch_loop_tests_run_on_macos(self):
-        self.assertTrue(ci.select(["coordinator/watchers/test_prs_watch.py"])["macos"])
-
-    def test_documentation_keeps_readers_on_linux(self):
+    def test_documentation_keeps_readers_on_ubuntu(self):
         for path in [
             "docs/settings.md",
             "skills/architect/SKILL.md",
@@ -92,34 +134,51 @@ class SelectionTests(unittest.TestCase):
             "skills/review-prs/references/finding-classes.txt",
         ]:
             with self.subTest(path=path):
-                plan = ci.select([path])
-                self.assertFalse(plan["macos"])
-                self.assertEqual(set(plan["suites"]), ci.DOC_READERS)
+                self.assertEqual(
+                    ci.select([path]),
+                    {"ubuntu_suites": sorted(ci.DOC_READERS), "macos_suites": []},
+                )
 
-    def test_shell_bats_and_installer_fixture_coverage(self):
-        self.assertTrue(ci.select(["tests/install.bats"])["macos"])
-        plan = ci.select(["coordinator/watchers/fixtures/audit-pr.json"])
-        self.assertIn("bats:install", plan["suites"])
-        self.assertIn("audit", plan["suites"])
+    def test_empty_diff(self):
+        self.assertEqual(ci.select([]), {"ubuntu_suites": [], "macos_suites": []})
 
-    def test_union_preserves_dependencies(self):
+    def test_mixed_diff_preserves_dependencies(self):
         plan = ci.select(["lib/sweep_run.py", "coordinator/watchers/test_workers.py"])
-        self.assertEqual(set(plan["suites"]), {"bats:sweep-run", "workers", "watchers"})
-
-    def test_dispatch_runs_everything(self):
         self.assertEqual(
-            ci.select([], everything=True),
-            {"full": True, "macos": True, "suites": sorted(ci.HEAVY | {"all"})},
+            plan,
+            {
+                "ubuntu_suites": ["bats:sweep-run", "watchers", "workers"],
+                "macos_suites": self.SHORT,
+            },
         )
 
-    def test_push_uses_previous_main_commit(self):
+    def test_unknown_path_in_mixed_diff_takes_precedence(self):
+        self.assertEqual(
+            ci.select(["chrome/pr-tabs/src/core.ts", "docs/settings.md", "unknown.py"]),
+            {"ubuntu_suites": self.FULL, "macos_suites": self.SHORT},
+        )
+
+    def test_watcher_isolation_helper_selects_short_macos(self):
+        self.assertEqual(
+            ci.select(["coordinator/watchers/test_support.py"]),
+            {"ubuntu_suites": ["watchers"], "macos_suites": self.SHORT},
+        )
+
+    def test_dispatch_runs_full_suites(self):
+        self.assertEqual(
+            ci.event_plan({}, "workflow_dispatch"),
+            {"ubuntu_suites": self.FULL, "macos_suites": self.FULL},
+        )
+
+    def test_push_keeps_targeted_ubuntu_and_full_macos(self):
         with patch.object(
-            ci, "changed_files", return_value=["lib/sweep_run.py"]
+            ci, "changed_files", return_value=["lib/sweep_record.py"]
         ) as diff:
             plan = ci.event_plan({"before": "old-main", "after": "new-main"}, "push")
         diff.assert_called_once_with("old-main", "new-main")
-        self.assertFalse(plan["macos"])
-        self.assertEqual(plan["suites"], ["bats:sweep-run"])
+        self.assertEqual(
+            plan, {"ubuntu_suites": sorted(ci.SWEEP), "macos_suites": self.FULL}
+        )
 
     def test_pull_request_uses_merge_base(self):
         event = {"pull_request": {"base": {"sha": "base"}, "head": {"sha": "head"}}}
@@ -134,16 +193,27 @@ class SelectionTests(unittest.TestCase):
             plan = ci.event_plan(event, "pull_request")
         self.assertEqual(git.call_args.args[0], ["git", "merge-base", "base", "head"])
         diff.assert_called_once_with("ancestor", "head")
-        self.assertFalse(plan["macos"])
+        self.assertEqual(
+            plan, {"ubuntu_suites": ["bats:sweep-run"], "macos_suites": self.SHORT}
+        )
 
-    def test_unavailable_history_and_dispatch_fail_open(self):
+    def test_unavailable_pull_request_history_selects_short_macos(self):
+        event = {"pull_request": {"base": {"sha": "missing"}, "head": {"sha": "head"}}}
+        with patch.object(
+            ci.subprocess,
+            "check_output",
+            side_effect=subprocess.CalledProcessError(1, "git"),
+        ):
+            plan = ci.event_plan(event, "pull_request")
+        self.assertEqual(plan, {"ubuntu_suites": self.FULL, "macos_suites": self.SHORT})
+        self.assertEqual(ci.event_plan({}, "pull_request"), plan)
+
+    def test_unavailable_push_history_keeps_full_macos(self):
         with patch.object(
             ci, "changed_files", side_effect=subprocess.CalledProcessError(1, "git")
         ):
-            self.assertTrue(
-                ci.event_plan({"before": "missing", "after": "head"}, "push")["macos"]
-            )
-        self.assertTrue(ci.event_plan({}, "workflow_dispatch")["full"])
+            plan = ci.event_plan({"before": "missing", "after": "head"}, "push")
+        self.assertEqual(plan, {"ubuntu_suites": self.FULL, "macos_suites": self.FULL})
 
     def test_changed_file_collection_keeps_deletions_and_both_rename_paths(self):
         with tempfile.TemporaryDirectory() as directory:

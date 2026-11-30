@@ -588,6 +588,7 @@ assert rows["slot:agent-parser"]["alive"]
   wait "$wrapper" 2>/dev/null || true
 }
 
+# bats test_tags=macos
 @test "SIGTERM removes a grandchild with its process group" {
   # shellcheck disable=SC2016 # The child shell expands its literal script.
   "$HELPER" take agent-grandchild -- bash -c 'sleep 30 & printf "%s" "$!" >"$1"; wait' _ "$TMP/grandchild" &
@@ -659,6 +660,7 @@ assert rows["slot:agent-parser"]["alive"]
   wait "$holder" 2>/dev/null || true
 }
 
+# bats test_tags=macos
 @test "cleanup terminates lingering group children" {
   # shellcheck disable=SC2016 # The child shell expands its literal script.
   run "$HELPER" take agent-lingering -- bash -c '
@@ -880,6 +882,7 @@ twice_signal() {
   twice_signal TERM
 }
 
+# bats test_tags=macos
 @test "a second identical HUP while the job is stopping still cleans up the slot and the watcher" {
   twice_signal HUP
 }
@@ -1054,6 +1057,7 @@ fake_slot() {
   mkdir -p "$ORCH_HEAVY_SLOTS_DIR/.ids"
 }
 
+# bats test_tags=macos
 @test "stop ends a slot job with TERM and the take removes the slot" {
   # shellcheck disable=SC2016 # The job's bash expands these.
   start_job agent-stop 'echo ready >"$1"; exec sleep 30'
@@ -1091,6 +1095,7 @@ fake_slot() {
   kill "$TAKE_PID"
 }
 
+# bats test_tags=macos
 @test "stop refuses a reused pid with another start time" {
   fake_slot agent-reused
   read -r start _ < <(python3 -I "$ROOT/lib/process_identity.py" "$FAKE_PID")

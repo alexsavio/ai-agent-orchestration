@@ -1,0 +1,21 @@
+name: Validate macOS pilot
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-full-pilot:
+    name: Validate (macos-latest, full pilot)
+    if: >-
+      ${{ contains(github.event.pull_request.labels.*.name, 'full-macos') &&
+          (github.event.action != 'labeled' || github.event.label.name == 'full-macos') }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install shellcheck bats-core ripgrep parallel
+      - uses: ./.github/actions/validate

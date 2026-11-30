@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 
+# bats test_tags=macos
 @test "suite setup protects a file without test helpers" {
   [ "$(command -v launchctl)" = "$BATS_SERVICE_STUB_BIN/launchctl" ]
   [ "$(command -v systemctl)" = "$BATS_SERVICE_STUB_BIN/systemctl" ]

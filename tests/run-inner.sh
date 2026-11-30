@@ -11,9 +11,11 @@ case " $suites " in
     ;;
 esac
 bats_files=()
+set --
 for suite in $suites; do
   case "$suite" in
     all) bats_files=(tests/*.bats); break ;;
+    macos-short) bats_files=(tests/*.bats); set -- --filter-tags macos; break ;;
     bats:*)
       file="tests/${suite#bats:}.bats"
       [ -f "$file" ] || { printf 'Unknown suite: %s\n' "$suite" >&2; exit 1; }
@@ -23,10 +25,10 @@ for suite in $suites; do
 done
 if [ "${#bats_files[@]}" -gt 0 ]; then
   if [ "$jobs" -gt 1 ] && parallel --version 2>/dev/null | grep -q '^GNU parallel'; then
-    bats --jobs "$jobs" "${bats_files[@]}"
+    bats --jobs "$jobs" "$@" "${bats_files[@]}"
   else
     [ "$jobs" -le 1 ] || printf 'GNU parallel not found; bats runs one test at a time\n'
-    bats "${bats_files[@]}"
+    bats "$@" "${bats_files[@]}"
   fi
 fi
 case " $suites " in *' all '*|*' guard '*) python3 tests/guard-bash.test.py; python3 tests/guard-bash-agy.test.py ;; esac
@@ -34,4 +36,18 @@ case " $suites " in *' all '*|*' todo-panel '*) node --test tests/todo-panel.tes
 case " $suites " in
   *' all '*|*' watchers '*) (cd coordinator/watchers && python3 run_tests.py) ;;
   *' pr-tabs-host '*) (cd coordinator/watchers && python3 run_tests.py test_pr_tabs.py) ;;
+  *' macos-short '*)
+    (
+      cd coordinator/watchers
+      python3 run_tests.py --cases \
+        test_platform.PlatformTests.test_macos_native_metrics_and_clock \
+        test_runtime.RuntimeTests.test_timeout_stops_descendant_with_inherited_pipe \
+        test_runtime.RuntimeTests.test_c_backstop_runs_without_python_signal_handler \
+        test_runtime.RuntimeTests.test_spawn_alarm_cleans_every_registered_process_group_member \
+        test_prs_watch.PrsWatchTests.test_hung_child_is_killed_and_next_cycle_saves_a_snapshot \
+        test_github_poll_review.ReviewTests.test_ctrl_c_stops_the_private_cli_group_in_every_capture_adapter \
+        test_github_poll_sleep.SleepDeadlineTests.test_supervisor_sleep_deadline_kills_child_group \
+        test_github_poll_sleep.SleepDeadlineTests.test_sigkill_supervisor_or_capture_group_still_cleans_cli_descendants
+    )
+    ;;
 esac
