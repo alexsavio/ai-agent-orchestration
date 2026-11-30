@@ -42,6 +42,27 @@ die() {
   exit 1
 }
 
+# With ORCH_INSTALL_PROGRESS=1 each step change prints "@step <plan|running|done|failed> <name>".
+STEP=""
+progress() {
+  [ "${ORCH_INSTALL_PROGRESS:-0}" != 1 ] || printf '@step %s %s\n' "$1" "$2"
+}
+# step_end <done|failed>: closes the running step, if any.
+step_end() {
+  [ -z "$STEP" ] || progress "$1" "$STEP"
+  STEP=""
+}
+# step <name>: the running step is done and <name> starts.
+step() {
+  step_end 'done'
+  STEP=$1
+  progress running "$STEP"
+}
+on_exit() {
+  [ "$1" = 0 ] || step_end failed
+  release_lock
+}
+
 # backup_name <path>: a free path under $BACKUP_DIR mirroring <path>; its parent exists.
 backup_name() {
   local base name n=0
@@ -81,7 +102,7 @@ take_lock() {
       sleep 1
     fi
   done
-  trap release_lock EXIT
+  trap 'on_exit $?' EXIT
 }
 
 release_lock() {
@@ -1419,6 +1440,18 @@ run_env() {
   )
 }
 
+STEP_LINKS="Link shared files"
+STEP_SETTINGS="Update settings"
+STEP_ENV="Set up the environment"
+STEP_SERVICES="Set up background services"
+STEP_RULES="Update agent rules"
+# shellcheck disable=SC2031
+if [ "$LINKS_ONLY" != 1 ]; then
+  for name in "$STEP_LINKS" "$STEP_SETTINGS" "$STEP_ENV" "$STEP_SERVICES" "$STEP_RULES"; do
+    progress plan "$name"
+  done
+  step "$STEP_LINKS"
+fi
 remove_stale_links
 move_skill_backups
 link_shared_files
@@ -1433,11 +1466,14 @@ if [ "$LINKS_ONLY" = 1 ]; then
   echo "Done: $n_linked linked, $n_ok already linked, $n_backup backed up, $n_skipped skipped; settings and services were not touched."
   exit 0
 fi
+step "$STEP_SETTINGS"
 personal_config
 merge_settings
 allow_bind_self
 verify_guard
+step "$STEP_ENV"
 run_env
+step "$STEP_SERVICES"
 ask_config_keys
 load_config_cache
 SERVICE_PYTHON=""
@@ -1447,9 +1483,13 @@ render_legacy_map_service
 register_chrome_host
 platform_migrate_legacy_watchers
 register_services
+# shellcheck disable=SC2031
+[ "$SERVICES_FAILED" != 1 ] || step_end failed
+step "$STEP_RULES"
 claude_md_hint
 # After claude_md_hint, which edits CLAUDE.md.
 codex_rules
+step_end 'done'
 
 echo
 # shellcheck disable=SC2031

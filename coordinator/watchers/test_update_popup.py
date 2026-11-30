@@ -174,6 +174,16 @@ class UpdatePopupTest(IsolatedTestCase):
         self.assertIn("- codex: 0.9.0 → 0.10.0", rendered)
         self.assertIn("  $ brew upgrade --cask codex", rendered)
 
+    def test_the_tool_log_shows_under_the_step_list(self):
+        app = self.make_app()
+        app.folder.mkdir(parents=True, exist_ok=True)
+        (app.folder / "updates.log").write_text("tool output line\n")
+        app.updates.ran = True
+        app.updates.lines = [update_check.UPDATING_TOOLS, "", "done     Link files"]
+        app.tick()
+        self.assertIn("done     Link files", self.frame())
+        self.assertIn("tool output line", self.frame())
+
     def test_update_now_runs_orchestrator_update_and_tool_batch_together(self):
         target = self.commit("ship popup")
         self.git(self.clone, "fetch", "-q", "origin")

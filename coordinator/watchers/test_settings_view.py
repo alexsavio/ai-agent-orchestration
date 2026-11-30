@@ -587,10 +587,18 @@ class PopupExitTest(ViewCase):
 
 INSTALL_STUB = """#!/bin/sh
 printf 'ran\\n' >>"$STUB_LOG"
+if [ "${ORCH_INSTALL_PROGRESS:-}" = 1 ]; then
+  printf '@step plan %s\\n' 'Link files' 'Set up tools' 'Finish'
+  printf '@step running Link files\\n@step done Link files\\n@step running Set up tools\\n'
+fi
 while [ -n "${STUB_HOLD:-}" ] && [ -e "$STUB_HOLD" ]; do sleep 0.1; done
 if [ -n "${STUB_FAIL:-}" ]; then
   echo "ERROR: the stub install broke" >&2
+  [ -z "${ORCH_INSTALL_PROGRESS:-}" ] || echo '@step failed Set up tools'
   exit 1
+fi
+if [ "${ORCH_INSTALL_PROGRESS:-}" = 1 ]; then
+  printf '@step done Set up tools\\n@step running Finish\\n@step done Finish\\n'
 fi
 """
 
@@ -770,6 +778,54 @@ class UpdateTest(ViewCase):
         self.assertFalse(self.updates.log.exists())
         self.keys(app, LEFT, RIGHT)
         self.assertIn("Updated.", self.settle(app))
+
+    def steps(self, frame):
+        states = ("waiting ", "running ", "done ", "failed ")
+        return [x for x in frame.split("\r\n") if x.startswith(states)]
+
+    def test_the_step_list_follows_the_installer_while_it_runs(self):
+        app, hold = self.held_update()
+        self.until(lambda: "running  Set up tools" in (app.tick() or self.frame()))
+        self.assertEqual(
+            self.steps(self.frame()),
+            ["done     Link files", "running  Set up tools", "waiting  Finish"],
+        )
+        self.assertIn("Updating: installing...", self.frame())
+        hold.unlink()
+        frame = self.settle(app)
+        self.assertEqual(
+            self.steps(frame),
+            ["done     Link files", "done     Set up tools", "done     Finish"],
+        )
+        self.assertIn("Updated. Close and reopen this popup", frame)
+
+    def test_a_failed_step_stays_listed_above_its_error_line(self):
+        self.commit("new")
+        app, _ = self.open_tab()
+        with patch.dict(os.environ, {"STUB_FAIL": "1"}):
+            self.keys(app, "u")
+            frame = self.settle(app)
+        self.assertEqual(
+            self.steps(frame),
+            ["done     Link files", "failed   Set up tools", "waiting  Finish"],
+        )
+        self.assertIn("Update failed: the stub install broke", frame)
+        self.assertNotIn("@step", frame)
+
+    def test_an_installer_that_dies_silently_fails_its_running_step(self):
+        stub = self.origin / "install.sh"
+        stub.write_text(
+            "#!/bin/sh\necho '@step plan Link files'\n"
+            "echo '@step running Link files'\nexit 1\n"
+        )
+        self.git(self.origin, "commit", "-qam", "silent")
+        self.git(self.clone, "pull", "-q")
+        self.commit("new")
+        app, _ = self.open_tab()
+        self.keys(app, "u")
+        frame = self.settle(app)
+        self.assertEqual(self.steps(frame), ["failed   Link files"])
+        self.assertIn("Update failed: no reason given", frame)
 
     def test_a_failed_install_shows_its_error_in_one_line(self):
         self.commit("new")

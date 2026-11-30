@@ -2016,3 +2016,50 @@ codex_marker() {
   install_ok --links-only
   [ "$(skipped)" -eq $((base + 2)) ]
 }
+
+progress_lines() { printf '%s\n' "$1" | grep '^@step ' || true; }
+
+STEP_PLAN='@step plan Link shared files
+@step plan Update settings
+@step plan Set up the environment
+@step plan Set up background services
+@step plan Update agent rules'
+
+@test "progress lines name every step first, then each one running and done" {
+  fresh_install
+  not_contains "$output" '@step '
+  ORCH_INSTALL_PROGRESS=1 install_ok
+  [ "$(progress_lines "$output")" = "$STEP_PLAN
+@step running Link shared files
+@step done Link shared files
+@step running Update settings
+@step done Update settings
+@step running Set up the environment
+@step done Set up the environment
+@step running Set up background services
+@step done Set up background services
+@step running Update agent rules
+@step done Update agent rules" ]
+}
+
+@test "progress lines end with the failed step when the installer stops in it" {
+  fresh_install
+  ORCH_INSTALL_PROGRESS=1 install_fails --env nope
+  [ "$(progress_lines "$output")" = "$STEP_PLAN
+@step running Link shared files
+@step done Link shared files
+@step running Update settings
+@step done Update settings
+@step running Set up the environment
+@step failed Set up the environment" ]
+}
+
+@test "progress lines mark failed services and still finish the last step" {
+  [ "$(uname -s)" = Darwin ] || skip "the unloaded-service stub is launchd's"
+  fresh_install
+  prepare_custom_service_config "$HOME/.claude/orchestration.toml"
+  ORCH_INSTALL_PROGRESS=1 LAUNCHCTL_NOT_LOADED=1 install_fails
+  contains "$output" '@step failed Set up background services'
+  not_contains "$output" '@step done Set up background services'
+  [ "$(progress_lines "$output" | tail -n 1)" = '@step done Update agent rules' ]
+}

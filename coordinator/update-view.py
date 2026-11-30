@@ -305,7 +305,7 @@ class App:
             if self.pending_update:
                 self.pending_update = False
                 self._launch_update()
-        if self.updates.ran and self.updates.lines == [update_check.UPDATING_TOOLS]:
+        if self.updates.ran and self.updates.lines[:1] == [update_check.UPDATING_TOOLS]:
             try:
                 with (self.folder / "updates.log").open("rb") as stream:
                     stream.seek(max(0, stream.seek(0, os.SEEK_END) - 8192))
@@ -500,7 +500,9 @@ class App:
                         raw.append(f"    $ {shlex.join(item['command'])}")
                 if self.doctor_thread is not None and not models and not tools:
                     raw += ["", CHECKING_ADVISOR]
-            elif self.tool_log and self.updates.lines == [update_check.UPDATING_TOOLS]:
+            elif self.tool_log and self.updates.lines[:1] == [
+                update_check.UPDATING_TOOLS
+            ]:
                 raw += ["", *self.tool_log.splitlines()[-8:]]
         out = []
         for line in raw:

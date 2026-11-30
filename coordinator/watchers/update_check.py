@@ -35,6 +35,14 @@ UPDATED = "Updated. Close and reopen this popup to use the new version."
 TOOLS_BUSY = "Updated orchestrator; another tool update batch is already running."
 TOOLS_FAILED = "Updated orchestrator; a tool update failed (see Doctor update log)."
 INSTALL_MARK = "== install"
+STEP_MARK = "@step "
+# install.sh's step words and the state shown for each.
+STEP_STATES = {
+    "plan": "waiting",
+    "running": "running",
+    "done": "done",
+    "failed": "failed",
+}
 TOOLS_MARK = "== tools"
 
 
@@ -242,6 +250,7 @@ class Updater:
         self.process, self.log, self.repo = None, None, None
         self.saw_install, self.saw_tools = False, False
         self.ran, self.runs = False, Runs()
+        self.steps, self.read_to = {}, 0
 
     def close(self):
         """Ends a check in progress; a started update keeps running."""
@@ -334,7 +343,26 @@ class Updater:
     def output(self):
         with self.log.open("rb") as log:
             log.seek(max(0, log.seek(0, os.SEEK_END) - LOG_TAIL))
-            return log.read().decode(errors="replace")
+            text = log.read().decode(errors="replace")
+        lines = text.splitlines(keepends=True)
+        return "".join(x for x in lines if not x.startswith(STEP_MARK))
+
+    def read_steps(self):
+        """Takes the step changes from the whole lines added to the log."""
+        with self.log.open("rb") as log:
+            log.seek(self.read_to)
+            for line in log:
+                if not line.endswith(b"\n"):
+                    break
+                self.read_to += len(line)
+                text = line.decode(errors="replace").rstrip("\n")
+                if text.startswith(STEP_MARK):
+                    word, _, name = text.removeprefix(STEP_MARK).partition(" ")
+                    if word in STEP_STATES:
+                        self.steps[name] = STEP_STATES[word]
+
+    def step_lines(self):
+        return [f"{state:<8} {name}" for name, state in self.steps.items()]
 
     def poll(self):
         """Takes over whatever the background work has produced."""
@@ -349,6 +377,7 @@ class Updater:
                 self.lines = ["Could not check for updates: the check stopped"]
         if self.process:
             code = self.process.poll()
+            self.read_steps()
             text = self.output()
             head, mark, installed = text.partition(INSTALL_MARK)
             if mark:
@@ -356,25 +385,33 @@ class Updater:
             if TOOLS_MARK in (installed if mark else text).splitlines():
                 self.saw_tools = True
             if code is None:
-                self.lines = [
+                head_line = (
                     UPDATING_TOOLS
                     if self.saw_tools
                     else INSTALLING
-                    if self.saw_install
+                    if self.saw_install or self.steps
                     else PULLING
-                ]
+                )
+                self.lines = [head_line]
+                if self.steps:
+                    self.lines += ["", *self.step_lines()]
                 return
             self.process = None
             self.log.unlink(missing_ok=True)
             if self.saw_tools and code == 2:
-                self.lines = [TOOLS_BUSY]
+                result = TOOLS_BUSY
             elif self.saw_tools and code:
-                self.lines = [TOOLS_FAILED]
+                result = TOOLS_FAILED
             elif code:
                 why = reason(installed if mark else head, self.repo)
-                self.lines = [f"Update failed: {why}"]
+                result = f"Update failed: {why}"
+                for name, state in self.steps.items():
+                    if state == "running":
+                        self.steps[name] = "failed"
             else:
-                self.lines = [self.updated]
+                result = self.updated
+            self.lines = [*self.step_lines(), ""] if self.steps else []
+            self.lines.append(result)
 
 
 def run_update(repo, plan=None):
@@ -391,8 +428,9 @@ def run_update(repo, plan=None):
             git(repo, "pull", "--ff-only", "--quiet", timeout=PULL_S)
             print(INSTALL_MARK, flush=True)
             # No timeout: stopping install.sh partway leaves the links half made.
+            env = {**os.environ, "ORCH_INSTALL_PROGRESS": "1"}
             code = subprocess.run(
-                ["./install.sh"], cwd=repo, stdin=subprocess.DEVNULL
+                ["./install.sh"], cwd=repo, stdin=subprocess.DEVNULL, env=env
             ).returncode
             if code:
                 return code

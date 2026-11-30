@@ -65,6 +65,8 @@ Each time the `update` tab opens, it runs `git fetch` in the background in the c
 
 When an update is available, `u` runs `git pull --ff-only` in the clone and then its `./install.sh`, and shows `Updated` or the error in one line. It never forces, resets or stashes. On Doctor, `u` previews pending tool updates. On a selected setting, including filter matches, `u` selects its default. Apply writes the default to the file. The update runs in its own session with no terminal, so `install.sh` asks no questions.
 
+While `install.sh` runs, the tab and the update popup list its steps, each `waiting`, `running`, `done` or `failed`. The list stays above the result, so a failed step shows with its error line. With `ORCH_INSTALL_PROGRESS=1`, `install.sh` prints one `@step <plan|running|done|failed> <name>` line per step change. A popup opened before an update that adds these lines shows no list during that update.
+
 A lock file in the clone's git directory allows one update per clone. Closing the popup stops a check that is still running; a started update keeps going.
 
 Limits, per open popup: one check or one update at a time; `git fetch` 60 seconds, `git pull` 120 seconds, other git commands 15 seconds. A git command that runs out of time is stopped with its child processes. `install.sh` has no time limit, because stopping it partway leaves the links half made. If it fails after the pull, the next popup reports the clone as up to date: run `./install.sh` in the clone.
