@@ -47,7 +47,9 @@ An env without the file, or `install.env = "none"`, has no open work: the watche
 
 - Unless `herdr.todo_popup` is `false`, links `env/herdr/todo-plugin` as `combinaut.todo` (a popup pane titled `Your to-do` running `~/.claude/coordinator/user-todo-view.py --popup`, plus the `open` action) and keeps a `# >>> ai-agent-orchestration to-do key` block in Herdr's `config.toml` (written through a symlinked file) that binds `prefix+t` to `combinaut.todo.open`, then reloads Herdr's config. Off unlinks the plugin and removes the block. A current block stays where it is in the file. Runs after the Radar daemon starts; Radar's blocks are not touched.
 
-- Unless `herdr.settings_popup` is `false`, does the same for `env/herdr/settings-plugin` as `combinaut.settings` (a popup pane titled `Settings Orchestrator` running `~/.claude/coordinator/settings-view.py --popup`) with its own `# >>> ai-agent-orchestration settings key` block that binds `prefix+shift+s`. The two popups switch independently; an unpaired marker of either stops the install before either popup's plugin or key block changes.
+- Unless `herdr.settings_popup` is `false`, does the same for `env/herdr/settings-plugin` as `combinaut.settings` (a popup pane titled `Settings Orchestrator` running `~/.claude/coordinator/settings-view.py --popup`) with its own `# >>> ai-agent-orchestration settings key` block that binds `prefix+shift+s`.
+
+- Unless `herdr.usage_popup` is `false`, links `env/herdr/usage-plugin` as `combinaut.usage` (a popup pane titled `AI usage` running `~/.claude/coordinator/usage-view.py --popup`). Its `# >>> ai-agent-orchestration AI usage key` block binds `prefix+shift+u`. Each keyed popup can be switched independently. An unpaired key marker stops the install before changing any popup plugin or key block.
 
 - Unless `herdr.update_popup` is `false`, links `env/herdr/update-plugin` as `combinaut.update` (a popup pane titled `Update Orchestrator` running `~/.claude/coordinator/update-view.py --popup`, with no key binding); `false` unlinks it.
 

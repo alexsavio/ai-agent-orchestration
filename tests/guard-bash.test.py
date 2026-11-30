@@ -3271,6 +3271,11 @@ pkill -f vite
     for name, command in [
         ("bare agy", "agy"),
         ("agy with a prompt", "agy -p hi"),
+        (
+            "agy quota with an extra flag",
+            "agy -p /usage --output-format json --model m",
+        ),
+        ("agy quota through xargs", "xargs agy -p /usage --output-format json"),
         ("agy with a model", "agy --model m --mode auto"),
         ("agy by path", "/opt/bin/agy --model m"),
         ("agy wrapped", "env FOO=1 agy --model m"),
@@ -3393,6 +3398,7 @@ pkill -f vite
         "agy -h",
         "agy help",
         "agy models",
+        "agy -p /usage --output-format json",
         "/opt/bin/agy models",
         "herdr pane run w1:p2 'agy --version'",
         "herdr agent prompt w 'use agy for this'",

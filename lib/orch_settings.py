@@ -568,6 +568,13 @@ SETTINGS = [
         "install.sh links a Herdr plugin that opens a settings editor for this file in a popup on prefix+shift+s, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env",
     ),
     _g(
+        "herdr.usage_popup",
+        "ORCH_HERDR_USAGE_POPUP",
+        "bool",
+        True,
+        "install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin",
+    ),
+    _g(
         "herdr.update_popup",
         "ORCH_HERDR_UPDATE_POPUP",
         "bool",

@@ -35,7 +35,7 @@ EOF
       ;;
   esac
   setup_fixture
-  export ORCH_HERDR_SETTINGS_POPUP=0
+  export ORCH_HERDR_SETTINGS_POPUP=0 ORCH_HERDR_USAGE_POPUP=0
   HCONF="$HOME/.config/herdr/config.toml"
   mkdir -p "$(dirname "$HCONF")"
   printf '[ui]\nsidebar_width = 40\n' >"$HCONF"

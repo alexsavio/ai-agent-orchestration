@@ -338,12 +338,12 @@ plain_remotes() {
 # Usage sensor: <session-id>.usage holds only the fields the input has.
 usage_file() { printf '%s' "$HOME/.claude/context-usage/$1.usage"; }
 
-@test "usage file holds model id, cost and the 7-day limit when present" {
+@test "usage file holds model id, cost and each reported limit" {
   run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
-{"session_id":"s1","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"workspace":{"current_dir":"/tmp"},"cost":{"total_cost_usd":1.25},"rate_limits":{"seven_day":{"used_percentage":42.5,"resets_at":1893456000}}}
+{"session_id":"s1","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"workspace":{"current_dir":"/tmp"},"cost":{"total_cost_usd":1.25},"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1893452400},"seven_day":{"used_percentage":42.5,"resets_at":1893456000},"spend_limit":{"used_percentage":33}}}
 JSON
   [ "$status" -eq 0 ]
-  [ "$(jq -c . "$(usage_file s1)")" = '{"model":"claude-opus-5-5","cost_usd":1.25,"seven_day_pct":42.5,"seven_day_resets_at":1893456000}' ]
+  [ "$(jq -c . "$(usage_file s1)")" = '{"model":"claude-opus-5-5","cost_usd":1.25,"seven_day_pct":42.5,"seven_day_resets_at":1893456000,"five_hour_pct":12,"five_hour_resets_at":1893452400,"spend_limit_pct":33}' ]
   [ "$(find "$HOME/.claude/context-usage" -name ".*usage*" | wc -l | tr -d " ")" = 0 ]
 }
 

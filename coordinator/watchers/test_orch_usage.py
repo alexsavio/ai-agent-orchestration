@@ -83,6 +83,10 @@ class LedgerTests(IsolatedTestCase):
     def write(self, *rows):
         self.path.write_text(HEADER + "".join("\t".join(r) + "\n" for r in rows))
 
+    def test_parse_error_is_distinct_from_missing_ledger(self):
+        self.write(self.row("x" * 150_000, "s1", "1.00"))
+        self.assertEqual(orch_usage.ledger_lines(self.path), ["ledger: unreadable"])
+
     def row(self, label, session, cost):
         return (
             "2026-10-24T10:00:00+02:00",

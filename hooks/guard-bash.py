@@ -2435,6 +2435,8 @@ def evaluate_words(words, where, command, disabled, pipeline):
 
 
 def evaluate(command, cwd, disabled=()):
+    if command.strip() == "agy -p /usage --output-format json":
+        return None
     try:
         normalized_command = re.sub(r"\\\n[ \t]*", "", command)
         if "guard_memory" not in disabled and "guard_broad_kill" not in disabled:

@@ -86,6 +86,10 @@ The Coordinator opens a to-do pane at start, and `prefix+t` opens the same list 
 
 `prefix+shift+s` opens a popup that edits `~/.claude/orchestration.toml` and keeps your comments (on by default; `settings_popup = false` turns it off). See [docs/settings.md](docs/settings.md#-edit-in-a-popup).
 
+### AI usage popup
+
+`prefix+shift+u` opens the AI usage popup. Use the arrow keys or 1–4 to view Claude, Codex, and Gemini quotas, reset times, projected pace, and live workers. Press r to refresh and q or Esc to close. Set `herdr.usage_popup = false` and rerun the installer to remove the binding.
+
 ### ❓ User questions
 
 Every question for you gets its own pane under the to-do pane, with keys to answer, dismiss it, or be reminded later. Details, keys and the feed lines: [`docs/questions.md`](docs/questions.md).

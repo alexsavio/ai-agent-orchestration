@@ -151,6 +151,8 @@ todo_popup = true
 todo_pane = true
 # install.sh links a Herdr plugin that opens a settings editor for this file in a popup on prefix+shift+s, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env
 settings_popup = true
+# install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin
+usage_popup = true
 # install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env
 update_popup = true
 

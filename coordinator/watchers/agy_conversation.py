@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -100,8 +101,8 @@ def conversation_data(database):
         connection.close()
 
 
-def protobuf_fields(data):
-    """Yield length-delimited protobuf fields from one message."""
+def protobuf_fields(data, wire_type=2):
+    """Yield varints (wire type 0) or length-delimited fields (wire type 2)."""
     if not isinstance(data, bytes):
         raise ValueError("step payload is not a blob")
     offset = 0
@@ -109,7 +110,9 @@ def protobuf_fields(data):
         key, offset = varint(data, offset)
         wire = key & 7
         if wire == 0:
-            _, offset = varint(data, offset)
+            value, offset = varint(data, offset)
+            if wire_type == 0:
+                yield key >> 3, value
         elif wire == 1:
             offset += 8
         elif wire == 2:
@@ -117,7 +120,8 @@ def protobuf_fields(data):
             end = offset + length
             if end > len(data):
                 raise ValueError("truncated protobuf field")
-            yield key >> 3, data[offset:end]
+            if wire_type == 2:
+                yield key >> 3, data[offset:end]
             offset = end
         elif wire == 5:
             offset += 4
@@ -161,12 +165,14 @@ def transcript(identifier, store=STORE):
         raise ValueError(f"agy conversation cannot read: {error}") from error
 
 
-def resolve(folder, store=STORE):
+def resolve(folder, store=STORE, *, deadline=None):
     """Return the sole agy conversation for ``folder``, or ``None`` when unsure."""
     try:
         paths = workspace_paths(folder)
         matches = []
         for database in Path(store).glob("*.db"):
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
             if database.is_symlink():
                 continue
             try:
@@ -176,6 +182,8 @@ def resolve(folder, store=STORE):
                     for data in conversation_data(database)
                 ):
                     matches.append(identifier)
+                    if len(matches) > 1:
+                        return None
             except (OSError, sqlite3.Error, TooDeep, TypeError, ValueError):
                 return None
         return matches[0] if len(matches) == 1 else None
