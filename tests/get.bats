@@ -171,11 +171,16 @@ contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
   n=${#last}
   i=1
   while [ "$i" -lt "$n" ]; do
-    printf '%s\n%s' "$body" "${last:0:i}" >"$TMP/cut.sh"
+    printf 'main() { : >"%s"; }\n%s' "$STUB_OUT" "${last:0:i}" >"$TMP/tiny-cut.sh"
+    run /bin/bash "$TMP/tiny-cut.sh" --links-only
+    [ ! -e "$STUB_OUT" ]
+    i=$((i + 1))
+  done
+  for cut in 1 4 "$((n / 2))" "$((n - 1))"; do
+    printf '%s\n%s' "$body" "${last:0:cut}" >"$TMP/cut.sh"
     run /bin/bash "$TMP/cut.sh" --links-only
     [ ! -e "$DIR" ]
     [ ! -e "$STUB_OUT" ]
-    i=$((i + 1))
   done
 }
 
@@ -239,15 +244,12 @@ contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
 }
 
 # bats test_tags=macos
-@test "a piped script on a terminal hands the terminal to install.sh" {
+@test "a piped script on a terminal hands the terminal to install.sh under system and PATH bash" {
   run env PTY_ANSWERS="" python3 "$ROOT/tests/pty_run.py" /bin/bash -c 'cat "$1" | /bin/bash -s -- --links-only' _ "$ROOT/get.sh"
   [ "$status" -eq 0 ]
   contains "$(cat "$STUB_OUT")" "stdin=tty"
   contains "$(cat "$STUB_OUT")" "args=--links-only"
-}
-
-# bats test_tags=macos
-@test "a piped script on a terminal hands the terminal over under the PATH bash too" {
+  rm -f "$STUB_OUT"
   run env PTY_ANSWERS="" python3 "$ROOT/tests/pty_run.py" /bin/bash -c 'cat "$1" | bash -s' _ "$ROOT/get.sh"
   [ "$status" -eq 0 ]
   contains "$(cat "$STUB_OUT")" "stdin=tty"

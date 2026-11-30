@@ -1008,8 +1008,29 @@ twice_signal() {
 }
 
 @test "a long-run value with a leading zero is read as decimal" {
-  ORCH_HEAVY_SLOTS_LONG_RUN=08 run "$HELPER" take agent-octal -- sleep 10
+  mkdir -p "$TMP/fake-clock"
+  printf '1000\n' >"$TMP/clock"
+  cat >"$TMP/fake-clock/date" <<EOF
+#!/bin/sh
+cat "$TMP/clock"
+EOF
+  cat >"$TMP/fake-clock/sleep" <<EOF
+#!/bin/sh
+case "\$1" in
+  ''|*[!0-9]*) exec /bin/sleep "\$1" ;;
+esac
+printf '%s\n' "\$1" >>"$TMP/sleeps"
+if [ "\$1" -eq 30 ]; then
+  exec /bin/sleep 5
+fi
+now=\$(cat "$TMP/clock")
+printf '%s\n' "\$((now + \$1))" >"$TMP/clock"
+EOF
+  chmod +x "$TMP/fake-clock/date" "$TMP/fake-clock/sleep"
+  # shellcheck disable=SC2016 # The child shell expands its positional argument.
+  PATH="$TMP/fake-clock:$PATH" ORCH_HEAVY_SLOTS_LONG_RUN=08 run "$HELPER" take agent-octal -- /bin/bash -c 'tries=0; while ! grep -q " SLOT RUNLONG" "$1" 2>/dev/null && [ "$tries" -lt 100 ]; do /bin/sleep 0.05; tries=$((tries + 1)); done' _ "$(EVENTS)"
   [ "$status" -eq 0 ]
+  [ "$(head -n 1 "$TMP/sleeps")" = 8 ]
   [ "$(grep -c ' SLOT RUNLONG' "$(EVENTS)")" -eq 1 ]
 }
 

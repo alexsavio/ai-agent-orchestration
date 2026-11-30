@@ -2,6 +2,7 @@
 """Tests for the agy PreToolUse adapter around guard-bash."""
 
 import importlib.util
+import io
 import json
 import os
 import re
@@ -20,6 +21,9 @@ PUSH_MAIN = "git push origin main"
 _spec = importlib.util.spec_from_file_location("guard_bash_agy", ADAPTER)
 _adapter = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_adapter)
+_guard_spec = importlib.util.spec_from_file_location("guard_bash", GUARD)
+_guard = importlib.util.module_from_spec(_guard_spec)
+_guard_spec.loader.exec_module(_guard)
 FORCE_ASK_REASON = _adapter.FORCE_ASK_REASON
 GUARD_ERROR_REASON = _adapter.GUARD_ERROR_REASON
 SANDBOX_ASK_REASON = _adapter.SANDBOX_ASK_REASON
@@ -40,6 +44,28 @@ def run(payload, home, adapter=ADAPTER):
         env=env,
         timeout=30,
     )
+
+
+def run_in_process(payload, home):
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with (
+        patch.dict(os.environ, {"HOME": str(home)}),
+        patch.object(sys, "stdin", io.StringIO(text)),
+        patch.object(sys, "stdout", stdout),
+        patch.object(sys, "stderr", stderr),
+        patch.object(_adapter, "guard", _guard.evaluate),
+    ):
+        rc = _adapter.main()
+    return subprocess.CompletedProcess(
+        ADAPTER, rc, stdout.getvalue(), stderr.getvalue()
+    )
+
+
+def guard_reason_in_process(command, cwd):
+    reason = _guard.evaluate(command, str(cwd))
+    assert reason, (command, cwd)
+    return reason
 
 
 def agy(command, cwd=None, tool="run_command", args=None, **extra):
@@ -294,12 +320,12 @@ def test_worker_git(root, home, repo, single):
         "git push -u origin HEAD",
         "git push origin HEAD:feature",
     ):
-        assert passed(run(bypass(command, repo), home)), command
+        assert passed(run_in_process(bypass(command, repo), home)), command
 
 
 def test_worker_git_dash_path(root, home, repo, single):
     (repo / "-example").touch()
-    assert passed(run(bypass("git add -- -example", repo), home))
+    assert passed(run_in_process(bypass("git add -- -example", repo), home))
 
 
 def test_worker_git_needs_approval(root, home, repo, single):
@@ -313,13 +339,17 @@ def test_worker_git_needs_approval(root, home, repo, single):
         "git add --pathspec-from-file=/tmp/list",
         "git commit -F /tmp/message",
     ):
-        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+        assert force_asked(
+            run_in_process(bypass(command, repo), home), FORCE_ASK_REASON
+        ), command
 
 
 def test_worker_push_config(root, home, repo, single):
     command = "git push origin HEAD"
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature")
-    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    assert force_asked(run_in_process(bypass(command, repo), home), FORCE_ASK_REASON), (
+        command
+    )
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
     for key, value in (
         ("remote.origin.mirror", "true"),
@@ -327,18 +357,20 @@ def test_worker_push_config(root, home, repo, single):
         ("push.followTags", "true"),
     ):
         git(repo, "config", key, value)
-        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), key
+        assert force_asked(
+            run_in_process(bypass(command, repo), home), FORCE_ASK_REASON
+        ), key
         git(repo, "config", "--unset", key)
 
 
 def test_worker_push_unknown_default(root, home, repo, single):
     command = "git push origin HEAD"
     git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
-    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), (
+    assert force_asked(run_in_process(bypass(command, repo), home), FORCE_ASK_REASON), (
         "missing origin/HEAD"
     )
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/trunk")
-    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), (
+    assert force_asked(run_in_process(bypass(command, repo), home), FORCE_ASK_REASON), (
         "invalid origin/HEAD"
     )
 
@@ -473,7 +505,7 @@ def test_worker_github(root, home, repo, single):
         "github-write api repos/o/r/pulls/1/comments/2/replies -f body=Text",
         "github-write pr comment 1 --body 'Docs at https://example.org/'",
     ):
-        assert passed(run(bypass(command, repo), home)), command
+        assert passed(run_in_process(bypass(command, repo), home)), command
 
 
 def test_worker_github_needs_approval(root, home, repo, single):
@@ -485,7 +517,9 @@ def test_worker_github_needs_approval(root, home, repo, single):
         "github-write pr create --head= --title Title --body Text",
         "github-write pr edit 1 --repo=other.example/o/r --add-label testing",
     ):
-        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+        assert force_asked(
+            run_in_process(bypass(command, repo), home), FORCE_ASK_REASON
+        ), command
 
 
 def docker_env(home):
@@ -518,22 +552,28 @@ def assert_worker_docker(home, repo):
         "docker buildx build .",
         "docker run --rm smoke",
     ):
-        assert passed(run(bypass(command, repo), home)), command
+        assert passed(run_in_process(bypass(command, repo), home)), command
 
     docker_config = home / ".docker/buildx"
     docker_config.mkdir(parents=True)
     (docker_config / "current").write_text('{"Name":"remote"}')
     command = "docker buildx build ."
-    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    assert force_asked(run_in_process(bypass(command, repo), home), FORCE_ASK_REASON), (
+        command
+    )
     (docker_config / "current").unlink()
     (docker_config / "defaults").mkdir()
     (docker_config / "defaults/configured").write_text("remote")
-    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    assert force_asked(run_in_process(bypass(command, repo), home), FORCE_ASK_REASON), (
+        command
+    )
 
     docker = home / "bin/docker"
     docker.write_text("#!/bin/sh\nprintf '%s\\n' tcp://remote:2376\n")
     command = "docker run --rm smoke"
-    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    assert force_asked(run_in_process(bypass(command, repo), home), FORCE_ASK_REASON), (
+        command
+    )
 
 
 def test_worker_docker_needs_approval(root, home, repo, single):
@@ -547,12 +587,16 @@ def test_worker_docker_needs_approval(root, home, repo, single):
             "docker run -v /tmp:/host smoke",
             "docker run --mount type=bind,source=/tmp,target=/host smoke",
         ):
-            assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), (
-                command
-            )
+            assert force_asked(
+                run_in_process(bypass(command, repo), home), FORCE_ASK_REASON
+            ), command
 
 
 def test_worker_sandbox(root, home, repo, single):
+    assert passed(run(bypass("bats test.bats", repo, False), home))
+    assert force_asked(
+        run(bypass("git clean -fd", repo, False), home), SANDBOX_ASK_REASON
+    )
     for command in (
         "rspec spec/example_spec.rb",
         "bundle exec rspec",
@@ -566,8 +610,10 @@ def test_worker_sandbox(root, home, repo, single):
         "heavy-slot take worker-tests -- bats test.bats",
         "mise exec -- bats test.bats",
     ):
-        assert passed(run(bypass(command, repo, False), home)), command
-        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+        assert passed(run_in_process(bypass(command, repo, False), home)), command
+        assert force_asked(
+            run_in_process(bypass(command, repo), home), FORCE_ASK_REASON
+        ), command
     for command in (
         "kamal deploy",
         "./scripts/deploy-staging",
@@ -581,25 +627,33 @@ def test_worker_sandbox(root, home, repo, single):
         "npm run deploy:production",
         "git push --force-with-lease origin feature",
     ):
-        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
         assert force_asked(
-            run(bypass(command, repo, False), home), SANDBOX_ASK_REASON
+            run_in_process(bypass(command, repo), home), FORCE_ASK_REASON
+        ), command
+        assert force_asked(
+            run_in_process(bypass(command, repo, False), home), SANDBOX_ASK_REASON
         ), command
     for command in ("mise trust", "touch /tmp/outside"):
-        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+        assert force_asked(
+            run_in_process(bypass(command, repo), home), FORCE_ASK_REASON
+        ), command
 
 
 def test_worker_sandbox_comment(root, home, repo, single):
     command = "printf '%s' ok # example; git clean -fd"
-    assert passed(run(bypass(command, repo, False), home)), command
+    assert passed(run_in_process(bypass(command, repo, False), home)), command
     command = "printf '%s' ok # comment\ngit clean -fd"
-    assert force_asked(run(bypass(command, repo, False), home), SANDBOX_ASK_REASON)
+    assert force_asked(
+        run_in_process(bypass(command, repo, False), home), SANDBOX_ASK_REASON
+    )
 
 
 def test_worker_deploy_plan_test(root, home, repo, single):
     command = "heavy-slot take worker-tests -- mise run ci:deploy-plan:test"
-    assert passed(run(bypass(command, repo, False), home)), command
-    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    assert passed(run_in_process(bypass(command, repo, False), home)), command
+    assert force_asked(run_in_process(bypass(command, repo), home), FORCE_ASK_REASON), (
+        command
+    )
     for task in (
         "deploy:test",
         "deploy:staging",
@@ -609,7 +663,7 @@ def test_worker_deploy_plan_test(root, home, repo, single):
     ):
         command = f"mise run {task}"
         assert force_asked(
-            run(bypass(command, repo, False), home), SANDBOX_ASK_REASON
+            run_in_process(bypass(command, repo, False), home), SANDBOX_ASK_REASON
         ), command
 
 
@@ -619,20 +673,26 @@ def test_bypass_listed(root, home, repo, single):
     (bin_dir / "orch-signal-agy").symlink_to(ROOT / "orch-signal-agy")
     wrapper = f"{bin_dir}/orch-signal-agy heartbeat --new-job"
     prose = f"{bin_dir}/orch-signal-agy done --summary 'heavy-slot -- {PUSH_MAIN}'"
+    assert passed(run(bypass(LISTED[0], repo), home)), LISTED[0]
     for command in [*LISTED, wrapper, prose]:
-        assert passed(run(bypass(command, repo), home)), command
+        assert passed(run_in_process(bypass(command, repo), home)), command
 
 
 def test_bypass_force_ask(root, home, repo, single):
+    assert force_asked(run(bypass(FORCE_ASK[0], repo), home), FORCE_ASK_REASON), (
+        FORCE_ASK[0]
+    )
     for command in [*FORCE_ASK, *GH_FORCE_ASK]:
-        result = run(bypass(command, repo), home)
+        result = run_in_process(bypass(command, repo), home)
         assert force_asked(result, FORCE_ASK_REASON), (
             command,
             result,
         )
     (root / "\\`x\\`").symlink_to(ROOT)
     command = f'"{root}/\\`x\\`/orch-signal" heartbeat'
-    assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+    assert force_asked(run_in_process(bypass(command, repo), home), FORCE_ASK_REASON), (
+        command
+    )
     fake_bin = root / "fakehome/.local/bin"
     fake_bin.mkdir(parents=True)
     (fake_bin / "orch-signal-agy").symlink_to(ROOT / "orch-signal-agy")
@@ -645,7 +705,7 @@ def test_bypass_force_ask(root, home, repo, single):
         f"{root}/heavy-slot count",
         f"{home}/.local/bin/orch-signal heartbeat",
     ):
-        result = run(bypass(command, repo), home)
+        result = run_in_process(bypass(command, repo), home)
         assert force_asked(result, FORCE_ASK_REASON), (command, result)
 
 
@@ -691,9 +751,13 @@ def test_github_write_options(root, home, repo, single):
 
 
 def test_bypass_deny_wins(root, home, repo, single):
+    assert denied(
+        run(bypass("heavy-slot take a-b -- " + PUSH_MAIN, repo), home),
+        guard_reason(PUSH_MAIN, repo, home),
+    )
     for command in (PUSH_MAIN, PUSH_MAIN + " > /tmp/new"):
-        result = run(bypass(command, repo), home)
-        assert denied(result, guard_reason(command, repo, home)), result
+        result = run_in_process(bypass(command, repo), home)
+        assert denied(result, guard_reason_in_process(command, repo)), result
     for command in (
         "heavy-slot take a-b -- " + PUSH_MAIN,
         "heavy-slot take a-b --note n -- " + PUSH_MAIN,
@@ -703,15 +767,18 @@ def test_bypass_deny_wins(root, home, repo, single):
         "heavy-slot take a-b -- heavy-slot take c-d -- " + PUSH_MAIN,
     ):
         child = command.rsplit(" -- ", 1)[1]
-        result = run(bypass(command, repo), home)
-        assert denied(result, guard_reason(child, repo, home)), (command, result)
+        result = run_in_process(bypass(command, repo), home)
+        assert denied(result, guard_reason_in_process(child, repo)), (command, result)
     for prefix in (
         "heavy-slot take a-b --note -- -- ",
         "heavy-slot take a-b '--' ",
         "heavy''-slot take a-b -- ",
     ):
-        result = run(bypass(prefix + PUSH_MAIN, repo), home)
-        assert denied(result, guard_reason(PUSH_MAIN, repo, home)), (prefix, result)
+        result = run_in_process(bypass(prefix + PUSH_MAIN, repo), home)
+        assert denied(result, guard_reason_in_process(PUSH_MAIN, repo)), (
+            prefix,
+            result,
+        )
     redirect = PUSH_MAIN + " > /tmp/new"
     for command, child in (
         ("heavy-slot take a-b --note -- -- " + redirect, redirect),
@@ -723,24 +790,27 @@ def test_bypass_deny_wins(root, home, repo, single):
         (f"{ROOT}/heavy-slot take a-b -- " + redirect, redirect),
         ("heavy-slot take a-b \\-- " + redirect, redirect),
     ):
-        result = run(bypass(command, repo), home)
-        assert denied(result, guard_reason(child, repo, home)), (command, result)
+        result = run_in_process(bypass(command, repo), home)
+        assert denied(result, guard_reason_in_process(child, repo)), (command, result)
 
 
 def test_bypass_fail_closed(root, home, repo, single):
     for command in ("orch-signal ask --text 'open",):
-        assert force_asked(run(bypass(command, repo), home), GUARD_ERROR_REASON)
+        assert force_asked(
+            run_in_process(bypass(command, repo), home), GUARD_ERROR_REASON
+        )
     for payload in (
         bypass("orch-signal heartbeat", None),
         agy(None, repo, args={"BypassSandbox": True}),
         agy(None, repo, args=["CommandLine"]),
     ):
-        assert force_asked(run(payload, home), GUARD_ERROR_REASON), payload
+        assert force_asked(run_in_process(payload, home), GUARD_ERROR_REASON), payload
     for flag in ("yes", 1, [True], 0):
-        result = run(bypass("gh run list", repo, flag), home)
+        result = run_in_process(bypass("gh run list", repo, flag), home)
         assert force_asked(result, GUARD_ERROR_REASON), (flag, result)
     assert denied(
-        run(bypass(PUSH_MAIN, repo, "yes"), home), guard_reason(PUSH_MAIN, repo, home)
+        run_in_process(bypass(PUSH_MAIN, repo, "yes"), home),
+        guard_reason_in_process(PUSH_MAIN, repo),
     )
     crash = fake_adapter(root, "import sys\nsys.exit(1)\n")
     result = run(bypass("orch-signal heartbeat", repo), home, adapter=crash)
@@ -751,11 +821,12 @@ def test_bypass_fail_closed(root, home, repo, single):
 
 def test_sandboxed_untouched(root, home, repo, single):
     for command in [*FORCE_ASK[:3], *GH_FORCE_ASK]:
-        assert passed(run(agy(command, repo), home)), command
-        assert passed(run(bypass(command, repo, False), home)), command
-        assert passed(run(bypass(command, repo, None), home)), command
+        assert passed(run_in_process(agy(command, repo), home)), command
+        assert passed(run_in_process(bypass(command, repo, False), home)), command
+        assert passed(run_in_process(bypass(command, repo, None), home)), command
     assert denied(
-        run(bypass(PUSH_MAIN, repo, False), home), guard_reason(PUSH_MAIN, repo, home)
+        run_in_process(bypass(PUSH_MAIN, repo, False), home),
+        guard_reason_in_process(PUSH_MAIN, repo),
     )
 
 
@@ -818,7 +889,7 @@ def test_command_cwd_protected_branches(root, home, repo, single):
         git(repo, "worktree", "add", "-q", "-b", branch, str(checkout))
         payload = bypass(command, repo)
         payload["toolCall"]["args"]["Cwd"] = str(checkout)
-        result = run(payload, home)
+        result = run_in_process(payload, home)
         observed[branch] = json.loads(result.stdout) if result.stdout else {}
     assert observed["main"].get("decision") == "deny", observed
     assert observed["trunk"].get("decision") == "force_ask", observed
@@ -830,15 +901,15 @@ def test_command_cwd_workspace_scope(root, home, repo, single):
     alias.symlink_to(repo, target_is_directory=True)
     payload = bypass("git push origin HEAD", repo)
     payload["toolCall"]["args"]["Cwd"] = str(alias)
-    assert passed(run(payload, home))
+    assert passed(run_in_process(payload, home))
     payload["workspacePaths"] = [str(single)]
-    result = run(payload, home)
+    result = run_in_process(payload, home)
     assert result.stdout and json.loads(result.stdout)["decision"] == "force_ask"
     payload["workspacePaths"] = [str(repo)]
     del payload["cwd"]
-    assert passed(run(payload, home))
+    assert passed(run_in_process(payload, home))
     payload["toolCall"]["args"].update(BypassSandbox=False, Cwd="relative")
-    result = run(payload, home)
+    result = run_in_process(payload, home)
     assert result.stdout and json.loads(result.stdout)["decision"] == "force_ask"
 
 
@@ -851,7 +922,7 @@ def test_command_cwd_subfolder(root, home, repo, single):
         payload = bypass(command, repo, outside_sandbox)
         payload["workspacePaths"] = [str(repo)]
         payload["toolCall"]["args"]["Cwd"] = str(subfolder)
-        results[command] = passed(run(payload, home))
+        results[command] = passed(run_in_process(payload, home))
     assert all(results.values()), results
 
 
@@ -862,7 +933,7 @@ def test_command_cwd_other_checkouts(root, home, repo, single):
         payload = bypass("git push origin HEAD", repo)
         payload["workspacePaths"] = [str(root)]
         payload["toolCall"]["args"]["Cwd"] = str(path)
-        result = run(payload, home)
+        result = run_in_process(payload, home)
         assert result.stdout and json.loads(result.stdout)["decision"] == "force_ask", (
             path,
             result,
@@ -877,9 +948,9 @@ def test_sandbox_git_global_options(root, home, repo, single):
         "git --git-dir=.git --work-tree=. reset --hard",
         "git --git-dir .git --work-tree . clean -fdx",
     ):
-        result = run(bypass(command, repo, False), home)
+        result = run_in_process(bypass(command, repo, False), home)
         assert force_asked(result, SANDBOX_ASK_REASON), (command, result)
-    assert passed(run(bypass("git -c x=y status", repo, False), home))
+    assert passed(run_in_process(bypass("git -c x=y status", repo, False), home))
 
 
 def test_send_input(root, home, repo, single):

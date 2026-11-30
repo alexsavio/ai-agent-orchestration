@@ -1724,16 +1724,6 @@ assert r["stuck"] == [{"url": old["url"], "sha": "A", "agent": "rev1", "pane": "
   [ "$status" -eq 0 ]
 }
 
-@test "finalize-sweep has a report-only mode" {
-  grep -qF '## Report-only mode' "$ROOT/skills/finalize-sweep/SKILL.md"
-  grep -qF 'max-slices=<n>' "$ROOT/skills/finalize-sweep/SKILL.md"
-}
-
-@test "the architect skill keeps /goal out of the default worker brief" {
-  grep -qF 'is not part of the default worker brief' "$ROOT/skills/architect/SKILL.md"
-  grep -qF 'joins the running turn' "$ROOT/skills/architect/SKILL.md"
-}
-
 @test "unposted findings stay pending without a redundant gate read" {
   stub_review_tools
   : >"$TMP/none.toml"
@@ -1976,12 +1966,6 @@ assert current == completed, current' "$state" "$TMP/completed.json" "$u"
   done
   run grep -rlF "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION" "$ROOT/skills/coordinate"
   [ "$status" -eq 1 ]
-}
-
-@test "composer checks use the ANSI helper" {
-  for file in skills/architect/references/worker-close.md skills/architect/SKILL.md skills/coordinate/SKILL.md docs/architecture.md; do
-    grep -qF 'composer-state.py' "$ROOT/$file"
-  done
 }
 
 @test "body edits alone do not queue another review of a completed head" {

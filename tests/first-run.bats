@@ -3,6 +3,48 @@
 
 load test_helper
 
+setup() {
+  case "$BATS_TEST_DESCRIPTION" in
+    "both Codex answers empty compute providers.enabled from configured models" | \
+    "empty exported values do not hide filled config keys or provider lists")
+      ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
+      TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-first-run-light.XXXXXX")
+      # shellcheck disable=SC2034 # teardown_fixture reads FIXTURE_TMP.
+      FIXTURE_TMP=$TMP
+      export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config"
+      BIN="$TMP/bin"
+      mkdir -p "$HOME/.claude" "$BIN"
+      stub_gh "$BIN"
+      export PATH="$BIN:$PATH"
+      return 0
+      ;;
+  esac
+  setup_fixture
+}
+
+# ask_keys_direct <answers> [VAR=val...]: runs install.sh's ask_config_keys directly against $HOME/.claude/orchestration.toml.
+ask_keys_direct() {
+  local answers=$1
+  shift
+  if [ -z "${INSTALL_ASK_DEFS:-}" ]; then
+    INSTALL_ASK_DEFS=$(extract_install_fns say die config_value config_file_value config_stamp ask detect_default write_config_key settings_cli fill_keys ask_config_keys)
+  fi
+  # shellcheck disable=SC2016 # The inner bash evaluates the extracted definitions and answers.
+  run env "$@" /bin/bash -eu -c '
+    eval "$1"
+    ROOT=$2
+    SRC=$ROOT
+    ORCH_REPO=$ROOT
+    CLAUDE_DIR="$HOME/.claude"
+    CONFIG="$CLAUDE_DIR/orchestration.toml"
+    OLD_CONFIG="$CLAUDE_DIR/orchestration.env"
+    CONFIG_CACHE=""
+    INSTALL_PYTHON=$(command -v python3)
+    interactive() { return 0; }
+    ask_config_keys <<<"$3"
+  ' _ "$INSTALL_ASK_DEFS" "$ROOT" "$answers"
+}
+
 # on_tty <answers> <args...>: runs the clone installer on a pseudo-terminal, typing one answer per prompt.
 on_tty() {
   run env PTY_ANSWERS="$1" python3 "$ROOT/tests/pty_run.py" /bin/bash "$CLONE/install.sh" "${@:2}"
@@ -96,64 +138,29 @@ EOF
   not_contains "$output" 'ORCH_CODEX'
 }
 
-@test "both Codex answers empty with a pi model set write claude and pi" {
-  fresh_install
-  config_set ORCH_PI_WORKER_MODEL pi-fixture
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude,pi ]
-}
-
-@test "both Codex answers empty with a cursor model set write claude and cursor" {
-  fresh_install
-  config_set ORCH_CURSOR_WORKER_MODEL grok-fixture
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude,cursor ]
-}
-
-@test "both Codex answers empty with only cursor placeholders leave cursor off" {
-  fresh_install
-  config_set ORCH_CURSOR_WORKER_MODEL '<cursor-worker-model>'
-  config_set ORCH_CURSOR_SMART_MODEL '<cursor-smart-model>'
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude ]
-}
-
-@test "both Codex answers empty with a cursor placeholder and usable smart model enable cursor" {
-  fresh_install
-  config_set ORCH_CURSOR_WORKER_MODEL '<cursor-worker-model>'
-  config_set ORCH_CURSOR_SMART_MODEL grok-fixture
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude,cursor ]
-}
-
-@test "both Codex answers empty with a gemini model set write claude and gemini" {
-  fresh_install
-  config_set ORCH_GEMINI_WORKER_MODEL gemini-fixture
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude,gemini ]
-}
-
-@test "both Codex answers empty with only gemini placeholders leave gemini off" {
-  fresh_install
-  config_set ORCH_GEMINI_WORKER_MODEL '<gemini-worker-model>'
-  config_set ORCH_GEMINI_SMART_MODEL '<gemini-smart-model>'
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude ]
-}
-
-@test "both Codex answers empty with a gemini placeholder and usable smart model enable gemini" {
-  fresh_install
-  config_set ORCH_GEMINI_WORKER_MODEL '<gemini-worker-model>'
-  config_set ORCH_GEMINI_SMART_MODEL gemini-fixture
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude,gemini ]
+@test "both Codex answers empty compute providers.enabled from configured models" {
+  while IFS='|' read -r label env_spec expected pair1 pair2; do
+    cp "$ROOT/config/orchestration.toml.example" "$HOME/.claude/orchestration.toml"
+    local pairs=()
+    [ -z "$pair1" ] || pairs+=("${pair1%%=*}" "${pair1#*=}")
+    [ -z "$pair2" ] || pairs+=("${pair2%%=*}" "${pair2#*=}")
+    [ "${#pairs[@]}" -eq 0 ] || config_set "${pairs[@]}"
+    local env_args=()
+    [ -z "$env_spec" ] || env_args=("$env_spec")
+    ask_keys_direct $'-\n-\n-\n-\n-' ${env_args[@]+"${env_args[@]}"}
+    [ "$status" -eq 0 ] || { echo "$label: status=$status"; echo "$output"; false; }
+    [ "$(config_get ORCH_PROVIDERS)" = "$expected" ] || { echo "$label: got $(config_get ORCH_PROVIDERS), expected $expected"; false; }
+  done <<'CASES'
+pi worker model||claude,pi|ORCH_PI_WORKER_MODEL=pi-fixture|
+cursor worker model||claude,cursor|ORCH_CURSOR_WORKER_MODEL=grok-fixture|
+cursor placeholders only||claude|ORCH_CURSOR_WORKER_MODEL=<cursor-worker-model>|ORCH_CURSOR_SMART_MODEL=<cursor-smart-model>
+cursor placeholder plus usable smart model||claude,cursor|ORCH_CURSOR_WORKER_MODEL=<cursor-worker-model>|ORCH_CURSOR_SMART_MODEL=grok-fixture
+gemini worker model||claude,gemini|ORCH_GEMINI_WORKER_MODEL=gemini-fixture|
+gemini placeholders only||claude|ORCH_GEMINI_WORKER_MODEL=<gemini-worker-model>|ORCH_GEMINI_SMART_MODEL=<gemini-smart-model>
+gemini placeholder plus usable smart model||claude,gemini|ORCH_GEMINI_WORKER_MODEL=<gemini-worker-model>|ORCH_GEMINI_SMART_MODEL=gemini-fixture
+pi models list only||claude,pi|ORCH_PI_MODELS=lm/pi-listed|
+exported pi model only|ORCH_PI_WORKER_MODEL=lm/pi-env|claude||
+CASES
 }
 
 @test "one Codex answer empty and the other set leaves providers.enabled empty and no Codex key to fill" {
@@ -177,44 +184,20 @@ EOF
   [ "$(config_get ORCH_PROVIDERS)" = claude,codex ]
 }
 
-@test "an exported empty providers.enabled does not hide the list in the file" {
-  fresh_install
-  config_set ORCH_PROVIDERS claude,codex
-  export ORCH_PROVIDERS=
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude,codex ]
-}
-
-@test "an exported empty pi model does not hide the pi model in the file" {
-  fresh_install
-  config_set ORCH_PI_SMART_MODEL lm/pi-file
-  export ORCH_PI_SMART_MODEL=
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude,pi ]
-}
-
-@test "only models.pi_models in the file adds pi to the family list" {
-  fresh_install
-  config_set ORCH_PI_MODELS lm/pi-listed
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude,pi ]
-}
-
-@test "a pi model that is only exported does not add pi to the file" {
-  fresh_install
-  export ORCH_PI_WORKER_MODEL=lm/pi-env
-  on_tty $'-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  [ "$(config_get ORCH_PROVIDERS)" = claude ]
-}
-
-@test "a run without a terminal leaves providers.enabled empty" {
-  fresh_install
-  install_ok
-  [ "$(config_get ORCH_PROVIDERS)" = "" ]
+@test "empty exported values do not hide filled config keys or provider lists" {
+  while IFS='|' read -r label file_key file_val env_key check_key expected_val unprompted; do
+    cp "$ROOT/config/orchestration.toml.example" "$HOME/.claude/orchestration.toml"
+    config_set "$file_key" "$file_val"
+    ask_keys_direct $'-\n-\n-\n-\n-\n-' "$env_key="
+    [ "$status" -eq 0 ] || { echo "$label: status=$status"; echo "$output"; false; }
+    [ "$(config_get "$check_key")" = "$expected_val" ] || { echo "$label: got $(config_get "$check_key"), expected $expected_val"; false; }
+    [ -z "$unprompted" ] || not_contains "$output" "$unprompted ("
+  done <<'CASES'
+empty exported providers|ORCH_PROVIDERS|claude,codex|ORCH_PROVIDERS|ORCH_PROVIDERS|claude,codex|
+empty exported pi model|ORCH_PI_SMART_MODEL|lm/pi-file|ORCH_PI_SMART_MODEL|ORCH_PROVIDERS|claude,pi|
+empty exported pr author|ORCH_PR_AUTHOR|mine|ORCH_PR_AUTHOR|ORCH_PR_AUTHOR|mine|ORCH_PR_AUTHOR
+empty exported herdr bin|ORCH_HERDR_BIN|/opt/herdr/bin/herdr|ORCH_HERDR_BIN|ORCH_HERDR_BIN|/opt/herdr/bin/herdr|ORCH_HERDR_BIN
+CASES
 }
 
 @test "a dash empties a placeholder key" {
@@ -242,15 +225,6 @@ EOF
   [ "$status" -eq "$(unloaded_status)" ]
   contains "$output" 'rendered'
   not_contains "$output" 'needs'
-}
-
-@test "an empty exported value does not hide a filled key" {
-  fresh_install
-  config_set ORCH_PR_AUTHOR mine
-  ORCH_PR_AUTHOR="" on_tty $'-\n-\n-\n-\n-\n-'
-  [ "$status" -eq 0 ]
-  not_contains "$output" 'ORCH_PR_AUTHOR ('
-  [ "$(config_line ORCH_PR_AUTHOR)" = 'ORCH_PR_AUTHOR="mine"' ]
 }
 
 @test "the notifier wrapper loads the config and the environment wins" {
@@ -367,6 +341,7 @@ EOF
   not_contains "$output" ']: '
   contains "$output" 'fill in'
   contains "$output" 'ORCH_HERDR_BIN ORCH_HERDR_SOCKET'
+  [ "$(config_get ORCH_PROVIDERS)" = "" ]
   [ "$(cat "$HOME/.claude/orchestration.toml")" = "$before" ]
 }
 

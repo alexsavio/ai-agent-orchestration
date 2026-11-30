@@ -68,14 +68,7 @@ setup_fixture() {
   git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm local-radar-pin
   git -C "$ORIGIN" fetch -q "$SRC" main:main
 
-  cat >"$BIN/gh" <<'EOF'
-#!/usr/bin/env bash
-case "$1 ${2:-}" in
-  'auth status') [ ! -e "${GH_LOGGED_OUT:-}" ] ;;
-  'api user') echo "${GH_LOGIN:-octo-login}" ;;
-  *) exit 0 ;;
-esac
-EOF
+  stub_gh "$BIN"
   cat >"$BIN/herdr" <<'EOF'
 #!/usr/bin/env bash
 printf 'herdr %s\n' "$*" >>"$HERDR_CALLS"
@@ -304,7 +297,32 @@ show_herdr() {
   mv "$BATS_SERVICE_STUB_SOURCE/herdr.off" "$BATS_SERVICE_STUB_SOURCE/herdr"
 }
 
-contains() { printf '%s' "$1" | grep -F "$2" >/dev/null; }
+# stub_gh <bin-dir>: installs a fake gh executable so tests never call the host GitHub CLI.
+stub_gh() {
+  cat >"$1/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in
+  'auth status') [ ! -e "${GH_LOGGED_OUT:-}" ] ;;
+  'api user') echo "${GH_LOGIN:-octo-login}" ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$1/gh"
+}
+
+# extract_install_fns <fn...>: prints definitions of named top-level functions from $ROOT/install.sh.
+extract_install_fns() {
+  python3 - "$ROOT/install.sh" "$@" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+for name in sys.argv[2:]:
+    m = re.search(rf"(?m)^{re.escape(name)}\(\)\s*[\{{(].*?^[\}})]\s*$", text, re.S)
+    assert m, f"missing function {name}"
+    print(m.group(0))
+PY
+}
+
+contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
 
 not_contains() {
   if printf '%s' "$1" | grep -F "$2" >/dev/null; then

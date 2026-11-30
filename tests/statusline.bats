@@ -192,19 +192,18 @@ setup() {
 }
 
 # bats test_tags=macos
-@test "non-ASCII branch name is encoded byte by byte (bash 3.2 safe)" {
+@test "non-ASCII branch name is encoded byte by byte under C, inherited, and UTF-8 locales" {
   make_repo "$REPO" 'café' git@github.com:acme/proj.git
   track "$REPO" origin 'café'
+  utf8_locale=$(locale -a | grep -iE '^(C\.UTF-8|en_US\.UTF-8|nl_NL\.UTF-8)$' | head -n 1)
+  [ -n "$utf8_locale" ] || utf8_locale=$(locale -a | grep -iE 'utf-?8' | head -n 1)
+  [ -n "$utf8_locale" ]
   run_line "$REPO"
   [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
-}
-
-# bats test_tags=macos
-@test "non-ASCII branch name is encoded the same under a UTF-8 locale" {
-  make_repo "$REPO" 'café' git@github.com:acme/proj.git
-  track "$REPO" origin 'café'
-  LC_ALL=nl_NL.UTF-8 run_line "$REPO"
-  [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
+  for loc in C "$utf8_locale"; do
+    LC_ALL="$loc" run_line "$REPO"
+    [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
+  done
 }
 
 @test "a semicolon in the branch name is encoded" {

@@ -3,6 +3,28 @@
 
 load test_helper
 
+setup() {
+  case "$BATS_TEST_DESCRIPTION" in
+    "Bash guard matcher variants retain custom config" | \
+    "herdr binary discovery ignores exported shell functions and upgrades relative PATH entries" | \
+    "invalid explicit ORCH_CONFIG paths fail across installer, shared loader, and update hook" | \
+    "install stops when no Python 3.11 or newer is found" | \
+    "documentation and skill wording checks read the checkout directly" | \
+    "Codex rule updater leaves looping symlinks and CR-only AGENTS.md intact")
+      ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
+      TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-light.XXXXXX")
+      # shellcheck disable=SC2034 # teardown_fixture reads FIXTURE_TMP.
+      FIXTURE_TMP=$TMP
+      export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config"
+      unset CODEX_HOME
+      mkdir -p "$HOME"
+      return 0
+      ;;
+  esac
+  setup_fixture
+}
+
+# bats test_tags=macos
 @test "fresh one-liner installs links and watchers runtime directories" {
   fresh_install
   [ -L "$HOME/.claude/coordinator/watchers/todo_answers.py" ]
@@ -14,6 +36,8 @@ load test_helper
   [ -L "$HOME/.claude/coordinator/watchers/watchers.py" ]
   [ -L "$HOME/.claude/coordinator/legacy-scan.sh" ]
   [ -d "$HOME/.claude/coordinator/watchers/bindings" ]
+  [ ! -e "$HOME/.claude/coordinator/watchers/service/macos/orch.coord-watcher-context.plist" ]
+  [ ! -e "$HOME/.claude/coordinator/watchers/service/linux/orch.coord-watcher-context.service" ]
 }
 
 @test "--links-only syncs links and removes stale links without touching settings or services" {
@@ -275,13 +299,6 @@ raise SystemExit(result.returncode)
   contains "$output" 'RECYCLE pane-1 Architect::fixture'
 }
 
-# bats test_tags=macos
-@test "watcher service key is off by default" {
-  fresh_install
-  [ ! -e "$HOME/.claude/coordinator/watchers/service/macos/orch.coord-watcher-context.plist" ]
-  [ ! -e "$HOME/.claude/coordinator/watchers/service/linux/orch.coord-watcher-context.service" ]
-}
-
 @test "second run preserves all managed links" {
   fresh_install
   before=$(find "$HOME/.claude" -type l -exec sh -c 'printf "%s -> %s\\n" "$1" "$(readlink "$1")"' sh {} \; | sort)
@@ -472,25 +489,43 @@ EOF
 }
 
 @test "Bash guard matcher variants retain custom config" {
-  fresh_install
+  mkdir -p "$HOME/.claude"
   custom="$TMP/selected-orchestration.toml"
   printf '%s\n' '[pr]' 'author = "me"' >"$custom"
   managed="ORCH_CONFIG=$custom python3 ~/.claude/hooks/guard-bash.py"
   legacy='python3 ~/.claude/hooks/guard-bash.py'
-  while IFS='|' read -r name matcher hook preserve expected; do
+  local defs vars
+  defs=$(extract_install_fns say skip die backup_name placeholder_value merge_settings)
+  vars=$(grep -E '^(HOOK_CMD|GUARD_BASH_CMD|STATUSLINE_CMD|BASH_MATCHER_JQ|MANAGED_GUARD_RE|SUPPORTED_GUARD_RE)=' "$ROOT/install.sh")
+  while IFS='|' read -r name matcher hook preserve expected bash_expected; do
     printf 'case %s\n' "$name"
     jq -n --arg matcher "$matcher" --arg hook "$hook" '{hooks: {PreToolUse: [{matcher: $matcher, hooks: [{type: "command", command: $hook}]}]}}' >"$HOME/.claude/settings.json"
-    run env ORCH_CONFIG="$custom" /bin/bash "$CLONE/install.sh"
-    [ "$status" -eq 0 ]
-    run jq -e --arg managed "$managed" --arg hook "$hook" --arg preserve "$preserve" --argjson expected "$expected" '([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $managed)) | length) == $expected and (if $preserve == "yes" then ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $hook)) | length) >= 1 else ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $hook)) | length) == 0 end)' "$HOME/.claude/settings.json"
-    [ "$status" -eq 0 ]
+    # shellcheck disable=SC2016 # The inner bash evaluates the extracted definitions.
+    run env ORCH_CONFIG="$custom" /bin/bash -eu -c '
+      eval "$1"
+      eval "$2"
+      CLAUDE_DIR="$HOME/.claude"
+      CONFIG="$ORCH_CONFIG"
+      BACKUP_DIR="$CLAUDE_DIR/backups/test"
+      n_backup=0
+      n_skipped=0
+      settings_saved=0
+      merge_settings
+    ' _ "$vars" "$defs"
+    [ "$status" -eq 0 ] || { echo "$name: $output"; false; }
+    run jq -e --arg managed "$managed" --arg hook "$hook" --arg preserve "$preserve" --argjson expected "$expected" --argjson bash_expected "$bash_expected" '
+      ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $managed)) | length) == $expected
+      and (if $preserve == "yes" then ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $hook)) | length) >= 1 else ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $hook)) | length) == 0 end)
+      and (if $bash_expected >= 0 then ([.hooks.PreToolUse[]? | select(.matcher == "Bash") | .hooks[]?.command] | map(select(. == $managed)) | length) == $bash_expected else true end)
+    ' "$HOME/.claude/settings.json"
+    [ "$status" -eq 0 ] || { echo "$name: $(cat "$HOME/.claude/settings.json")"; false; }
   done <<CASES
-Bash legacy|Bash|$legacy|no|1
-regex legacy|^Bash$|$legacy|no|1
-mixed legacy|Read,Bash|$legacy|no|1
-Read legacy|Read|$legacy|yes|1
-Bash managed|Bash|$managed|yes|1
-Read managed|Read|$managed|yes|2
+Bash legacy|Bash|$legacy|no|1|1
+regex legacy|^Bash$|$legacy|no|1|-1
+mixed legacy|Read,Bash|$legacy|no|1|-1
+Read legacy|Read|$legacy|yes|1|1
+Bash managed|Bash|$managed|yes|1|1
+Read managed|Read|$managed|yes|2|1
 CASES
 }
 
@@ -833,12 +868,74 @@ EOF
   contains "$(cat "$HERDR_CALLS")" 'state-start'
 }
 
-@test "a shell function named herdr is not used as the Herdr executable" {
-  fresh_install
-  run env 'BASH_FUNC_herdr%%=() { echo "herdr 0.9.1"; }' /bin/bash "$CLONE/install.sh" --env herdr
-  [ "$status" -eq 0 ]
-  contains "$(cat "$HERDR_CALLS")" 'plugin link'
-  contains "$(cat "$HERDR_CALLS")" 'state-start'
+@test "herdr binary discovery ignores exported shell functions and upgrades relative PATH entries" {
+  local node_pin
+  node_pin=$(tr -d '[:space:]' <"$ROOT/env/herdr/node.pin")
+  mkdir -p "$TMP/fake-tools" "$TMP/ext-herdr"
+  cat >"$TMP/fake-tools/node" <<EOF
+#!/bin/sh
+echo "v$node_pin"
+EOF
+  cat >"$TMP/fake-tools/mise" <<EOF
+#!/bin/sh
+case "\$1" in
+  install) exit 0 ;;
+  which) echo "$TMP/fake-tools/node" ;;
+esac
+EOF
+  cat >"$TMP/ext-herdr/herdr" <<EOF
+#!/bin/sh
+: >"$TMP/ext-herdr.ran"
+echo "herdr 0.9.1"
+EOF
+  chmod +x "$TMP/fake-tools/node" "$TMP/fake-tools/mise" "$TMP/ext-herdr/herdr"
+
+  # 1. Exported shell function named herdr: prove Bash imports it, and install_runtime still picks the executable on PATH.
+  # shellcheck disable=SC2016 # Inner shells define, export, and check the function.
+  run /bin/bash -eu -c '
+    herdr() { : >"$TMP/fn-herdr.ran"; echo "herdr 0.9.1"; }
+    export -f herdr
+    export TMP="$1"
+    /bin/bash -eu -c '\''
+      [ "$(type -t herdr)" = function ]
+      ROOT=$1
+      ENV_DIR="$ROOT/env/herdr"
+      PATH="$2:$3:/usr/bin:/bin"
+      say() { printf "%-15s %s\n" "$1" "$2"; }
+      die() { echo "ERROR: $*" >&2; exit 1; }
+      platform_shell_profile() { echo "~/.profile"; }
+      . "$ENV_DIR/install.sh"
+      install_runtime
+      printf "HERDR_EXE=%s\n" "$HERDR_EXE"
+    '\'' _ "$2" "$3" "$4"
+  ' _ "$TMP" "$ROOT" "$TMP/ext-herdr" "$TMP/fake-tools"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -e "$TMP/ext-herdr.ran" ]
+  [ ! -e "$TMP/fn-herdr.ran" ]
+  contains "$output" "HERDR_EXE=$(cd "$TMP/ext-herdr" && pwd -P)/herdr"
+
+  # 2. Old managed Herdr found through a relative PATH entry is recognized as managed and upgraded.
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\necho "herdr 0.8.0"\n' >"$HOME/.local/bin/herdr"
+  chmod +x "$HOME/.local/bin/herdr"
+  # shellcheck disable=SC2016 # The inner bash tests relative PATH discovery.
+  run /bin/bash -eu -c '
+    cd "$HOME"
+    ROOT=$1
+    ENV_DIR="$ROOT/env/herdr"
+    PATH=".local/bin:$2:/usr/bin:/bin"
+    say() { printf "%-15s %s\n" "$1" "$2"; }
+    die() { echo "ERROR: $*" >&2; exit 1; }
+    platform_shell_profile() { echo "~/.profile"; }
+    . "$ENV_DIR/install.sh"
+    install_herdr() {
+      printf "#!/bin/sh\necho \"herdr 0.9.1\"\n" >"$HOME/.local/bin/herdr"
+      chmod +x "$HOME/.local/bin/herdr"
+    }
+    install_runtime
+  ' _ "$ROOT" "$TMP/fake-tools"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  contains "$output" 'upgraded (0.9.1)'
 }
 
 @test "foreign Herdr with an unreadable version is refused without a download" {
@@ -849,18 +946,6 @@ EOF
   contains "$output" 'reports no readable version'
   [ ! -e "$CURL_CALLS" ]
   [ ! -e "$HOME/.local/bin/herdr" ]
-}
-
-@test "old managed Herdr found through a relative PATH entry is upgraded" {
-  fresh_install
-  hide_herdr
-  mkdir -p "$HOME/.local/bin"
-  printf '#!/bin/sh\necho "herdr 0.8.0"\n' >"$HOME/.local/bin/herdr"
-  chmod +x "$HOME/.local/bin/herdr"
-  cd "$HOME"
-  run env PATH=".local/bin:$PATH" /bin/bash "$CLONE/install.sh" --env herdr
-  [ "$status" -eq 0 ]
-  contains "$output" 'upgraded (0.9.1)'
 }
 
 @test "old Herdr installed elsewhere is refused without a download" {
@@ -1302,16 +1387,6 @@ CASES
   contains "$output" "removed stale"
 }
 
-@test "coordinator documentation covers host alerts and memory guard response" {
-  for doc in "$ROOT/docs/watchers.md" "$ROOT/skills/coordinate/SKILL.md"; do
-    contains "$(cat "$doc")" 'HOST READFAIL'
-    contains "$(cat "$doc")" 'HOST RECOVERED'
-    contains "$(cat "$doc")" 'host HEARTBEAT STALE'
-    contains "$(cat "$doc")" 'stop heavy jobs'
-    contains "$(cat "$doc")" 'tell architects'
-  done
-}
-
 # bats test_tags=macos
 @test "hog services render at five seconds and share the inbox" {
   fresh_install
@@ -1578,31 +1653,23 @@ EOF
   [[ "$output" == *"ORCH_HEAVY_SLOTS_MAX=7"* ]]
 }
 
-@test "explicit missing or non-file configuration fails before installation" {
+@test "invalid explicit ORCH_CONFIG paths fail across installer, shared loader, and update hook" {
   for config in "$TMP/missing.env" "$TMP"; do
-    run env ORCH_CONFIG="$config" /bin/bash "$BATS_TEST_DIRNAME/../install.sh"
+    run env ORCH_CONFIG="$config" /bin/bash "$ROOT/install.sh"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
+
+    # shellcheck disable=SC2016 # The child Bash expands its positional argument.
+    run env ORCH_CONFIG="$config" ORCH_PR_TABS_ORG=acme bash -c '. "$1/coordinator/watchers/coord-lib.sh"; orch_load_config; echo incorrectly-continued' _ "$ROOT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
+    [[ "$output" != *"incorrectly-continued"* ]]
+
+    run env ORCH_CONFIG="$config" ORCH_RADAR_PATH="$TMP" bash "$ROOT/hooks/orch-update-check.sh"
     [ "$status" -ne 0 ]
     [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
   done
   [ ! -e "$TMP/missing.env" ]
-}
-
-@test "shared config reader rejects invalid selected paths even without errexit" {
-  for config in "$TMP/missing.env" "$TMP"; do
-    # shellcheck disable=SC2016 # The child Bash expands its positional argument.
-    run env ORCH_CONFIG="$config" ORCH_PR_TABS_ORG=acme bash -c '. "$1/coordinator/watchers/coord-lib.sh"; orch_load_config; echo incorrectly-continued' _ "$BATS_TEST_DIRNAME/.."
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
-    [[ "$output" != *"incorrectly-continued"* ]]
-  done
-}
-
-@test "update hook rejects invalid selected paths" {
-  for config in "$TMP/missing.env" "$TMP"; do
-    run env ORCH_CONFIG="$config" ORCH_RADAR_PATH="$TMP" bash "$BATS_TEST_DIRNAME/../hooks/orch-update-check.sh"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
-  done
 }
 
 @test "install converts an old orchestration.env once and keeps it as .bak" {
@@ -1642,13 +1709,12 @@ EOF
 }
 
 @test "install stops when no Python 3.11 or newer is found" {
-  fresh_install
   mkdir "$TMP/oldpy"
   for name in python3 python3.11 python3.12 python3.13 python3.14; do
     printf '#!/bin/sh\nexit 1\n' >"$TMP/oldpy/$name"
     chmod +x "$TMP/oldpy/$name"
   done
-  run env PATH="$TMP/oldpy:$PATH" ORCH_PYTHON_FALLBACKS="" /bin/bash "$CLONE/install.sh"
+  run env PATH="$TMP/oldpy:$PATH" ORCH_PYTHON_FALLBACKS="" /bin/bash "$ROOT/install.sh"
   [ "$status" -ne 0 ]
   contains "$output" "Python 3.11 or newer not found (the TOML config needs it)"
 }
@@ -1751,14 +1817,27 @@ TOML
   printf '%s\n' "$output" | grep -q "^collision  *$HOME/.agents/skills/finalize-change-footprint "
 }
 
-@test "the architect gate runs /pr-defend on the current head" {
+@test "documentation and skill wording checks read the checkout directly" {
+  check_doc_contains() {
+    local rel=$1 needle=$2
+    grep -qF -- "$needle" "$ROOT/$rel" || { echo "$rel missing: $needle"; return 1; }
+  }
+  for doc in docs/watchers.md skills/coordinate/SKILL.md; do
+    for needle in 'HOST READFAIL' 'HOST RECOVERED' 'host HEARTBEAT STALE' 'stop heavy jobs' 'tell architects'; do
+      check_doc_contains "$doc" "$needle"
+    done
+  done
   # shellcheck disable=SC2016 # The backticks are literal skill text.
-  grep -qF -- '**`/pr-defend` ran on the current head**' "$ROOT/skills/architect/SKILL.md"
-}
-
-@test "the finalize and pr-defend skills carry no repo-specific names" {
+  check_doc_contains skills/architect/SKILL.md '**`/pr-defend` ran on the current head**'
+  check_doc_contains skills/architect/SKILL.md 'is not part of the default worker brief'
+  check_doc_contains skills/architect/SKILL.md 'joins the running turn'
+  check_doc_contains skills/finalize-sweep/SKILL.md '## Report-only mode'
+  check_doc_contains skills/finalize-sweep/SKILL.md 'max-slices=<n>'
+  for doc in skills/architect/references/worker-close.md skills/architect/SKILL.md skills/coordinate/SKILL.md docs/architecture.md; do
+    check_doc_contains "$doc" 'composer-state.py'
+  done
   run grep -rniE 'spar''kle|combinaut|sleistner|stagehand|rubocop|mise run|\.ai/' "$ROOT/skills/finalize-sweep" "$ROOT/skills/finalize-change-footprint" "$ROOT/skills/finalize-code-comments" "$ROOT/skills/pr-defend"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 1 ] || { echo "repo-specific name in finalize/pr-defend skills: $output"; false; }
 }
 
 @test "install builds the agy plugin from the clone skills and the Claude rules" {
@@ -1879,9 +1958,15 @@ TOML
   [ ! -e "$HOME/.codex" ]
 }
 
-@test "install leaves an AGENTS.md that is CLAUDE.md or has broken markers" {
+@test "install leaves an AGENTS.md that is CLAUDE.md or has broken markers and warns on non-empty AGENTS.override.md" {
+  mkdir -p "$HOME/.codex"
+  printf '\n' >"$HOME/.codex/AGENTS.override.md"
   fresh_install
+  not_contains "$output" 'AGENTS.override.md'
   agents="$HOME/.codex/AGENTS.md"
+  printf 'override\n' >"$HOME/.codex/AGENTS.override.md"
+  install_ok
+  contains "$output" "$HOME/.codex/AGENTS.override.md makes Codex ignore AGENTS.md"
   printf 'mine\n<!-- orchestration-rules:end -->\n' >"$TMP/broken"
   sed -n '/orchestration-rules:start/p' "$agents" >>"$TMP/broken"
   cp "$TMP/broken" "$agents"
@@ -1891,34 +1976,52 @@ TOML
   ln -sf "$HOME/.claude/CLAUDE.md" "$agents"
   install_ok
   contains "$output" "$agents is your CLAUDE.md"
-  printf 'override\n' >"$HOME/.codex/AGENTS.override.md"
-  install_ok
   contains "$output" "$HOME/.codex/AGENTS.override.md makes Codex ignore AGENTS.md"
   run grep -qF 'orchestration-rules' "$HOME/.claude/CLAUDE.md"
   [ "$status" -eq 1 ]
 }
 
-@test "install warns when AGENTS.override.md hides the Codex rules" {
-  mkdir -p "$HOME/.codex"
-  printf '\n' >"$HOME/.codex/AGENTS.override.md"
-  fresh_install
-  not_contains "$output" 'AGENTS.override.md'
-  printf 'override\n' >"$HOME/.codex/AGENTS.override.md"
-  install_ok
-  contains "$output" "$HOME/.codex/AGENTS.override.md makes Codex ignore AGENTS.md"
+@test "Codex rule updater leaves looping symlinks and CR-only AGENTS.md intact" {
+  local defs start end agents
+  defs=$(extract_install_fns say skip die backup_name resolve_link_path real_path same_file rule_has_paths block_markers claude_md_mode replace_claude_md_block append_claude_md_block codex_rules_block codex_rules)
+  start=$(codex_marker start "$ROOT")
+  end=$(codex_marker end "$ROOT")
+  mkdir -p "$HOME/.claude" "$HOME/.codex"
+  printf 'claude rule\n' >"$HOME/.claude/CLAUDE.md"
+  agents="$HOME/.codex/AGENTS.md"
+
+  ln -s AGENTS.md "$agents"
+  # shellcheck disable=SC2016 # The inner bash evaluates the extracted definitions.
+  run /bin/bash -eu -c '
+    eval "$1"
+    CLAUDE_DIR="$HOME/.claude"
+    BACKUP_DIR="$CLAUDE_DIR/backups/test"
+    n_linked=0 n_ok=0 n_backup=0 n_skipped=0
+    codex_rules
+  ' _ "$defs"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  contains "$output" "$agents: cannot resolve symlink"
+  [ "$(readlink "$agents")" = AGENTS.md ]
+
+  rm "$agents"
+  printf 'own\r%s\rold\r%s\r' "$start" "$end" >"$agents"
+  cp "$agents" "$TMP/before"
+  # shellcheck disable=SC2016 # The inner bash evaluates the extracted definitions.
+  run /bin/bash -eu -c '
+    eval "$1"
+    CLAUDE_DIR="$HOME/.claude"
+    BACKUP_DIR="$CLAUDE_DIR/backups/test"
+    n_linked=0 n_ok=0 n_backup=0 n_skipped=0
+    codex_rules
+  ' _ "$defs"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp "$TMP/before" "$agents"
+  contains "$output" "$agents: orchestration-rules markers are incomplete or ambiguous"
 }
 
-@test "install leaves a looping Codex AGENTS.md link alone" {
-  mkdir -p "$HOME/.codex"
-  ln -s AGENTS.md "$HOME/.codex/AGENTS.md"
-  fresh_install
-  contains "$output" "$HOME/.codex/AGENTS.md: cannot resolve symlink"
-  [ "$(readlink "$HOME/.codex/AGENTS.md")" = AGENTS.md ]
-}
-
-# codex_marker <start|end>: the marker line install.sh writes into Codex's AGENTS.md.
+# codex_marker <start|end> [repo-dir]: the marker line install.sh writes into Codex's AGENTS.md.
 codex_marker() {
-  sed -n "s/^  local $1='\(<!-- orchestration-rules:.*\)'\$/\1/p" "$CLONE/install.sh"
+  sed -n "s/^  local $1='\(<!-- orchestration-rules:.*\)'\$/\1/p" "${2:-$CLONE}/install.sh"
 }
 
 @test "a dangling Codex AGENTS.md link to a missing CLAUDE.md creates nothing" {
@@ -1990,16 +2093,6 @@ codex_marker() {
   cmp "$TMP/before" "$agents"
   not_contains "$output" "backed up       $agents"
   contains "$output" "$rule holds an orchestration-rules marker line"
-}
-
-@test "a CR-only Codex AGENTS.md with a block gets no second block" {
-  fresh_install
-  agents="$HOME/.codex/AGENTS.md"
-  printf 'own\r%s\rold\r%s\r' "$(codex_marker start)" "$(codex_marker end)" >"$agents"
-  cp "$agents" "$TMP/before"
-  install_ok
-  cmp "$TMP/before" "$agents"
-  contains "$output" "$agents: orchestration-rules markers are incomplete or ambiguous"
 }
 
 @test "the install summary counts Codex skips" {

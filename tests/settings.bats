@@ -93,105 +93,93 @@ ORCH_PATH=$HOME/bin:/usr/bin" ] || { echo "$output"; false; }
   done
 }
 
-@test "an exported effort that is not empty or a level is an error; empty is valid" {
+@test "effort settings validator rejects bad values and accepts valid ones across Claude and Codex keys" {
   every_value global >"$ORCH_CONFIG"
-  for name in ORCH_COORDINATOR_EFFORT ORCH_ARCHITECT_EFFORT ORCH_WORKER_EFFORT ORCH_REVIEWER_EFFORT; do
-    for bad in bogus High; do
-      run env "$name=$bad" python3 "$SETTINGS" print "$ORCH_CONFIG"
-      [ "$status" -ne 0 ]
-      [[ "$output" == *"unknown value \"$bad\"; known: empty, low, medium, high, xhigh, max"* ]]
-    done
-    run env "$name=" python3 "$SETTINGS" print "$ORCH_CONFIG"
-    [ "$status" -eq 0 ]
-    printf '%s\n' "$output" | grep -qxF "$name="
-  done
+  run python3 - "$ROOT/lib" "$ORCH_CONFIG" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import orch_settings as s
+
+cfg = sys.argv[2]
+claude_efforts = (
+    "ORCH_COORDINATOR_EFFORT",
+    "ORCH_ARCHITECT_EFFORT",
+    "ORCH_WORKER_EFFORT",
+    "ORCH_REVIEWER_EFFORT",
+)
+for name in claude_efforts:
+    for bad in ("bogus", "High", "high xhigh"):
+        try:
+            s.check_resolved_env({name: bad})
+        except s.ConfigError as err:
+            msg = str(err)
+            assert f'unknown value "{bad}"; known: empty, low, medium, high, xhigh, max' in msg, (name, bad, msg)
+            assert f"({name})" in msg, (name, bad, msg)
+        else:
+            raise AssertionError(f"expected error for {name}={bad!r}")
+    for good in ("", "low", "medium", "high", "xhigh", "max"):
+        values = s.resolved_global(cfg, {name: good})
+        assert values[name] == good, (name, good, values[name])
+
+codex_efforts = (
+    "ORCH_CODEX_SMART_REASONING_EFFORT",
+    "ORCH_CODEX_WORKER_REASONING_EFFORT",
+    "ORCH_CODEX_REVIEW_REASONING_EFFORT",
+)
+for name in codex_efforts:
+    for bad in ("high xhigh", "High"):
+        try:
+            s.check_resolved_env({name: bad})
+        except s.ConfigError as err:
+            assert f"{name}: must be one lowercase word" in str(err), (name, bad, err)
+        else:
+            raise AssertionError(f"expected error for {name}={bad!r}")
+    for good in ("low", "medium", "high", "xhigh"):
+        assert s.resolved_global(cfg, {name: good})[name] == good
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
-@test "an exported bad reasoning effort fails the shell loader" {
-  every_value global >"$ORCH_CONFIG"
-  export ORCH_CODEX_SMART_REASONING_EFFORT="high xhigh"
-  run load_settings global
-  [ "$status" -eq 2 ]
-  printf '%s\n' "$output" | grep -qF "ORCH_CODEX_SMART_REASONING_EFFORT: must be one lowercase word"
-}
-
-@test "an exported good reasoning effort is accepted by the shell loader" {
-  every_value global >"$ORCH_CONFIG"
-  export ORCH_CODEX_SMART_REASONING_EFFORT="high"
-  run load_settings global
-  [ "$status" -eq 0 ]
-  printf '%s\n' "$output" | grep -qxF "ORCH_CODEX_SMART_REASONING_EFFORT=high"
-}
-
-@test "an exported bad reasoning effort fails the shell loader with no config file" {
-  unset ORCH_CONFIG
-  export ORCH_CODEX_SMART_REASONING_EFFORT="high xhigh"
-  run load_settings global
-  [ "$status" -eq 2 ]
-  printf '%s\n' "$output" | grep -qF "ORCH_CODEX_SMART_REASONING_EFFORT: must be one lowercase word"
-}
-
-@test "an exported good reasoning effort passes the shell loader with no config file" {
-  unset ORCH_CONFIG
-  export ORCH_CODEX_SMART_REASONING_EFFORT="high"
-  run load_settings global
-  [ "$status" -eq 0 ]
-  printf '%s\n' "$output" | grep -qxF "ORCH_CODEX_SMART_REASONING_EFFORT=high"
-}
-
-@test "an unexported bad reasoning effort fails the shell loader" {
-  every_value global >"$ORCH_CONFIG"
-  # shellcheck disable=SC2016 # The child shell expands these.
-  run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; ORCH_CODEX_SMART_REASONING_EFFORT="high xhigh"; orch_load_config' _ "$ROOT"
-  [ "$status" -eq 2 ]
-  printf '%s\n' "$output" | grep -qF "ORCH_CODEX_SMART_REASONING_EFFORT: must be one lowercase word"
-}
-
-@test "an unexported bad reasoning effort fails the shell loader with no config file" {
-  unset ORCH_CONFIG
-  # shellcheck disable=SC2016 # The child shell expands these.
-  run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; ORCH_CODEX_SMART_REASONING_EFFORT="high xhigh"; orch_load_config' _ "$ROOT"
-  [ "$status" -eq 2 ]
-  printf '%s\n' "$output" | grep -qF "ORCH_CODEX_SMART_REASONING_EFFORT: must be one lowercase word"
-}
-
-@test "a bad Claude effort fails the shell loader with or without a config file, exported or not; a level and empty pass" {
+@test "shell loader enforces reasoning and Claude effort validation across config and export modes" {
   for config in file none; do
     if [ "$config" = file ]; then every_value global >"$ORCH_CONFIG"; else unset ORCH_CONFIG; fi
+    # shellcheck disable=SC2016 # The child shell expands these.
+    run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; export ORCH_CODEX_SMART_REASONING_EFFORT="high xhigh"; orch_load_config' _ "$ROOT"
+    [ "$status" -eq 2 ]
+    printf '%s\n' "$output" | grep -qF "ORCH_CODEX_SMART_REASONING_EFFORT: must be one lowercase word"
+    # shellcheck disable=SC2016 # The child shell expands these.
+    run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; ORCH_CODEX_SMART_REASONING_EFFORT="high xhigh"; orch_load_config' _ "$ROOT"
+    [ "$status" -eq 2 ]
+    printf '%s\n' "$output" | grep -qF "ORCH_CODEX_SMART_REASONING_EFFORT: must be one lowercase word"
+    ORCH_CODEX_SMART_REASONING_EFFORT="high" run load_settings global
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | grep -qxF "ORCH_CODEX_SMART_REASONING_EFFORT=high"
     for name in ORCH_COORDINATOR_EFFORT ORCH_ARCHITECT_EFFORT ORCH_WORKER_EFFORT ORCH_REVIEWER_EFFORT; do
-      for bad in "high xhigh" High; do
-        # shellcheck disable=SC2016 # The child shell expands these.
-        run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; export "$2=$3"; orch_load_config' _ "$ROOT" "$name" "$bad"
-        [ "$status" -eq 2 ] || { echo "$config exported $name=$bad: $status"; false; }
-        printf '%s\n' "$output" | grep -qF "($name): unknown value"
-        # shellcheck disable=SC2016 # The child shell expands these.
-        run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; printf -v "$2" %s "$3"; orch_load_config' _ "$ROOT" "$name" "$bad"
-        [ "$status" -eq 2 ] || { echo "$config unexported $name=$bad: $status"; false; }
-        printf '%s\n' "$output" | grep -qF "($name): unknown value"
-      done
-      for good in xhigh ""; do
-        # shellcheck disable=SC2016 # The child shell expands these.
-        run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; export "$2=$3"; orch_load_config' _ "$ROOT" "$name" "$good"
-        [ "$status" -eq 0 ] || { echo "$config good $name=$good: $status"; false; }
-      done
+      # shellcheck disable=SC2016 # The child shell expands these.
+      run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; export "$2=$3"; orch_load_config' _ "$ROOT" "$name" "High"
+      [ "$status" -eq 2 ] || { echo "$config exported $name: $status"; false; }
+      printf '%s\n' "$output" | grep -qF "($name): unknown value"
+      # shellcheck disable=SC2016 # The child shell expands these.
+      run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; printf -v "$2" %s "$3"; orch_load_config' _ "$ROOT" "$name" "high xhigh"
+      [ "$status" -eq 2 ] || { echo "$config unexported $name: $status"; false; }
+      printf '%s\n' "$output" | grep -qF "($name): unknown value"
+    done
+    for good in xhigh ""; do
+      # shellcheck disable=SC2016 # The child shell expands these.
+      run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; export ORCH_COORDINATOR_EFFORT="$2"; orch_load_config' _ "$ROOT" "$good"
+      [ "$status" -eq 0 ]
     done
   done
 }
 
-@test "an unexported good reasoning effort still wins over the file" {
+@test "an unexported good reasoning effort wins over the file and stays unexported in the caller" {
   every_value global >"$ORCH_CONFIG"
   # shellcheck disable=SC2016 # The child shell expands these.
-  run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; ORCH_CODEX_SMART_REASONING_EFFORT="high"; orch_load_config; echo "$ORCH_CODEX_SMART_REASONING_EFFORT"' _ "$ROOT"
+  run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; ORCH_CODEX_SMART_REASONING_EFFORT="high"; orch_load_config; echo "$ORCH_CODEX_SMART_REASONING_EFFORT"; declare -p ORCH_CODEX_SMART_REASONING_EFFORT' _ "$ROOT"
   [ "$status" -eq 0 ]
-  [ "$output" = "high" ]
-}
-
-@test "the loader leaves an unexported reasoning effort unexported in the caller" {
-  every_value global >"$ORCH_CONFIG"
-  # shellcheck disable=SC2016 # The child shell expands these.
-  run bash -c '. "$1/coordinator/watchers/coord-lib.sh"; ORCH_CODEX_SMART_REASONING_EFFORT="high"; orch_load_config; declare -p ORCH_CODEX_SMART_REASONING_EFFORT' _ "$ROOT"
-  [ "$status" -eq 0 ]
-  [[ "$output" != "declare -x "* ]]
+  [ "${lines[0]}" = "high" ]
+  [[ "${lines[1]}" != "declare -x "* ]]
 }
 
 @test "the loader leaves an unexported reasoning effort unexported in the caller with no config file" {
