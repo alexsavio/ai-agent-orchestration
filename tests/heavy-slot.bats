@@ -1024,19 +1024,65 @@ twice_signal() {
 }
 
 @test "a second signal while the job is stopping writes no second KILLED line" {
-  # shellcheck disable=SC2016 # The child Bash expands $1.
-  ORCH_HEAVY_SLOTS_KILL_GRACE=30 "$HELPER" take agent-twice -- bash -c 'trap "echo t >>\"\$1\"" TERM; trap "" HUP; while :; do sleep 0.1; done' _ "$TMP/terms" &
-  pid=$!
-  wait_for_file "$ORCH_HEAVY_SLOTS_DIR/agent-twice"
-  child=$(cat "$ORCH_HEAVY_SLOTS_DIR/agent-twice")
-  kill -TERM "$pid"
-  wait_for_file "$(EVENTS)"
-  kill -HUP "$pid"
-  tries=0
-  while [ "$(wc -l <"$TMP/terms" 2>/dev/null || echo 0)" -lt 2 ] && [ "$tries" -lt 200 ]; do sleep 0.05; tries=$((tries + 1)); done
-  [ "$(wc -l <"$TMP/terms")" -ge 2 ]
-  kill -KILL -- "-$child"
-  wait "$pid" || true
+  mkfifo "$TMP/handshake"
+  mkdir "$TMP/bin"
+  cat >"$TMP/bin/mv" <<'EOF'
+#!/bin/sh
+/bin/mv "$@" || exit "$?"
+if [ "$#" -eq 3 ] && [ "$3" = "$ORCH_HEAVY_SLOTS_DIR/agent-twice" ]; then
+  read -r child <"$3" && printf 'published %s\n' "$child" >"$STOP_HANDSHAKE"
+fi
+EOF
+  chmod +x "$TMP/bin/mv"
+  {
+    PATH="$TMP/bin:$PATH" STOP_HANDSHAKE="$TMP/handshake" ORCH_HEAVY_SLOTS_KILL_GRACE=30 \
+      "$HELPER" take agent-twice -- python3 -c '
+import os
+import signal
+import sys
+
+handshake = os.open(sys.argv[1], os.O_WRONLY)
+
+def acknowledge_term(signum, frame):
+    os.write(handshake, b"term\n")
+
+signal.signal(signal.SIGTERM, acknowledge_term)
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+os.write(handshake, f"ready {os.getpid()}\n".encode())
+while True:
+    signal.pause()
+' "$TMP/handshake" 7>&- &
+    pid=$!
+    ready_pid=''
+    published_pid=''
+    for _ in 1 2; do
+      read -r -t 10 message child_pid <&7 || break
+      case "$message" in
+        ready) ready_pid=$child_pid ;;
+        published) published_pid=$child_pid ;;
+      esac
+    done
+
+    if [ -n "$ready_pid" ] && [ "$ready_pid" = "$published_pid" ]; then
+      kill -TERM "$pid"
+      read -r -t 10 first_term <&7 || first_term=
+      if [ "$first_term" = term ]; then
+        kill -HUP "$pid"
+        read -r -t 10 second_term <&7 || second_term=
+      fi
+    fi
+    child=${ready_pid:-$published_pid}
+    if [ -n "$child" ]; then
+      kill -KILL -- "-$child"
+    else
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+    wait "$pid" || true
+  } 7<>"$TMP/handshake"
+  [ -n "$ready_pid" ]
+  [ "$published_pid" = "$ready_pid" ]
+  [ "$first_term" = term ]
+  [ "$second_term" = term ]
   [ "$(grep -c ' SLOT KILLED' "$(EVENTS)")" -eq 1 ]
 }
 
