@@ -153,7 +153,10 @@ For operations that need the network, Docker socket or a Git index write, use `B
 | Reply to an existing inline review comment | `github-write api repos/OWNER/REPO/pulls/42/comments/12/replies -f body=Fixed` |
 | Build with a worktree context or run a local container | `docker build -t smoke .`, `docker buildx build .`, `docker run --rm smoke` |
 
-Git push accepts an explicit branch or ref naming the worker's current branch on `origin`. The hook requires a valid local `origin/HEAD` to identify the default branch and keeps the shared main/master rules. Docker uses a Unix-socket context, the context's default builder and local build inputs. Docker options that expose the host or publish a build require approval. PR body files must resolve inside the checkout. GitHub browser flags and explicit GitHub hosts other than `github.com` require approval. The `gh run list` workflow filter (`-w`) is allowed.
+Git push accepts an explicit branch or ref naming the worker's current branch on `origin`. The hook requires a valid local `origin/HEAD` to identify the default branch and keeps the shared main/master rules.
+Bare `git push` requires same-name tracking on `origin`, one matching fetch and push destination, and compatible push settings without configured push refspecs.
+
+Docker uses a Unix-socket context, the context's default builder and local build inputs. Docker options that expose the host or publish a build require approval. PR body files must resolve inside the checkout. GitHub browser flags and explicit GitHub hosts other than `github.com` require approval. The `gh run list` workflow filter (`-w`) is allowed.
 
 Gemini workers have the same trust as Claude and Codex workers. Routine Git staging, commits and pushes to the worker’s own feature branch run outside the sandbox without approval and can run Git hooks and configured programs. Run these workers only with repositories and Git configuration you trust. The guard is designed to prevent mistakes during routine work.
 

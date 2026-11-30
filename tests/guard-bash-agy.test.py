@@ -343,6 +343,129 @@ def test_worker_push_unknown_default(root, home, repo, single):
     )
 
 
+def track_origin(repo):
+    git(repo, "config", "remote.origin.url", "../origin.git")
+    git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    git(repo, "config", "branch.feature.remote", "origin")
+    git(repo, "config", "branch.feature.merge", "refs/heads/feature")
+    git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+
+
+def test_worker_bare_push(root, home, repo, single):
+    track_origin(repo)
+    result = run(bypass("git push", repo), home)
+    assert passed(result), result.stdout
+
+    git(repo, "config", "remote.origin.pushurl", "../origin.git")
+    for mode in ("simple", "current", "upstream"):
+        git(repo, "config", "push.default", mode)
+        assert passed(run(bypass("git push", repo), home)), mode
+
+    git(repo, "config", "remote.pushDefault", "origin")
+    git(repo, "config", "push.recurseSubmodules", "no")
+    assert passed(run(bypass("git push", repo), home))
+    git(repo, "config", "branch.feature.pushRemote", "origin")
+    assert passed(run(bypass("git push", repo), home))
+
+
+def test_worker_bare_push_inherited_recursion(root, home, repo, single):
+    track_origin(repo)
+    git(repo, "config", "submodule.recurse", "true")
+    result = run(bypass("git push", repo), home)
+    assert force_asked(result, FORCE_ASK_REASON), result
+
+    git(repo, "config", "push.recurseSubmodules", "no")
+    assert passed(run(bypass("git push", repo), home))
+    git(repo, "config", "push.recurseSubmodules", "check")
+    assert force_asked(run(bypass("git push", repo), home), FORCE_ASK_REASON)
+
+    git(repo, "config", "push.recurseSubmodules", "no")
+    git(repo, "config", "--remove-section", "submodule")
+    git(repo, "config", "submodule.recurse", "true")
+    assert force_asked(run(bypass("git push", repo), home), FORCE_ASK_REASON)
+    git(repo, "config", "push.recurseSubmodules", "on-demand")
+    git(repo, "config", "submodule.recurse", "false")
+    assert passed(run(bypass("git push", repo), home))
+
+
+def test_worker_bare_push_missing_upstream(root, home, repo, single):
+    track_origin(repo)
+    git(repo, "update-ref", "-d", "refs/remotes/origin/feature")
+    result = run(bypass("git push", repo), home)
+    assert force_asked(result, FORCE_ASK_REASON), result
+
+
+def test_worker_bare_push_dangling_default(root, home, repo, single):
+    track_origin(repo)
+    git(repo, "update-ref", "-d", "refs/remotes/origin/trunk")
+    result = run(bypass("git push", repo), home)
+    assert force_asked(result, FORCE_ASK_REASON), result
+
+
+def test_worker_bare_push_config(root, home, repo, single):
+    track_origin(repo)
+    git(repo, "config", "push.default", "matching")
+    assert denied(
+        run(bypass("git push", repo), home), guard_reason("git push", repo, home)
+    )
+    git(repo, "config", "--unset", "push.default")
+
+    for key, value, original in (
+        ("branch.feature.remote", "other", "origin"),
+        ("branch.feature.merge", "refs/heads/other", "refs/heads/feature"),
+        ("push.default", "nothing", None),
+        ("remote.origin.pushurl", "../other.git", None),
+        ("remote.origin.pushurl", " ../origin.git", None),
+        ("remote.origin.pushurl", "", None),
+        ("remote.origin.mirror", "true", None),
+        ("push.recurseSubmodules", "on-demand", None),
+        ("push.followTags", "true", None),
+        ("branch.feature.pushRemote", "other", None),
+        ("remote.pushDefault", "other", None),
+        ("remote.origin.push", "refs/heads/feature:refs/heads/other", None),
+        ("url.../other.git.pushInsteadOf", "../origin.git", None),
+    ):
+        git(repo, "config", key, value)
+        result = run(bypass("git push", repo), home)
+        assert force_asked(result, FORCE_ASK_REASON), (key, value, result)
+        if original is None:
+            git(repo, "config", "--unset", key)
+        else:
+            git(repo, "config", key, original)
+
+    for key, added, matching in (
+        ("branch.feature.merge", "refs/heads/other", "refs/heads/feature"),
+        ("remote.origin.pushurl", "../other.git", "../origin.git"),
+        ("remote.origin.url", "../other.git", "../origin.git"),
+    ):
+        git(repo, "config", "--add", key, added)
+        git(repo, "config", "--add", key, matching)
+        assert force_asked(run(bypass("git push", repo), home), FORCE_ASK_REASON), key
+        git(repo, "config", "--unset-all", key)
+        track_origin(repo)
+
+
+def test_worker_bare_push_branches(root, home, repo, single):
+    track_origin(repo)
+    for command in ("git push -u", "git push --set-upstream", "git push origin"):
+        assert force_asked(run(bypass(command, repo), home), FORCE_ASK_REASON), command
+
+    git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+    assert force_asked(run(bypass("git push", repo), home), FORCE_ASK_REASON)
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature")
+    assert force_asked(run(bypass("git push", repo), home), FORCE_ASK_REASON)
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    for branch in ("main", "master"):
+        git(repo, "branch", "-m", branch)
+        git(repo, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
+        assert denied(
+            run(bypass("git push", repo), home), guard_reason("git push", repo, home)
+        )
+    git(repo, "checkout", "--detach", "-q")
+    assert force_asked(run(bypass("git push", repo), home), FORCE_ASK_REASON)
+
+
 def test_worker_github(root, home, repo, single):
     for command in (
         "github-write --timeout 60 pr create --head feature --draft --title Title --body Text",
