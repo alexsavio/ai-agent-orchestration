@@ -12,7 +12,7 @@ How the roles fit together: [`architecture.md`](architecture.md).
 
 ## Explicit worker signals
 
-`orch-signal` works for Claude, Codex, pi and cursor; gemini workers call it through `orch-signal-agy`, which, called by its full installed path as one simple command, runs outside agy's terminal sandbox without a prompt (see the Gemini workers section). The Herdr env adapter
+`orch-signal` works for Claude, Codex, pi and cursor; Gemini workers call it through `orch-signal-agy` using its full installed path, which matches the session grant for running outside agy’s terminal sandbox (see the Gemini workers section). The Herdr env adapter
 verifies the caller's process ancestry against live pane foreground processes,
 then reads the pane's workspace and its `owner` token. Inherited pane IDs only
 prioritize the lookup: cached shell environments and session IDs can belong to
@@ -134,31 +134,15 @@ While Codex is enabled, `orch-doctor` checks the override, the skill links and t
 
 A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings, `--mode auto` and `--settings` (the session's sandbox paths and command rules, below). Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, with no other arguments; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.
 
-`--mode auto` is the safest mode in which a worker can still edit, test and commit. Per agy's docs (not run here), `--mode auto` auto-approves workspace file edits and runs terminal commands inside the terminal sandbox without prompting; a command that would leave the sandbox is automatically evaluated by agy itself, which lets safe, reversible ones through and prompts for irreversible or high-risk actions (destructive Git and file commands), unless the command matches an `allow` rule, which switches off that check. The guard hook prompts first for most commands that leave the sandbox (see below). `--mode accept-edits` approves edits but still asks before every terminal command, so a worker cannot run tests or commits unattended; `--sandbox` alone (in the default mode) still asks before every edit. Auto mode turns the terminal sandbox on automatically, so `gemini-start.sh` passes no `--sandbox`. Auto mode needs the terminal sandbox and is not available for business or enterprise accounts; without it agy silently starts in default mode and asks before every edit, so a worker stalls — a gemini worker needs a personal account and a sandbox-capable host.
+Gemini workers use `--mode auto` with the terminal sandbox. Commands that need the network, a Unix socket or Git index writes can request `BypassSandbox: true`. Antigravity applies its native permissions and safety checks to those requests. Matching session grants skip Auto’s check. The settings generator defines the session grants. [Session settings generator](../coordinator/agy-sandbox-settings.py)
 
-Session grants preserve personal permission denials in `~/.gemini/antigravity-cli/settings.json`.
+Personal Antigravity allow, ask and deny rules are set separately in the `permissions` section of `~/.gemini/antigravity-cli/settings.json`. Personal ask and deny rules take precedence over session grants. [Antigravity CLI permissions](https://antigravity.google/docs/permissions?tab=cli)
 
-The session grants the signal wrapper and the prefixes `gh pr view`, `gh pr list`, `gh pr diff`, `gh pr checks`, `gh issue view`, `gh issue list`, `gh run view`, and `gh run list`. It also grants prefixes for Git staging, committing and pushing, `github-write`, and local Docker builds and runs. According to [agy's permissions docs](https://antigravity.google/docs/permissions?tab=cli), a matching prefix skips Auto's safety check. The PreToolUse hook checks the full command and can still require approval, including for commands with an allowed prefix.
+Inside and outside the sandbox, the Gemini adapter forwards commands to the Bash guard shared with Claude and Codex. It translates valid decisions and blocks a command if it cannot obtain one. [Bash guard](bash-guard.md)
 
-Run RSpec, `bundle exec`, Bats, Vitest, Yarn/npm tests, pytest, Python tests and `mise exec` inside the terminal sandbox. Use `heavy-slot take` there for tests that need a slot. Mise needs its tools installed and its configuration already trusted. A `mise trust` that writes shared state requires approval.
+Run RSpec, `bundle exec`, Bats, Vitest, Yarn/npm tests, pytest, Python tests and `mise exec` inside the terminal sandbox. Use `heavy-slot take` for tests that need a slot. Mise needs its tools installed and its configuration already trusted. Use `github-write` for GitHub writes and follow the shared Git and deployment rules.
 
-For operations that need the network, Docker socket or a Git index write, use `BypassSandbox: true` and run each as a separate command:
-
-| Operation | Example |
-|---|---|
-| Stage and commit files within the worker's checkout | `git add -- README.md`, then `git commit -m 'Update README'` |
-| Push the current feature branch | `git push -u origin HEAD` |
-| Create a PR from an already-pushed branch | `github-write pr create --head feature --draft --title Title --body Summary` |
-| Comment, edit or add/remove PR labels | `github-write pr comment 42 --body Thanks`, `github-write pr edit 42 --add-label testing` |
-| Reply to an existing inline review comment | `github-write api repos/OWNER/REPO/pulls/42/comments/12/replies -f body=Fixed` |
-| Build with a worktree context or run a local container | `docker build -t smoke .`, `docker buildx build .`, `docker run --rm smoke` |
-
-Git push accepts an explicit branch or ref naming the worker's current branch on `origin`. The hook requires a valid local `origin/HEAD` to identify the default branch and keeps the shared main/master rules.
-Bare `git push` requires same-name tracking on `origin`, one matching fetch and push destination, and compatible push settings without configured push refspecs.
-
-Docker uses a Unix-socket context, the context's default builder and local build inputs. Docker options that expose the host or publish a build require approval. PR body files must resolve inside the checkout. GitHub browser flags and explicit GitHub hosts other than `github.com` require approval. The `gh run list` workflow filter (`-w`) is allowed.
-
-Gemini workers have the same trust as Claude and Codex workers. Routine Git staging, commits and pushes to the worker’s own feature branch run outside the sandbox without approval and can run Git hooks and configured programs. Run these workers only with repositories and Git configuration you trust. The guard is designed to prevent mistakes during routine work.
+Auto mode requires a sandbox-capable host and a supported personal account. When Auto mode is unavailable, agy can fall back to a mode that asks before edits.
 
 For `close_worker.py`, `herdr integration install antigravity-cli` supplies the fallback session ID when local agy conversation lookup cannot decide.
 
@@ -166,7 +150,7 @@ At any permission prompt from a gemini worker, the user presses "Yes, run comman
 
 ### Terminal sandbox paths
 
-agy's terminal sandbox blocks the user's home folder except a few caches, keeps `.git` read-only even in the workspace, and has no network or Unix sockets. `gemini-start.sh` passes `--settings` with `read_file(...)` and `write_file(...)` rules, which agy adds to the sandbox's read-only and read-write path lists, and the `command(...)` allow rules, all for that session only; they are never written to agy's settings files, and your own `deny` rules still apply. `coordinator/agy-sandbox-settings.py` builds them; paths that do not exist are left out, and a symlinked path is granted at the link and its target.
+agy's terminal sandbox blocks the user's home folder except a few caches, keeps `.git` read-only even in the workspace, and has no network or Unix sockets. `gemini-start.sh` passes `--settings` with `read_file(...)` and `write_file(...)` rules, which agy adds to the sandbox's read-only and read-write path lists, and the `command(...)` allow rules, all for that session only; they are never written to agy's settings files, and your own `deny` rules still apply. The generator skips missing paths and grants a symlinked path at both the link and its target. [Session settings generator](../coordinator/agy-sandbox-settings.py)
 
 | Rule | Path | For |
 |---|---|---|
@@ -182,8 +166,6 @@ Sandbox limit: a file that only a repo's own `.git/config` includes gets no read
 
 Sandboxed commands can use the two write grants above. If the slot path overlaps `worker-reports`, it also grants writes to the overlapping files. A report path outside the worker's report folder requires approval.
 
-The hook checks the shared Bash guard first. For commands outside the sandbox it requires approval unless a single command matches the checked forms above or an existing orchestration command. The hook prompts for shell redirects, pipes, chains, unquoted globbing or expansion, and environment prefixes before an outside-sandbox command. The hook checks the child command of `heavy-slot take` against the shared guard too. Deploys, PR merges, `git reset --hard`, `git clean` and force pushes require approval outside the sandbox. Inside the sandbox, the hook also prompts for recognized forms of these commands on a best-effort basis. Wrappers and aliases can obscure the operation. The shared guard can deny commands outright, including pushes to main or master.
-
 agy reads global skills and rules only from `~/.gemini/config/`, not from `~/.claude` or `~/.agents/skills`. `install.sh` builds the plugin `~/.gemini/config/plugins/ai-agent-orchestration/` with the orch skills, your `~/.claude/CLAUDE.md` as `rules/AGENTS.md`, and each `~/.claude/rules/<name>.md` without `paths:` as an always-on include (see the [file table](installer.md#-files-linked-into-claude)), so a gemini worker gets the orch skills and your global rules in every repo. The plugin's `hooks.json` runs the [Bash guard](bash-guard.md) on every agy shell command and on text sent to a running command, so its rules apply to gemini workers too; agy 1.5.18 runs it from this plugin layout (a live run). `install.sh` also links `snippets/agy-sandbox.md` as `rules/orch-agy-sandbox.md`. `gemini-start.sh` refuses to start while `plugin.json`, `rules/AGENTS.md`, `rules/orch-agy-sandbox.md` or `hooks.json` is missing or dangling; run `install.sh`.
 
 Before the start, `gemini-start.sh` adds the resolved path of the pane's folder to `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json` (agy matches the exact path), so agy shows no trust prompt. It changes no other value, and refuses to start when that file is not a JSON object or `trustedWorkspaces` is not a list.
@@ -192,7 +174,7 @@ agy loads a plugin rule through its link (a live worker followed `rules/orch-agy
 
 ### `orch-signal-agy`
 
-Auto's check prompts for a plain `orch-signal` call ("writes a signal file outside the workspace"). `install.sh` links `orch-signal-agy` to `~/.local/bin`, and the session's `--settings` holds `command(<home>/.local/bin/orch-signal-agy)`, which lets a command starting with that exact path run, outside the sandbox too, without Auto's prompt. Outside the sandbox the guard hook still prompts unless the call is one simple command (see above). `gemini-start.sh` refuses to start unless that path's symlinks end at its own checkout's wrapper (a hard link does not count) and the wrapper is executable, or when the path holds a space.
+`install.sh` links `orch-signal-agy` to `~/.local/bin`. Use that full path to match the session’s native command grant and request `BypassSandbox: true` so the wrapper can reach the Herdr socket. `gemini-start.sh` checks that the installed link points to the checkout’s executable wrapper and that its path contains no whitespace.
 
 The wrapper:
 
@@ -200,4 +182,4 @@ The wrapper:
 - runs the `orch-signal` beside its own file, with the arguments unchanged.
 - starts it in `/` with an empty environment plus a fixed `PATH` (system, Homebrew, then `~/.local/bin`), `HOME` taken from the path it was started as and a fixed `LANG=en_US.UTF-8`; it copies the caller's `TMPDIR`, `HERDR_ENV`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID` and `HERDR_SOCKET_PATH`. It drops `HERDR_PANE_ID`, which `orch-signal` prints back, so the pane is found by process ancestry. An exported `ORCH_CONFIG` does not reach it: it reads `~/.claude/orchestration.toml`.
 
-Redirect limit: the wrapper cannot stop a shell redirect on the allowed prefix, because the shell creates the target file before the wrapper runs. Outside the sandbox the guard hook prompts for such a redirect; inside the sandbox the write rules apply.
+The shell processes redirects before the wrapper runs. The sandbox’s write rules apply to redirected output inside the sandbox.
