@@ -25,7 +25,33 @@ SOURCES = {
     "orch-sweep": SWEEP,
     "orch-sweep-record": SWEEP,
     "docs/sweep-script.md": {"bats:sweep-run"},
-    "hooks/guard-bash.py": {"guard", "bats:install"},
+    "coordinator/agy-sandbox-settings.py": {"bats:gemini-start"},
+    "coordinator/gemini-start.sh": {"bats:gemini-start"},
+    "coordinator/settings-view.py": {"watchers"},
+    "coordinator/todo-panel.html": {"watchers"},
+    "coordinator/todo-panel.js": {"todo-panel", "watchers"},
+    "coordinator/todo-panel.py": {"watchers"},
+    "coordinator/update-view.py": {"watchers"},
+    "coordinator/watchers/agy_conversation.py": SWEEP
+    | {"bats:close-worker", "watchers"},
+    "coordinator/watchers/close_worker.py": {"bats:close-worker", "watchers"},
+    "coordinator/watchers/codex_subagents.py": {"watchers"},
+    "coordinator/watchers/feed-actions.regex": {"watchers"},
+    "coordinator/watchers/notify-inbox.py": {"watchers"},
+    "coordinator/watchers/update_check.py": {"watchers"},
+    "hooks/guard-bash.py": {
+        "guard",
+        "guard-agy",
+        "bats:first-run",
+        "bats:install",
+        "bats:settings",
+    },
+    "hooks/guard-bash-agy.py": {"guard-agy", "bats:first-run", "bats:install"},
+    "orch-signal-agy": {"bats:gemini-start", "bats:install", "bats:orch-signal-agy"},
+    "skills/review-prs/scripts/dispatch.sh": {"bats:review-prs"},
+    "tests/fixtures/sweep-agent.py": {"bats:sweep-run"},
+    "tests/guard-bash-agy.test.py": {"guard-agy"},
+    "tests/todo-panel.test.js": {"todo-panel"},
 }
 WATCHER_STEPS = {
     "coord-hog-watch.sh": "hog",
@@ -52,19 +78,27 @@ MACOS_NATIVE = {
     "chrome/pr-tabs/extension.id",
     "chrome/pr-tabs/extension/manifest.json",
     "chrome/pr-tabs/public/manifest.json",
+    "coordinator/agy-sandbox-settings.py",
+    "coordinator/settings-view.py",
+    "coordinator/update-view.py",
+    "coordinator/watchers/close_worker.py",
+    "coordinator/watchers/notify-inbox.py",
     "coordinator/watchers/test_platform.py",
     "coordinator/watchers/test_prs_watch.py",
     "coordinator/watchers/test_runtime.py",
     "coordinator/watchers/test_support.py",
+    "coordinator/watchers/update_check.py",
     "coordinator/watchers/watcher_platform.py",
     "coordinator/watchers/watcher_runtime.py",
     "heavy-slot",
     "lib/github_poll.py",
     "lib/process_identity.py",
     "lib/sweep_run.py",
+    "orch-signal-agy",
     "orch-sweep",
     "orch-sweep-record",
     "skills/review-prs/scripts/prs.py",
+    "tests/fixtures/sweep-agent.py",
     "tests/pty_run.py",
 }
 
@@ -142,25 +176,18 @@ def changed_files(base, head):
 
 
 def event_plan(event, name):
+    if name != "pull_request":
+        return {"ubuntu_suites": FULL, "macos_suites": FULL}
     try:
-        if name == "pull_request":
-            pr = event["pull_request"]
-            base = subprocess.check_output(
-                ["git", "merge-base", pr["base"]["sha"], pr["head"]["sha"]],
-                cwd=ROOT,
-                text=True,
-            ).strip()
-            paths = changed_files(base, pr["head"]["sha"])
-        elif name == "push":
-            paths = changed_files(event["before"], event["after"])
-        else:
-            return {"ubuntu_suites": FULL, "macos_suites": FULL}
-        plan = select(paths)
+        pr = event["pull_request"]
+        base = subprocess.check_output(
+            ["git", "merge-base", pr["base"]["sha"], pr["head"]["sha"]],
+            cwd=ROOT,
+            text=True,
+        ).strip()
+        return select(changed_files(base, pr["head"]["sha"]))
     except (KeyError, subprocess.CalledProcessError):
-        plan = {"ubuntu_suites": FULL, "macos_suites": MACOS_SHORT}
-    if name == "push":
-        plan["macos_suites"] = FULL
-    return plan
+        return {"ubuntu_suites": FULL, "macos_suites": MACOS_SHORT}
 
 
 def main():

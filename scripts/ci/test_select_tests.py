@@ -99,7 +99,41 @@ class SelectionTests(unittest.TestCase):
             "lib/sweep_run.py": ["bats:sweep-run"],
             "docs/sweep-script.md": ["bats:sweep-run"],
             "tests/install.bats": ["bats:install"],
-            "hooks/guard-bash-agy.py": self.FULL,
+            "hooks/guard-bash.py": [
+                "bats:first-run",
+                "bats:install",
+                "bats:settings",
+                "guard",
+                "guard-agy",
+            ],
+            "hooks/guard-bash-agy.py": ["bats:first-run", "bats:install", "guard-agy"],
+            "tests/guard-bash-agy.test.py": ["guard-agy"],
+            "tests/todo-panel.test.js": ["todo-panel"],
+            "coordinator/todo-panel.js": ["todo-panel", "watchers"],
+            "coordinator/todo-panel.html": ["watchers"],
+            "coordinator/todo-panel.py": ["watchers"],
+            "coordinator/agy-sandbox-settings.py": ["bats:gemini-start"],
+            "coordinator/gemini-start.sh": ["bats:gemini-start"],
+            "coordinator/settings-view.py": ["watchers"],
+            "coordinator/update-view.py": ["watchers"],
+            "coordinator/watchers/update_check.py": ["watchers"],
+            "coordinator/watchers/agy_conversation.py": [
+                "bats:close-worker",
+                "bats:sweep-record",
+                "bats:sweep-run",
+                "watchers",
+            ],
+            "coordinator/watchers/close_worker.py": ["bats:close-worker", "watchers"],
+            "coordinator/watchers/codex_subagents.py": ["watchers"],
+            "coordinator/watchers/feed-actions.regex": ["watchers"],
+            "coordinator/watchers/notify-inbox.py": ["watchers"],
+            "orch-signal-agy": [
+                "bats:gemini-start",
+                "bats:install",
+                "bats:orch-signal-agy",
+            ],
+            "skills/review-prs/scripts/dispatch.sh": ["bats:review-prs"],
+            "tests/fixtures/sweep-agent.py": ["bats:sweep-run"],
         }.items():
             with self.subTest(path=path):
                 self.assertEqual(ci.select([path])["ubuntu_suites"], suites)
@@ -158,6 +192,21 @@ class SelectionTests(unittest.TestCase):
             {"ubuntu_suites": self.FULL, "macos_suites": self.SHORT},
         )
 
+    def test_shared_files_take_precedence_over_targeted_paths(self):
+        for path in [
+            "install.sh",
+            "lib/orch_settings.py",
+            "coordinator/watchers/coord-lib.sh",
+            "tests/test_helper.bash",
+            "tests/run-inner.sh",
+            ".github/workflows/validate.yml",
+            ".github/actions/validate/action.yml",
+            "scripts/ci/select-tests.py",
+        ]:
+            with self.subTest(path=path):
+                plan = ci.select(["tests/todo-panel.test.js", path])
+                self.assertEqual(plan["ubuntu_suites"], self.FULL)
+
     def test_watcher_isolation_helper_selects_short_macos(self):
         self.assertEqual(
             ci.select(["coordinator/watchers/test_support.py"]),
@@ -170,15 +219,13 @@ class SelectionTests(unittest.TestCase):
             {"ubuntu_suites": self.FULL, "macos_suites": self.FULL},
         )
 
-    def test_push_keeps_targeted_ubuntu_and_full_macos(self):
+    def test_push_runs_full_suites_for_targeted_paths(self):
         with patch.object(
             ci, "changed_files", return_value=["lib/sweep_record.py"]
         ) as diff:
             plan = ci.event_plan({"before": "old-main", "after": "new-main"}, "push")
-        diff.assert_called_once_with("old-main", "new-main")
-        self.assertEqual(
-            plan, {"ubuntu_suites": sorted(ci.SWEEP), "macos_suites": self.FULL}
-        )
+        diff.assert_not_called()
+        self.assertEqual(plan, {"ubuntu_suites": self.FULL, "macos_suites": self.FULL})
 
     def test_pull_request_uses_merge_base(self):
         event = {"pull_request": {"base": {"sha": "base"}, "head": {"sha": "head"}}}
@@ -207,13 +254,6 @@ class SelectionTests(unittest.TestCase):
             plan = ci.event_plan(event, "pull_request")
         self.assertEqual(plan, {"ubuntu_suites": self.FULL, "macos_suites": self.SHORT})
         self.assertEqual(ci.event_plan({}, "pull_request"), plan)
-
-    def test_unavailable_push_history_keeps_full_macos(self):
-        with patch.object(
-            ci, "changed_files", side_effect=subprocess.CalledProcessError(1, "git")
-        ):
-            plan = ci.event_plan({"before": "missing", "after": "head"}, "push")
-        self.assertEqual(plan, {"ubuntu_suites": self.FULL, "macos_suites": self.FULL})
 
     def test_changed_file_collection_keeps_deletions_and_both_rename_paths(self):
         with tempfile.TemporaryDirectory() as directory:
