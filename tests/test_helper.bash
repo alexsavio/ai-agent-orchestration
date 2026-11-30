@@ -32,7 +32,7 @@ setup_fixture() {
   export GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false
   export GIT_CONFIG_KEY_2=core.fsmonitor GIT_CONFIG_VALUE_2=false
 
-  (cd "$ROOT" && tar --exclude=.git -cf - .) | (cd "$SRC" && tar -xf -)
+  (cd "$ROOT" && tar --exclude=.git --exclude=node_modules --exclude=__pycache__ --exclude='*.pyc' -cf - .) | (cd "$SRC" && tar -xf -)
   git -C "$SRC" init -q
   git -C "$SRC" add -A
   git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm fixture
