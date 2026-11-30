@@ -80,26 +80,76 @@ Workers get a soft recycle ask and a hard limit capped at 60% of their known mod
 
 ## Features
 
-- [To-do popup](docs/todo.md). Open `prefix+t` to answer, dismiss, or snooze items that need you.
-  <br><a href="docs/assets/todo-popup.png"><img src="docs/assets/todo-popup.png" alt="To-do popup with sample decisions and action keys" width="400"></a>
-- [To-do web panel](docs/todo.md#answering-from-a-claudeai-panel). Answer items from the private panel the Coordinator publishes with `/todo-panel`.
-  <br><a href="docs/assets/todo-web-panel.png"><img src="docs/assets/todo-web-panel.png" alt="Web panel with a selected answer and a text box" width="390"></a>
-- [Settings popup](docs/settings.md#-edit-in-a-popup). Open `prefix+shift+s` to edit global settings and see when they take effect.
-  <br><a href="docs/assets/settings-popup.png"><img src="docs/assets/settings-popup.png" alt="Settings popup with the Herdr tab selected" width="420"></a>
-- [AI usage popup](docs/usage.md). Open `prefix+shift+u` to check quotas, reset times, and active workers.
-  <br><a href="docs/assets/ai-usage.png"><img src="docs/assets/ai-usage.png" alt="AI usage overview with demo quotas and worker counts" width="420"></a>
-- [Update popup](docs/settings.md#standalone-update-popup). See incoming changes and run or defer the update.
-  <br><a href="docs/assets/update-popup.png"><img src="docs/assets/update-popup.png" alt="Update popup with sample changes and update controls" width="420"></a>
-- [Doctor](docs/settings.md#doctor). Check the install, watchers, and agent tools from Settings or `orch-doctor`.
-  <br><a href="docs/assets/doctor.png"><img src="docs/assets/doctor.png" alt="Doctor tab with sample check results" width="420"></a>
-- [Q panel](docs/questions.md). Answer an architect’s question in its own pane, dismiss it, or set a reminder.
-  <br><a href="docs/assets/question-reminders.png"><img src="docs/assets/question-reminders.png" alt="Question pane with the reminder picker open" width="420"></a>
-- [Claude Code status line](docs/status-line.md). See the model, context remaining, and current checkout in Claude Code.
-  <br><a href="docs/assets/status-line.png"><img src="docs/assets/status-line.png" alt="Claude Code status line for an example checkout" width="420"></a>
-- [Orch Tabs](docs/pr-tabs.md). Group and search PR tabs in Chrome and jump to the matching Herdr pane.
-  <br><a href="docs/assets/orch-tabs.png"><img src="docs/assets/orch-tabs.png" alt="Orch Tabs popup with three demo pull requests" width="330"></a>
-- [Radar](docs/architecture.md#radar). See worker activity grouped by architect in Herdr’s Agents panel.
-  <br><a href="docs/assets/radar.png"><img src="docs/assets/radar.png" alt="Radar Agents panel with a demo Coordinator, architect, and workers" width="330"></a>
+### To-do popup
+
+In Herdr, press `prefix+t` to answer, dismiss, or snooze to-do items. [Read more](docs/todo.md).
+
+<a href="docs/assets/todo-popup.png"><img src="docs/assets/readme/todo-popup.png" alt="To-do popup with sample decisions and action keys" width="800"></a>
+
+### To-do web panel
+
+Open the private Claude panel published by the Coordinator with `/todo-panel` to submit answers to to-do items. [Read more](docs/todo.md#answering-from-a-claudeai-panel).
+
+<a href="docs/assets/todo-web-panel.png"><img src="docs/assets/readme/todo-web-panel.png" alt="Web panel with a selected answer and a text box" width="800"></a>
+
+### Settings popup
+
+Press `prefix+shift+s` in Herdr to edit global settings and see when changes take effect. [Read more](docs/settings.md#-edit-in-a-popup).
+
+<a href="docs/assets/settings-popup.png"><img src="docs/assets/readme/settings-popup.png" alt="Settings popup with the Herdr tab selected" width="800"></a>
+
+### AI usage popup
+
+Press `prefix+shift+u` in Herdr to check AI quotas, reset times, and active worker counts. [Read more](docs/usage.md).
+
+<a href="docs/assets/ai-usage.png"><img src="docs/assets/readme/ai-usage.png" alt="AI usage overview with demo quotas and worker counts" width="800"></a>
+
+### Update popup
+
+When enabled, the popup opens automatically in Herdr when an update is available and no other popup is open. Review the changes, then update or set a reminder. [Read more](docs/settings.md#standalone-update-popup).
+
+<a href="docs/assets/update-popup.png"><img src="docs/assets/readme/update-popup.png" alt="Update popup with sample changes and update controls" width="800"></a>
+
+### Doctor
+
+Open the Doctor tab in the Settings popup or run `orch-doctor` to check the installation, watchers, and agent tools. [Read more](docs/settings.md#doctor).
+
+<a href="docs/assets/doctor.png"><img src="docs/assets/readme/doctor.png" alt="Doctor tab with sample check results" width="800"></a>
+
+### Q panel
+
+When an architect asks a question, open its `Q:` pane in Herdr to answer, dismiss it, or set a reminder. [Read more](docs/questions.md).
+
+<a href="docs/assets/question-reminders.png"><img src="docs/assets/readme/question-reminders.png" alt="Question pane with the reminder picker open" width="800"></a>
+
+### Claude Code status line
+
+Look at the bottom of a Claude Code session to see the model, remaining context, and current branch or worktree. [Read more](docs/status-line.md).
+
+<a href="docs/assets/status-line.png"><img src="docs/assets/readme/status-line.png" alt="Claude Code status line for an example checkout" width="800"></a>
+
+### Orch Tabs
+
+Click the Orch Tabs button on the Chrome toolbar to browse grouped PRs and jump to the matching Herdr pane. [Read more](docs/pr-tabs.md).
+
+<a href="docs/assets/orch-tabs.png"><img src="docs/assets/readme/orch-tabs.png" alt="Orch Tabs popup with three demo pull requests" width="800"></a>
+
+### Radar
+
+Open Herdr’s Agents panel to see worker activity grouped by architect. [Read more](docs/architecture.md#radar).
+
+<a href="docs/assets/readme/radar.png"><img src="docs/assets/readme/radar.png" alt="Radar Agents panel in active order with two demo architects, their workers, and a Coordinator" width="800"></a>
+
+**To get this view**
+
+- Use a terminal Nerd Font such as JetBrainsMono Nerd Font Mono and set `variant = "font"` in Radar’s `config.toml`. Run `herdr plugin action invoke hhdebb.herdr-radar.install-font` to install the provider glyphs and map them in existing Ghostty or kitty configs. Other terminals may need explicit codepoint mapping or Radar’s patched `dist/JetBrainsMonoHerdr-Regular.ttf` font.
+- From a Herdr pane, run `node <radar-checkout>/bin/agent-view.js --active` to group sessions by recent activity.
+- Give each worker workspace an `owner` token set to its architect’s workspace ID. Use `role=architect` and `role=coordinator` on the corresponding panes. See [workspace and pane tags](docs/architecture.md#-roles).
+- In `$(herdr plugin config-dir hhdebb.herdr-radar)/config.toml`, set `group_colors = true`, `group_gap = true`, `group_headers = false`, `group_indent = 0`, and `row_label = "title"`. After editing, run `herdr plugin action invoke hhdebb.herdr-radar.state-stop`, then `herdr plugin action invoke hhdebb.herdr-radar.state-start`.
+- For the purple background and selected row, set `sidebar_bg = "#291b47"` and `active_row_bg = "#483b70"` in your own Herdr `[theme.custom]` table. If Radar already supplies that table, move it outside Radar’s managed markers first. Your table takes precedence.
+
+### How it works
+
 - [Coordinator and architects](docs/architecture.md#-roles). Talk to the Coordinator while architects split and track work.
 - [Workers](docs/workers.md). Follow agents in their own panes and worktrees as they report progress or hand off work.
 - [PR reviews](docs/pr-reviews.md). Find PRs waiting for your review, dispatch reviews, and check the evidence behind a PR.
