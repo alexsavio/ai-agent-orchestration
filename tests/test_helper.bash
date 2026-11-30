@@ -1,36 +1,21 @@
 #!/usr/bin/env bash
 # Shared fixture: tests never reach host service managers. Compatible with macOS bash 3.2.
 
-setup_fixture() {
-  FIXTURE_TMP=
+setup_file() {
+  local fixture_home="$BATS_FILE_TMPDIR/home"
+  HOME="$fixture_home" XDG_CONFIG_HOME="$fixture_home/.config" seed_installer_repos
+}
+
+seed_installer_repos() (
+  set -e -o pipefail
+  local ROOT TMP SRC ORIGIN RADAR_ORIGIN RADAR_PIN
   ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
-  TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-bats.XXXXXX") || return
-  FIXTURE_TMP=$TMP
-  HOME="$TMP/home"
-  export HOME XDG_CONFIG_HOME="$HOME/.config"
-  unset CODEX_HOME
-  BIN="$TMP/bin"
+  TMP="$BATS_FILE_TMPDIR/installer-repos"
   SRC="$TMP/source"
   ORIGIN="$TMP/origin.git"
   RADAR_ORIGIN="$TMP/radar.git"
-  mkdir -p "$HOME" "$BIN" "$SRC"
-  export LAUNCHCTL_CALLS="$TMP/launchctl.calls" SYSTEMCTL_CALLS="$TMP/systemctl.calls"
-  export ORCH_ENV=none
-  export ORCH_LAUNCHD_WAIT_TRIES=2 ORCH_LAUNCHD_WAIT_SLEEP=0
-  # Each test runs on its own copy of the service stubs, which tests rename.
-  cp -R "$BATS_SERVICE_STUB_SOURCE" "$TMP/service-stubs"
-  PATH=":$PATH:"
-  PATH=${PATH//":$BATS_SERVICE_STUB_SOURCE:"/:}
-  PATH=${PATH#:}
-  PATH=${PATH%:}
-  BATS_SERVICE_STUB_BIN="$TMP/service-stubs" BATS_SERVICE_STUB_SOURCE="$TMP/service-stubs"
-  export BATS_SERVICE_STUB_BIN BATS_SERVICE_STUB_SOURCE
-  export PATH="$BATS_SERVICE_STUB_BIN:$BIN:$PATH"
-  # Apply only inside this fixture, including repositories product code creates later.
-  export GIT_CONFIG_COUNT=3
-  export GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0
-  export GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false
-  export GIT_CONFIG_KEY_2=core.fsmonitor GIT_CONFIG_VALUE_2=false
+  mkdir -p "$HOME" "$SRC"
+  configure_fixture_git
 
   (cd "$ROOT" && tar --exclude=.git --exclude=node_modules --exclude=__pycache__ --exclude='*.pyc' -cf - .) | (cd "$SRC" && tar -xf -)
   git -C "$SRC" init -q
@@ -50,8 +35,6 @@ setup_fixture() {
   cp "$ROOT/tests/fixtures/radar-plugin.toml" "$TMP/radar-source/herdr-plugin.toml"
   git -C "$TMP/radar-source" add README.md herdr-plugin.toml
   git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm old-radar
-  RADAR_OLD=$(git -C "$TMP/radar-source" rev-parse HEAD)
-  export RADAR_OLD
   printf 'pinned radar fixture\n' >>"$TMP/radar-source/README.md"
   git -C "$TMP/radar-source" add README.md
   git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm radar
@@ -67,6 +50,59 @@ setup_fixture() {
   git -C "$SRC" add env/herdr/radar.pin
   git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm local-radar-pin
   git -C "$ORIGIN" fetch -q "$SRC" main:main
+  git -C "$SRC" repack -adq
+)
+
+configure_fixture_git() {
+  # Apply only inside this fixture, including repositories product code creates later.
+  export GIT_CONFIG_COUNT=3
+  export GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0
+  export GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false
+  export GIT_CONFIG_KEY_2=core.fsmonitor GIT_CONFIG_VALUE_2=false
+}
+
+copy_installer_repos() {
+  local dest=$1 seed="$BATS_FILE_TMPDIR/installer-repos"
+  mkdir -p "$dest" || return
+  if [ "$AO_TEST_SANDBOX" = macos ]; then
+    cp -ac "$seed"/* "$dest/" || return
+  else
+    cp -a --reflink=auto "$seed"/* "$dest/" || return
+  fi
+  git -C "$dest/source" remote set-url origin "$dest/origin.git" &&
+    git -C "$dest/radar-source" remote set-url origin "$dest/radar.git"
+}
+
+setup_fixture() {
+  FIXTURE_TMP=
+  ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-bats.XXXXXX") || return
+  FIXTURE_TMP=$TMP
+  HOME="$TMP/home"
+  export HOME XDG_CONFIG_HOME="$HOME/.config"
+  unset CODEX_HOME
+  BIN="$TMP/bin"
+  SRC="$TMP/source"
+  ORIGIN="$TMP/origin.git"
+  RADAR_ORIGIN="$TMP/radar.git"
+  mkdir -p "$HOME" "$BIN"
+  export LAUNCHCTL_CALLS="$TMP/launchctl.calls" SYSTEMCTL_CALLS="$TMP/systemctl.calls"
+  export ORCH_ENV=none
+  export ORCH_LAUNCHD_WAIT_TRIES=2 ORCH_LAUNCHD_WAIT_SLEEP=0
+  # Each test runs on its own copy of the service stubs, which tests rename.
+  cp -R "$BATS_SERVICE_STUB_SOURCE" "$TMP/service-stubs"
+  PATH=":$PATH:"
+  PATH=${PATH//":$BATS_SERVICE_STUB_SOURCE:"/:}
+  PATH=${PATH#:}
+  PATH=${PATH%:}
+  BATS_SERVICE_STUB_BIN="$TMP/service-stubs" BATS_SERVICE_STUB_SOURCE="$TMP/service-stubs"
+  export BATS_SERVICE_STUB_BIN BATS_SERVICE_STUB_SOURCE
+  export PATH="$BATS_SERVICE_STUB_BIN:$BIN:$PATH"
+  configure_fixture_git
+  export RADAR_OLD
+  copy_installer_repos "$TMP" || return
+  IFS= read -r RADAR_PIN <"$SRC/env/herdr/radar.pin" || return
+  RADAR_OLD=$(git -C "$TMP/radar-source" rev-parse HEAD~2) || return
 
   stub_gh "$BIN"
   cat >"$BIN/herdr" <<'EOF'

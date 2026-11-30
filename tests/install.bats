@@ -36,6 +36,22 @@ setup() {
   [ -L "$HOME/.claude/coordinator/watchers/watchers.py" ]
   [ -L "$HOME/.claude/coordinator/legacy-scan.sh" ]
   [ -d "$HOME/.claude/coordinator/watchers/bindings" ]
+
+  local next="$TMP/next"
+  printf 'fixture change\n' >>"$SRC/env/herdr/radar.pin"
+  git -C "$SRC" add env/herdr/radar.pin
+  git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm fixture-change
+  git -C "$SRC" push -q origin HEAD:refs/heads/fixture-change
+  [ "$(git -C "$ORIGIN" rev-parse fixture-change)" = "$(git -C "$SRC" rev-parse HEAD)" ]
+  printf 'fixture change\n' >>"$TMP/radar-source/README.md"
+
+  copy_installer_repos "$next"
+  run git -C "$next/origin.git" show-ref --verify --quiet refs/heads/fixture-change
+  [ "$status" -eq 1 ]
+  [ "$(git -C "$next/source" remote get-url origin)" = "$next/origin.git" ]
+  [ "$(git -C "$next/radar-source" remote get-url origin)" = "$next/radar.git" ]
+  git -C "$next/source" diff --exit-code
+  git -C "$next/radar-source" diff --exit-code
   [ ! -e "$HOME/.claude/coordinator/watchers/service/macos/orch.coord-watcher-context.plist" ]
   [ ! -e "$HOME/.claude/coordinator/watchers/service/linux/orch.coord-watcher-context.service" ]
 }
