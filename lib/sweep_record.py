@@ -210,8 +210,8 @@ def script_problem(record):
         return "pr must be a GitHub pull request URL"
     if record["mode"] != "agents":
         return "an orch-sweep record runs in agents mode"
-    if record["runtime"] not in ("codex", "claude"):
-        return "runtime must be codex or claude"
+    if record["runtime"] not in ("codex", "claude", "agy"):
+        return "runtime must be codex, claude or agy"
     if not isinstance(record["model"], str) or not record["model"]:
         return "model must name the agents' model"
     if record["kind"] != "full":
@@ -469,6 +469,14 @@ def codex_session_transcripts(agent_id):
     return matches
 
 
+AGY_META_TAG = re.compile(r"\n<([A-Z][A-Z0-9_]*)>")
+AGY_SUBAGENT_HEADER = re.compile(
+    r"\A(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n\n)?"
+    r"<SYSTEM_MESSAGE>\n\[Message\] timestamp=\S+ sender=([A-Za-z0-9_-]+) "
+    r"priority=\S+ content="
+)
+
+
 def agy_session_transcript(agent_id):
     """The messages of the agy conversation with this id."""
     return agy_conversation.transcript(agent_id, agy_store())
@@ -476,6 +484,102 @@ def agy_session_transcript(agent_id):
 
 def agy_store():
     return os.environ.get("AGY_CONVERSATIONS_DIR") or agy_conversation.STORE
+
+
+def agy_home():
+    return os.environ.get("AGY_HOME") or os.path.expanduser("~/.gemini/antigravity-cli")
+
+
+def agy_brain_transcript(agent_id):
+    """The full JSONL transcript of an agy conversation under AGY_HOME/brain."""
+    if not TOKEN.fullmatch(agent_id):
+        return None
+    current = Path(agy_home())
+    for part in (
+        "brain",
+        agent_id,
+        ".system_generated",
+        "logs",
+        "transcript_full.jsonl",
+    ):
+        current = current / part
+        if current.is_symlink():
+            return None
+    return str(current) if current.exists() else None
+
+
+def agy_trailing_metadata(tail):
+    """Whether tail consists solely of agy's trailing <TAG>...</TAG> metadata blocks."""
+    pos = 0
+    while pos < len(tail):
+        match = AGY_META_TAG.match(tail, pos)
+        if not match:
+            return False
+        close = f"</{match.group(1)}>"
+        end = tail.find(close, match.end())
+        if end == -1:
+            return False
+        pos = end + len(close)
+    return True
+
+
+def agy_user_request(text):
+    """Unwrap agy's <USER_REQUEST> envelope and trailing metadata blocks."""
+    if not isinstance(text, str):
+        return ""
+    if text.startswith("<USER_REQUEST>\n"):
+        rest = text[len("<USER_REQUEST>\n") :]
+        if "\n</USER_REQUEST>" in rest:
+            body, tail = rest.rsplit("\n</USER_REQUEST>", 1)
+            if agy_trailing_metadata(tail):
+                return body
+    return text
+
+
+def agy_subagent_message(text):
+    """Return (sender, body) from an agy subagent's initial SYSTEM_MESSAGE."""
+    if not isinstance(text, str) or not text.endswith("\n</SYSTEM_MESSAGE>"):
+        return None, None
+    match = AGY_SUBAGENT_HEADER.match(text)
+    if not match:
+        return None, None
+    return match.group(1), text[match.end() : -len("\n</SYSTEM_MESSAGE>")]
+
+
+def agy_manual_brief(path, swept, session, agent_id, found, kind):
+    """Why an agy brain transcript fails the manual validator brief check, else None."""
+    with open(found, encoding="utf-8") as handle:
+        rows = [json.loads(line) for line in handle if line.strip()]
+    first = next(
+        (r for r in rows if r.get("type") in ("USER_INPUT", "SYSTEM_MESSAGE")),
+        {},
+    )
+    if first.get("type") == "SYSTEM_MESSAGE" and first.get("source") == "SYSTEM":
+        sender, text = agy_subagent_message(first.get("content"))
+        if (
+            sender == session
+            and isinstance(text, str)
+            and VALIDATOR_MARKER in text
+            and swept in text
+        ):
+            return None
+        return (
+            f"{path}: {kind} {agent_id} brief must include {VALIDATOR_MARKER} "
+            f"and name {swept} from session {session}"
+        )
+    if first.get("type") == "USER_INPUT":
+        text = agy_user_request(first.get("content"))
+        if (
+            isinstance(text, str)
+            and VALIDATOR_MARKER in text
+            and swept in text
+            and re.search(rf"(?m)^session: {re.escape(session)}$", text)
+        ):
+            return None
+    return (
+        f"{path}: {kind} {agent_id} brief must include {VALIDATOR_MARKER} "
+        f"and name {swept} and the line session: {session}"
+    )
 
 
 def message_text(content):
@@ -524,6 +628,20 @@ def assistant_answer(messages, family):
                     and block.get("name") == "StructuredOutput"
                 ):
                     return block["input"]
+    elif family == "Agy":
+        for message in reversed(messages):
+            if message.get("role") != "assistant":
+                continue
+            tool_calls = message.get("tool_calls")
+            if not isinstance(tool_calls, list):
+                continue
+            for call in reversed(tool_calls):
+                if (
+                    isinstance(call, dict)
+                    and call.get("name") == "finish"
+                    and isinstance(call.get("args"), dict)
+                ):
+                    return call["args"]
     return json.loads(message_text(final.get("content")))
 
 
@@ -540,6 +658,22 @@ def standalone_evidence(found, family, swept, session, record, verified, kind):
             if row.get("sessionId") != record["_agent_id"]:
                 return "transcript session id does not match agent id"
             messages.append(row.get("message", {}))
+        elif family == "Agy":
+            row_type = row.get("type")
+            if row_type == "USER_INPUT":
+                messages.append(
+                    {"role": "user", "content": agy_user_request(row.get("content"))}
+                )
+            elif row_type == "SYSTEM_MESSAGE":
+                messages.append({"role": "user", "content": row.get("content")})
+            elif row_type == "PLANNER_RESPONSE":
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": row.get("content", ""),
+                        "tool_calls": row.get("tool_calls"),
+                    }
+                )
     brief = initial_user_message(messages)
     header = brief.splitlines()[:3]
     expected = {
@@ -618,12 +752,19 @@ def transcript_problem(
         return f"{path}: {kind} id {agent_id!r} is not a plain id"
     candidates = []
     if record is not None:
-        found = claude_session_transcript(agent_id)
-        if found:
-            candidates.append(("Claude", found, True))
-        candidates.extend(
-            ("Codex", found, True) for found in codex_session_transcripts(agent_id)
-        )
+        runtime = record["runtime"]
+        if runtime == "claude":
+            found = claude_session_transcript(agent_id)
+            if found:
+                candidates.append(("Claude", found, True))
+        elif runtime == "codex":
+            candidates.extend(
+                ("Codex", found, True) for found in codex_session_transcripts(agent_id)
+            )
+        elif runtime == "agy":
+            found = agy_brain_transcript(agent_id)
+            if found:
+                candidates.append(("Agy", found, True))
     else:
         if TOKEN.fullmatch(agent_id):
             found = claude_transcript(session, agent_id)
@@ -632,6 +773,9 @@ def transcript_problem(
         candidates.extend(
             ("Codex", found, False) for found in codex_transcripts(session, agent_id)
         )
+        brain_found = agy_brain_transcript(agent_id)
+        if brain_found:
+            candidates.append(("AgyBrain", brain_found, False))
         try:
             found = agy_session_transcript(agent_id)
         except ValueError as error:
@@ -640,15 +784,12 @@ def transcript_problem(
                 database = agy_conversation.database(agent_id, agy_store())
             except ValueError:
                 database = None
-            if database and database.exists():
+            if database and database.exists() and not brain_found:
                 return f"{path}: {kind} {agent_id} transcript cannot read: {error}"
         if found:
             candidates.append(("Agy", found, False))
     if not candidates:
-        families = "Claude or Codex subagent transcript"
-        if record is None:
-            families += " or agy conversation"
-        return f"{path}: {kind} {agent_id} is no supported {families} of session {session}; Pi and Cursor validators are unsupported"
+        return f"{path}: {kind} {agent_id} is no supported Claude or Codex subagent transcript or agy conversation of session {session}; Pi and Cursor validators are unsupported"
     committed = git("show", "-s", "--format=%ct", swept)
     if committed is None:
         return f"{path}: git cannot read the commit time of {swept}"
@@ -657,7 +798,7 @@ def transcript_problem(
         try:
             mtime = os.path.getmtime(
                 agy_conversation.database(agent_id, agy_store())
-                if family == "Agy"
+                if family == "Agy" and not persisted
                 else found
             )
             if mtime < int(committed):
@@ -681,6 +822,8 @@ def transcript_problem(
                     kind,
                 )
                 issue = f"{path}: {kind} {agent_id}: {reason}" if reason else None
+            elif family == "AgyBrain":
+                issue = agy_manual_brief(path, swept, session, agent_id, found, kind)
             else:
                 if family == "Agy":
                     first = initial_user_message(found)
