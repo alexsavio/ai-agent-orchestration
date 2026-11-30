@@ -50,9 +50,15 @@ filter bar            ← the initiative's workspace
 
 The architect confirms `tokens.owner` with `herdr workspace get <worker-id>` before it calls a dispatch done. The pulls watcher also uses the `owner` tag to route PR events.
 
-[Herdr Radar](https://github.com/combinaut/herdr-radar) reads these tags and groups workers under their architects in its Agents panel. Radar is optional; its checkout is `ORCH_RADAR_PATH`. See [`env/README.md`](../env/README.md).
-
 Workspace names stay true: `PR <n> · <job>` once a PR exists, `#<issue> · <job> (no PR yet)` before. A finished worker is closed once its report is read, it has no open work and `composer-state.py` finds nothing typed in its composer (a dim prompt suggestion is not typed). A reviewer's pane is closed with `close-pane.sh` (a workspace closes with its last pane), then its workspace with `herdr workspace close <id>` if it is still there, and its detached worktree removed (`git worktree remove <path> --force`), once its findings are dispatched. An author pane lives as long as its PR is open, because it owns the review cycle. Panes are closed with [`close-pane.sh`](../coordinator/watchers/close-pane.sh), which marks the close as on purpose so the workers watcher does not report the pane as disappeared.
+
+### Radar
+
+Radar adds agent states and workspace groups to Herdr’s Agents panel. It uses the worker workspace’s `owner` tag to group workers under their architect. The `role` tag puts the Coordinator or architect first in its group.
+
+![Herdr Radar Agents panel with demo sessions](assets/radar.png)
+
+The Herdr adapter installs Radar. Its checkout location is set by `ORCH_RADAR_PATH`. See the [Herdr adapter](../env/README.md) and the [Radar guide](https://github.com/combinaut/herdr-radar).
 
 ## 💬 Messaging
 
