@@ -433,12 +433,16 @@ p=sys.argv[1];r=json.load(open(p));r.update(pr="extra",model="extra",mode="seria
   [[ "$stderr" == *'validator ghost is no supported'* ]]
 }
 
-# agy_brain_write <id> <jsonl-lines> [root]: writes an agy transcript_full.jsonl fixture.
+# agy_brain_write <id> <jsonl-lines>: writes an agy transcript_full.jsonl fixture.
 agy_brain_write() {
-  local root=${3:-$AGY_HOME}
-  local dir="$root/brain/$1/.system_generated/logs"
+  local dir="$AGY_HOME/brain/$1/.system_generated/logs"
   mkdir -p "$dir"
   printf '%s\n' "$2" >"$dir/transcript_full.jsonl"
+}
+
+# agy_subagent_row <source> <sender>: JSONL SYSTEM_MESSAGE row for a manual agy subagent.
+agy_subagent_row() {
+  python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":sys.argv[1],"type":"SYSTEM_MESSAGE","status":"DONE","content":f"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T06:00:00Z sender={sys.argv[2]} priority=MESSAGE_PRIORITY_HIGH content=finalize-sweep validator {sys.argv[3]}\n</SYSTEM_MESSAGE>"}))' "$1" "$2" "$HEAD_SHA"
 }
 
 # agy_script_fixture [runtime]: writes a valid orch-sweep script record and its agy brain transcripts.
@@ -873,9 +877,7 @@ PY
 
 @test "a manual agy subagent brain transcript bound by sender passes" {
   local id=22222222-2222-2222-2222-222222222222
-  local row
-  row=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":f"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T06:00:00Z sender={sys.argv[1]} priority=MESSAGE_PRIORITY_HIGH content=finalize-sweep validator {sys.argv[2]}\n</SYSTEM_MESSAGE>"}))' "$SESSION" "$HEAD_SHA")
-  agy_brain_write "$id" "$row"
+  agy_brain_write "$id" "$(agy_subagent_row SYSTEM "$SESSION")"
   record 1 "[\"$id\"]"
   check
   [ "$status" -eq 0 ]
@@ -883,9 +885,7 @@ PY
 
 @test "a manual agy subagent brain transcript from another sender fails" {
   local id=22222222-2222-2222-2222-222222222222
-  local row
-  row=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":f"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T06:00:00Z sender=99999999-9999-9999-9999-999999999999 priority=MESSAGE_PRIORITY_HIGH content=finalize-sweep validator {sys.argv[1]}\n</SYSTEM_MESSAGE>"}))' "$HEAD_SHA")
-  agy_brain_write "$id" "$row"
+  agy_brain_write "$id" "$(agy_subagent_row SYSTEM 99999999-9999-9999-9999-999999999999)"
   record 1 "[\"$id\"]"
   check
   [ "$status" -eq 1 ]
@@ -894,9 +894,7 @@ PY
 
 @test "a manual agy subagent brain transcript rejects a non-SYSTEM source" {
   local id=22222222-2222-2222-2222-222222222222
-  local row
-  row=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"SYSTEM_MESSAGE","status":"DONE","content":f"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T06:00:00Z sender={sys.argv[1]} priority=MESSAGE_PRIORITY_HIGH content=finalize-sweep validator {sys.argv[2]}\n</SYSTEM_MESSAGE>"}))' "$SESSION" "$HEAD_SHA")
-  agy_brain_write "$id" "$row"
+  agy_brain_write "$id" "$(agy_subagent_row USER_EXPLICIT "$SESSION")"
   record 1 "[\"$id\"]"
   check
   [ "$status" -eq 1 ]
