@@ -18,6 +18,26 @@ printf '%s\n' "$*" >>"$HERDR_CALLS"
 SH
   chmod +x "$TMP/bin/herdr"
   ln -s "$(command -v python3)" "$TMP/bin/python3"
+  install_cursor_cli
+}
+
+install_cursor_cli() {
+  local root="$TMP/cursor-cli" ver="2026.12.01-test" real
+  mkdir -p "$root/versions/$ver"
+  real="$root/versions/$ver/cursor-agent"
+  printf '#!/bin/sh\nexit 0\n' >"$real"
+  chmod +x "$real"
+  ln -sfn "$real" "$TMP/bin/cursor-agent"
+}
+
+refuse_line() {
+  printf 'cursor-start.sh: cursor-agent is not the Cursor CLI (resolves to %s); the user runs cursor-agent update --channel cursor, then start again' "$1"
+}
+
+physical() {
+  local dir
+  dir=$(cd -P "$(dirname "$1")" && pwd -P)
+  printf '%s/%s' "$dir" "${1##*/}"
 }
 
 teardown() {
@@ -124,4 +144,46 @@ teardown() {
   run "$SCRIPT" fix-login-bug pane1 worker
   [ "$status" -eq 0 ]
   [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind cursor --pane pane1 -- --model grok-4.7-medium --trust" ]
+}
+
+@test "a cursor-agent link to a grok agent-host is refused" {
+  dest="$TMP/.grok/versions/2.0.6/agent-host-2.0.6"
+  mkdir -p "$(dirname "$dest")"
+  printf '#!/bin/sh\nexit 0\n' >"$dest"
+  chmod +x "$dest"
+  ln -sfn "$dest" "$TMP/bin/cursor-agent"
+  run "$SCRIPT" w1 pane1 worker
+  [ "$status" -eq 1 ]
+  [ "$output" = "$(refuse_line "$(physical "$dest")")" ]
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a real cursor-agent file outside versions is refused" {
+  rm -f "$TMP/bin/cursor-agent"
+  printf '#!/bin/sh\nexit 0\n' >"$TMP/bin/cursor-agent"
+  chmod +x "$TMP/bin/cursor-agent"
+  run "$SCRIPT" w1 pane1 worker
+  [ "$status" -eq 1 ]
+  [ "$output" = "$(refuse_line "$(physical "$TMP/bin/cursor-agent")")" ]
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a missing cursor-agent is refused" {
+  rm -f "$TMP/bin/cursor-agent"
+  # Keep system tools; drop the rest of PATH so a real cursor-agent cannot satisfy the check.
+  export PATH="$TMP/bin:/usr/bin:/bin"
+  run "$SCRIPT" w1 pane1 worker
+  [ "$status" -eq 1 ]
+  [ "$output" = "$(refuse_line "")" ]
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "cursor-agent through two symlinks starts" {
+  real="$TMP/cursor-cli/versions/2026.12.01-test/cursor-agent"
+  mkdir -p "$TMP/mid"
+  ln -sfn "$real" "$TMP/mid/cursor-agent"
+  ln -sfn "$TMP/mid/cursor-agent" "$TMP/bin/cursor-agent"
+  run "$SCRIPT" w1 pane1 worker
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind cursor --pane pane1 -- --model grok-4.7-medium --trust" ]
 }

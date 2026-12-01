@@ -130,6 +130,10 @@ Codex gets the same global rules and orch skills as agy.
 
 While Codex is enabled, `orch-doctor` checks the override, the skill links and that the block has one ordered marker pair. It does not check the block's content, and skips the marker check when `AGENTS.md` is your `CLAUDE.md`.
 
+## Cursor workers
+
+The launcher refuses when `cursor-agent` is not the Cursor CLI, and the user (never an agent) runs `cursor-agent update --channel cursor`.
+
 ## Gemini workers (agy)
 
 A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings, `--mode auto` and `--settings` (the session's sandbox paths and command rules, below). Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, with no other arguments; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.

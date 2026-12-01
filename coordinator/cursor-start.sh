@@ -47,4 +47,47 @@ case "$model" in "" | "<"*">") echo "$not_configured" >&2; exit 1 ;; esac
 herdr_bin=${ORCH_HERDR_BIN:-herdr}
 orch_need_cmd "$herdr_bin"
 
+# The real file its symlinks end at, in a physical folder. A relative target starts at its link's folder.
+# Do not run the binary: another vendor's CLI may open a sign-in or update itself.
+followed() {
+  local path=$1 link hops=0 dir phys
+  while [ -L "$path" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || break
+    link=$(readlink "$path") || break
+    case "$link" in
+      /*) path=$link ;;
+      *) path=$(dirname "$path")/$link ;;
+    esac
+  done
+  dir=$(dirname "$path")
+  if phys=$(cd -P "$dir" 2>/dev/null && pwd -P); then
+    dir=$phys
+  fi
+  printf '%s/%s' "$dir" "${path##*/}"
+}
+
+cursor_cli_refuse() {
+  echo "cursor-start.sh: cursor-agent is not the Cursor CLI (resolves to $1); the user runs cursor-agent update --channel cursor, then start again" >&2
+  exit 1
+}
+
+# Cursor's installer layout is <root>/versions/<version>/cursor-agent. Match that, not a vendor name.
+agent=$(command -v cursor-agent 2>/dev/null || true)
+if [ -z "$agent" ]; then
+  cursor_cli_refuse ""
+fi
+real=$(followed "$agent")
+if [ -L "$real" ]; then
+  cursor_cli_refuse "$real"
+fi
+if [ "${real##*/}" != cursor-agent ]; then
+  cursor_cli_refuse "$real"
+fi
+version_dir=${real%/*}
+versions_dir=${version_dir%/*}
+if [ "${versions_dir##*/}" != versions ]; then
+  cursor_cli_refuse "$real"
+fi
+
 exec "$herdr_bin" agent start "$name" --kind cursor --pane "$pane" -- --model "$model" ${trust[@]+"${trust[@]}"}
