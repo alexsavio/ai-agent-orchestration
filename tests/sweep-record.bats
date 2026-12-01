@@ -1048,6 +1048,7 @@ PY
   record 1 "[\"$id\"]"
   check
   [ "$status" -eq 1 ]
-  [[ "$stderr" == "ERROR: $REC: validator $id transcript cannot read: Stack overflow"* ]]
+  # 3.12 says "maximum recursion depth exceeded"; 3.14 says "Stack overflow".
+  [[ "$stderr" == "ERROR: $REC: validator $id transcript cannot read: "*"while decoding a JSON array"* ]]
   [ "$(printf '%s\n' "$stderr" | wc -l | tr -d ' ')" -eq 1 ]
 }
