@@ -34,6 +34,10 @@ refuse_line() {
   printf 'cursor-start.sh: cursor-agent is not the Cursor CLI (resolves to %s); the user runs cursor-agent update --channel cursor, then start again' "$1"
 }
 
+broken_line() {
+  printf 'cursor-start.sh: cursor-agent is not on PATH, or its link is broken or loops; the user installs or repairs the Cursor CLI, then start again'
+}
+
 physical() {
   local dir
   dir=$(cd -P "$(dirname "$1")" && pwd -P)
@@ -174,7 +178,48 @@ teardown() {
   export PATH="$TMP/bin:/usr/bin:/bin"
   run "$SCRIPT" w1 pane1 worker
   [ "$status" -eq 1 ]
-  [ "$output" = "$(refuse_line "")" ]
+  [ "$output" = "$(broken_line)" ]
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a broken readlink on a versions cursor-agent link is refused" {
+  mkdir -p "$TMP/cli/versions/v1"
+  printf '#!/bin/sh\nexit 0\n' >"$TMP/cli/versions/v1/real"
+  chmod +x "$TMP/cli/versions/v1/real"
+  ln -sfn real "$TMP/cli/versions/v1/cursor-agent"
+  ln -sfn "$TMP/cli/versions/v1/cursor-agent" "$TMP/bin/cursor-agent"
+  printf '#!/bin/sh\nexit 1\n' >"$TMP/bin/readlink"
+  chmod +x "$TMP/bin/readlink"
+  run "$SCRIPT" w1 pane1 worker
+  [ "$status" -eq 1 ]
+  [ "$output" = "$(broken_line)" ]
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a readlink that always returns cursor-agent is refused" {
+  mkdir -p "$TMP/cli/versions/v1"
+  printf '#!/bin/sh\nexit 0\n' >"$TMP/cli/versions/v1/real"
+  chmod +x "$TMP/cli/versions/v1/real"
+  ln -sfn real "$TMP/cli/versions/v1/cursor-agent"
+  ln -sfn "$TMP/cli/versions/v1/cursor-agent" "$TMP/bin/cursor-agent"
+  printf '#!/bin/sh\necho cursor-agent\n' >"$TMP/bin/readlink"
+  chmod +x "$TMP/bin/readlink"
+  # Bash clears an alarm inherited across exec. Perl stays alive, and on the
+  # alarm kills the child's process group so a removed hop cap cannot hang.
+  cat >"$TMP/bound.pl" <<'PL'
+$SIG{ALRM} = sub { kill 9, -$pid if $pid; exit 142 };
+alarm 10;
+$pid = fork;
+die "fork: $!" unless defined $pid;
+if ($pid == 0) { setpgrp(0, 0); exec @ARGV or exit 127 }
+waitpid $pid, 0;
+my $st = $?;
+if ($st & 127) { exit 128 + ($st & 127) }
+exit($st >> 8);
+PL
+  run perl "$TMP/bound.pl" "$SCRIPT" w1 pane1 worker
+  [ "$status" -eq 1 ]
+  [ "$output" = "$(broken_line)" ]
   [ ! -e "$HERDR_CALLS" ]
 }
 

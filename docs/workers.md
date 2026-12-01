@@ -132,7 +132,7 @@ While Codex is enabled, `orch-doctor` checks the override, the skill links and t
 
 ## Cursor workers
 
-The launcher refuses when `cursor-agent` is not the Cursor CLI, and the user (never an agent) runs `cursor-agent update --channel cursor`.
+The launcher refuses when `cursor-agent` is not the Cursor CLI, and the user (never an agent) runs `cursor-agent update --channel cursor`. The check reads the `cursor-agent` on the launcher's own PATH, follows its links to the physical file, and matches Cursor's install layout (`<root>/versions/<version>/cursor-agent`), not the vendor. A relocated `versions` folder linked back is refused.
 
 ## Gemini workers (agy)
 

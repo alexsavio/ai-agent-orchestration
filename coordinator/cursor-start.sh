@@ -53,7 +53,7 @@ followed() {
   local path=$1 link hops=0 dir phys
   while [ -L "$path" ]; do
     hops=$((hops + 1))
-    [ "$hops" -le 40 ] || break
+    [ "$hops" -le 40 ] || return 2
     link=$(readlink "$path") || break
     case "$link" in
       /*) path=$link ;;
@@ -72,14 +72,23 @@ cursor_cli_refuse() {
   exit 1
 }
 
-# Cursor's installer layout is <root>/versions/<version>/cursor-agent. Match that, not a vendor name.
+cursor_cli_broken() {
+  echo "cursor-start.sh: cursor-agent is not on PATH, or its link is broken or loops; the user installs or repairs the Cursor CLI, then start again" >&2
+  exit 1
+}
+
+# https://cursor.com/install (one script for Linux and macOS) installs to
+# ~/.local/share/cursor-agent/versions/<version>/ and links ~/.local/bin/cursor-agent
+# and ~/.local/bin/agent to versions/<version>/cursor-agent. Match that, not a vendor name.
 agent=$(command -v cursor-agent 2>/dev/null || true)
 if [ -z "$agent" ]; then
-  cursor_cli_refuse ""
+  cursor_cli_broken
 fi
-real=$(followed "$agent")
+if ! real=$(followed "$agent"); then
+  cursor_cli_broken
+fi
 if [ -L "$real" ]; then
-  cursor_cli_refuse "$real"
+  cursor_cli_broken
 fi
 if [ "${real##*/}" != cursor-agent ]; then
   cursor_cli_refuse "$real"
