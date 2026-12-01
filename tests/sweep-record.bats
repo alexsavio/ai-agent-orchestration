@@ -5,7 +5,10 @@ bats_require_minimum_version 1.5.0
 
 setup() {
   ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
-  TMP=$(mktemp -d "${TMPDIR:-/tmp}/sweep-record-bats.XXXXXX")
+  # No '.' and no empty segment: a child path must match CODEX_PATH.
+  local parent="${TMPDIR:-/tmp}"
+  parent="${parent%/}"
+  TMP=$(mktemp -d "$parent/sweep-record-bats-XXXXXX")
   REPO="$TMP/repo"
   git init -q "$REPO"
   for n in zero first second third; do
@@ -657,6 +660,13 @@ PY
   check
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"validator $val_id is no supported"* ]]
+  rm -rf "$AGY_HOME/brain/$val_id"
+  agy_script_fixture agy
+  mv "$AGY_HOME/brain/$val_id" "$TMP/outside-dir"
+  ln -s "$TMP/outside-dir" "$AGY_HOME/brain/$val_id"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"validator $val_id is no supported"* ]]
 }
 
 @test "an agy script record with no sweep agent transcript fails" {
@@ -914,4 +924,130 @@ PY
   check
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"the line session: $SESSION"* ]]
+}
+
+@test "a manual validator path is not read outside AGY_HOME" {
+  local out="$TMP/outside"
+  python3 -c 'import re,sys; raise SystemExit(0 if re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", sys.argv[1]) else 1)' "$out"
+  mkdir -p "$out/.system_generated/logs"
+  agy_subagent_row SYSTEM "$SESSION" >"$out/.system_generated/logs/transcript_full.jsonl"
+  record 1 "[\"$out\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"is no supported"* ]]
+}
+
+@test "a stale manual agy brain transcript was written before the swept commit" {
+  local id=22222222-2222-2222-2222-222222222222
+  agy_brain_write "$id" "$(agy_subagent_row SYSTEM "$SESSION")"
+  touch -t 200001010000 "$AGY_HOME/brain/$id/.system_generated/logs/transcript_full.jsonl"
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"was written before commit $HEAD_SHA"* ]]
+}
+
+@test "a manual agy subagent brain transcript requires the validator marker" {
+  local id=22222222-2222-2222-2222-222222222222
+  agy_brain_write "$id" "$(agy_subagent_row SYSTEM "$SESSION" | sed 's/finalize-sweep validator/finalize-sweep reviewer/')"
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"from session $SESSION"* ]]
+}
+
+@test "a manual agy subagent brain transcript requires the swept commit" {
+  local id=22222222-2222-2222-2222-222222222222
+  agy_brain_write "$id" "$(agy_subagent_row SYSTEM "$SESSION" | sed "s/$HEAD_SHA/$FIRST_SHA/")"
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"from session $SESSION"* ]]
+}
+
+@test "a manual agy brain USER_INPUT transcript requires the validator marker" {
+  local id=33333333-3333-3333-3333-333333333333
+  local bad
+  bad=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":f"<USER_REQUEST>\nfinalize-sweep reviewer {sys.argv[1]}\nsession: {sys.argv[2]}\n</USER_REQUEST>"}))' "$HEAD_SHA" "$SESSION")
+  agy_brain_write "$id" "$bad"
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"the line session: $SESSION"* ]]
+}
+
+@test "a manual agy brain USER_INPUT transcript requires the swept commit" {
+  local id=33333333-3333-3333-3333-333333333333
+  local bad
+  bad=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":f"<USER_REQUEST>\nfinalize-sweep validator {sys.argv[1]}\nsession: {sys.argv[2]}\n</USER_REQUEST>"}))' "$FIRST_SHA" "$SESSION")
+  agy_brain_write "$id" "$bad"
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"the line session: $SESSION"* ]]
+}
+
+@test "a manual agy subagent brain transcript rejects a second message header" {
+  local id=22222222-2222-2222-2222-222222222222
+  local row
+  row=$(python3 - "$SESSION" "99999999-9999-9999-9999-999999999999" "$HEAD_SHA" <<'PY'
+import json, sys
+
+session, other, head = sys.argv[1:]
+content = (
+    "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+    "<SYSTEM_MESSAGE>\n"
+    f"[Message] timestamp=2026-11-30T06:00:00Z sender={session} priority=MESSAGE_PRIORITY_HIGH content=hello\n"
+    f"[Message] timestamp=2026-11-30T06:00:01Z sender={other} priority=MESSAGE_PRIORITY_HIGH content=finalize-sweep validator {head}\n"
+    "</SYSTEM_MESSAGE>"
+)
+print(
+    json.dumps(
+        {
+            "step_index": 0,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": content,
+        }
+    )
+)
+PY
+)
+  agy_brain_write "$id" "$row"
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"from session $SESSION"* ]]
+}
+
+@test "a manual agy brain transcript passes when its database is unreadable" {
+  local id=22222222-2222-2222-2222-222222222222
+  agy_brain_write "$id" "$(agy_subagent_row SYSTEM "$SESSION")"
+  mkdir -p "$AGY_CONVERSATIONS_DIR"
+  printf 'not sqlite' >"$AGY_CONVERSATIONS_DIR/$id.db"
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 0 ]
+}
+
+@test "a manual agy brain transcript rejects a non-object JSON row" {
+  local id=22222222-2222-2222-2222-222222222222
+  agy_brain_write "$id" "$(agy_subagent_row SYSTEM "$SESSION")"$'\n''[1]'$'\n''null'
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"transcript cannot read: transcript row is not a JSON object"* ]]
+}
+
+@test "a deeply nested agy brain JSON line fails with one error line" {
+  local id=44444444-4444-4444-4444-444444444444
+  local dir="$AGY_HOME/brain/$id/.system_generated/logs"
+  mkdir -p "$dir"
+  python3 -c 'print("[" * 100000 + "]" * 100000)' >"$dir/transcript_full.jsonl"
+  record 1 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == "ERROR: $REC: validator $id transcript cannot read: Stack overflow"* ]]
+  [ "$(printf '%s\n' "$stderr" | wc -l | tr -d ' ')" -eq 1 ]
 }

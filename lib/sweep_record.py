@@ -543,13 +543,18 @@ def agy_subagent_message(text):
     match = AGY_SUBAGENT_HEADER.match(text)
     if not match:
         return None, None
-    return match.group(1), text[match.end() : -len("\n</SYSTEM_MESSAGE>")]
+    body = text[match.end() : -len("\n</SYSTEM_MESSAGE>")]
+    if "\n[Message] timestamp=" in body:
+        return None, None
+    return match.group(1), body
 
 
 def agy_manual_brief(path, swept, session, agent_id, found, kind):
     """Why an agy brain transcript fails the manual validator brief check, else None."""
     with open(found, encoding="utf-8") as handle:
         rows = [json.loads(line) for line in handle if line.strip()]
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError("transcript row is not a JSON object")
     first = next(
         (r for r in rows if r.get("type") in ("USER_INPUT", "SYSTEM_MESSAGE")),
         {},
@@ -860,7 +865,14 @@ def transcript_problem(
                     )
                     else f"{path}: {kind} {agent_id} brief must include {required}"
                 )
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            RecursionError,
+        ) as error:
             issue = f"{path}: {kind} {agent_id} transcript cannot read: {error}"
             mtime = float("-inf")
         if issue is None:
