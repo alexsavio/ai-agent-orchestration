@@ -25,6 +25,10 @@ setup() {
 
 teardown() {
   rm -rf "$TMP"
+  if [ -n "${AGY_PATH_ESCAPE:-}" ]; then
+    rm -rf "$AGY_PATH_ESCAPE"
+    unset AGY_PATH_ESCAPE
+  fi
 }
 
 # record <findings> <ids-json> [head]: writes the record file; BASE overrides its base.
@@ -933,6 +937,11 @@ PY
 
 @test "a manual validator path is not read outside AGY_HOME" {
   local out="$TMP/outside"
+  # CODEX_PATH rejects '.' and empty segments, so a dotted TMPDIR never reaches the guard.
+  if ! python3 -c 'import re,sys; raise SystemExit(0 if re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", sys.argv[1]) else 1)' "$out"; then
+    out=$(mktemp -d /tmp/sweep-record-bats-XXXXXX)
+    AGY_PATH_ESCAPE="$out"
+  fi
   python3 -c 'import re,sys; raise SystemExit(0 if re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", sys.argv[1]) else 1)' "$out"
   mkdir -p "$out/.system_generated/logs"
   agy_subagent_row SYSTEM "$SESSION" >"$out/.system_generated/logs/transcript_full.jsonl"
