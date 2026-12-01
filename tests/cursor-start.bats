@@ -183,25 +183,24 @@ teardown() {
 }
 
 @test "a broken readlink on a versions cursor-agent link is refused" {
-  mkdir -p "$TMP/cli/versions/v1"
+  mkdir -p "$TMP/cli/versions/v1" "$TMP/stub"
   printf '#!/bin/sh\nexit 0\n' >"$TMP/cli/versions/v1/real"
   chmod +x "$TMP/cli/versions/v1/real"
   ln -sfn real "$TMP/cli/versions/v1/cursor-agent"
-  ln -sfn "$TMP/cli/versions/v1/cursor-agent" "$TMP/bin/cursor-agent"
-  printf '#!/bin/sh\nexit 1\n' >"$TMP/bin/readlink"
-  chmod +x "$TMP/bin/readlink"
+  rm -f "$TMP/bin/cursor-agent"
+  printf '#!/bin/sh\nexit 1\n' >"$TMP/stub/readlink"
+  chmod +x "$TMP/stub/readlink"
+  # The version folder is on PATH, so a failed readlink leaves the symlink there.
+  # Without the symlink refusal the layout matches and herdr starts.
+  export PATH="$TMP/stub:$TMP/cli/versions/v1:$TMP/bin:/usr/bin:/bin"
   run "$SCRIPT" w1 pane1 worker
+  [ ! -e "$HERDR_CALLS" ]
   [ "$status" -eq 1 ]
   [ "$output" = "$(broken_line)" ]
-  [ ! -e "$HERDR_CALLS" ]
 }
 
 @test "a readlink that always returns cursor-agent is refused" {
-  mkdir -p "$TMP/cli/versions/v1"
-  printf '#!/bin/sh\nexit 0\n' >"$TMP/cli/versions/v1/real"
-  chmod +x "$TMP/cli/versions/v1/real"
-  ln -sfn real "$TMP/cli/versions/v1/cursor-agent"
-  ln -sfn "$TMP/cli/versions/v1/cursor-agent" "$TMP/bin/cursor-agent"
+  ln -sfn cursor-agent "$TMP/bin/cursor-agent"
   printf '#!/bin/sh\necho cursor-agent\n' >"$TMP/bin/readlink"
   chmod +x "$TMP/bin/readlink"
   # Bash clears an alarm inherited across exec. Perl stays alive, and on the
