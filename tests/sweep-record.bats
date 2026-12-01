@@ -448,6 +448,11 @@ agy_subagent_row() {
   python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":sys.argv[1],"type":"SYSTEM_MESSAGE","status":"DONE","content":f"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T06:00:00Z sender={sys.argv[2]} priority=MESSAGE_PRIORITY_HIGH content=finalize-sweep validator {sys.argv[3]}\n</SYSTEM_MESSAGE>"}))' "$1" "$2" "$HEAD_SHA"
 }
 
+# agy_user_row <body>: JSONL USER_INPUT row wrapping body in <USER_REQUEST>.
+agy_user_row() {
+  python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n"+sys.argv[1]+"\n</USER_REQUEST>"}))' "$1"
+}
+
 # agy_script_fixture [runtime]: writes a valid orch-sweep script record and its agy brain transcripts.
 agy_script_fixture() {
   local runtime=${1:-agy}
@@ -914,12 +919,12 @@ PY
 @test "a manual agy brain USER_INPUT transcript requires the exact session line" {
   local id=33333333-3333-3333-3333-333333333333
   local good bad
-  good=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":f"<USER_REQUEST>\nfinalize-sweep validator {sys.argv[1]}\nsession: {sys.argv[2]}\n</USER_REQUEST>"}))' "$HEAD_SHA" "$SESSION")
+  good=$(agy_user_row "finalize-sweep validator $HEAD_SHA"$'\n'"session: $SESSION")
   agy_brain_write "$id" "$good"
   record 1 "[\"$id\"]"
   check
   [ "$status" -eq 0 ]
-  bad=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":f"<USER_REQUEST>\nROLE: validator\nfinalize-sweep validator {sys.argv[1]}\nSweep binding: {{\"worker_session\":\"{sys.argv[2]}\"}}\n</USER_REQUEST>"}))' "$HEAD_SHA" "$SESSION")
+  bad=$(agy_user_row "ROLE: validator"$'\n'"finalize-sweep validator $HEAD_SHA"$'\n'"Sweep binding: {\"worker_session\":\"$SESSION\"}")
   agy_brain_write "$id" "$bad"
   check
   [ "$status" -eq 1 ]
@@ -968,7 +973,7 @@ PY
 @test "a manual agy brain USER_INPUT transcript requires the validator marker" {
   local id=33333333-3333-3333-3333-333333333333
   local bad
-  bad=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":f"<USER_REQUEST>\nfinalize-sweep reviewer {sys.argv[1]}\nsession: {sys.argv[2]}\n</USER_REQUEST>"}))' "$HEAD_SHA" "$SESSION")
+  bad=$(agy_user_row "finalize-sweep reviewer $HEAD_SHA"$'\n'"session: $SESSION")
   agy_brain_write "$id" "$bad"
   record 1 "[\"$id\"]"
   check
@@ -979,7 +984,7 @@ PY
 @test "a manual agy brain USER_INPUT transcript requires the swept commit" {
   local id=33333333-3333-3333-3333-333333333333
   local bad
-  bad=$(python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":f"<USER_REQUEST>\nfinalize-sweep validator {sys.argv[1]}\nsession: {sys.argv[2]}\n</USER_REQUEST>"}))' "$FIRST_SHA" "$SESSION")
+  bad=$(agy_user_row "finalize-sweep validator $FIRST_SHA"$'\n'"session: $SESSION")
   agy_brain_write "$id" "$bad"
   record 1 "[\"$id\"]"
   check

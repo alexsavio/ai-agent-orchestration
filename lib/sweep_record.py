@@ -575,8 +575,7 @@ def agy_manual_brief(path, swept, session, agent_id, found, kind):
     if first.get("type") == "USER_INPUT":
         text = agy_user_request(first.get("content"))
         if (
-            isinstance(text, str)
-            and VALIDATOR_MARKER in text
+            VALIDATOR_MARKER in text
             and swept in text
             and re.search(rf"(?m)^session: {re.escape(session)}$", text)
         ):
