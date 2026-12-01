@@ -47,7 +47,7 @@ case "$model" in "" | "<"*">") echo "$not_configured" >&2; exit 1 ;; esac
 herdr_bin=${ORCH_HERDR_BIN:-herdr}
 orch_need_cmd "$herdr_bin"
 
-# The real file its symlinks end at, in a physical folder. A relative target starts at its link's folder.
+# The real file its symlinks end at, in a physical folder.
 # Do not run the binary: another vendor's CLI may open a sign-in or update itself.
 followed() {
   local path=$1 link hops=0 dir phys
