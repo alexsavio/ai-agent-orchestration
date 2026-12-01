@@ -200,9 +200,12 @@ teardown() {
 }
 
 @test "a readlink that always returns cursor-agent is refused" {
-  ln -sfn cursor-agent "$TMP/bin/cursor-agent"
-  printf '#!/bin/sh\necho cursor-agent\n' >"$TMP/bin/readlink"
-  chmod +x "$TMP/bin/readlink"
+  mkdir -p "$TMP/stub"
+  printf '#!/bin/sh\necho cursor-agent\n' >"$TMP/stub/readlink"
+  chmod +x "$TMP/stub/readlink"
+  # Keep install_cursor_cli's link. A self-link is invisible to command -v, so
+  # the host cursor-agent was what used to reach the hop cap.
+  export PATH="$TMP/stub:$TMP/bin:/usr/bin:/bin"
   # Bash clears an alarm inherited across exec. Perl stays alive, and on the
   # alarm kills the child's process group so a removed hop cap cannot hang.
   cat >"$TMP/bound.pl" <<'PL'
