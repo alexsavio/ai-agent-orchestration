@@ -683,7 +683,14 @@ def transcript_problem(
                 issue = f"{path}: {kind} {agent_id}: {reason}" if reason else None
             else:
                 if family == "Agy":
-                    first = initial_user_message(found)
+                    first = next(
+                        (
+                            message["content"]
+                            for message in found
+                            if message["role"] in ("user", "system")
+                        ),
+                        "",
+                    )
                 else:
                     with open(found, encoding="utf-8") as handle:
                         first = next(

@@ -132,7 +132,7 @@ def protobuf_fields(data, wire_type=2):
 
 
 def transcript(identifier, store=STORE):
-    """Read agy's user and assistant messages for one conversation."""
+    """Read agy's user and assistant messages and the step-zero system message."""
     try:
         conversation = database(identifier, store)
         if conversation.is_symlink() or not conversation.is_file():
@@ -142,24 +142,28 @@ def transcript(identifier, store=STORE):
         )
         try:
             rows = connection.execute(
-                "SELECT step_payload FROM steps ORDER BY idx"
+                "SELECT idx, step_payload FROM steps ORDER BY idx"
             ).fetchall()
         finally:
             connection.close()
         messages = []
-        for (payload,) in rows:
+        for idx, payload in rows:
             for kind, body in protobuf_fields(payload):
-                if kind in (19, 20):
-                    text = dict(protobuf_fields(body)).get(2 if kind == 19 else 1)
-                    if text is not None:
-                        messages.append(
-                            {
-                                "role": "user" if kind == 19 else "assistant",
-                                "content": text.decode(),
-                            }
-                        )
+                if kind == 19:
+                    role, text_field = "user", 2
+                elif kind == 20:
+                    role, text_field = "assistant", 1
+                elif kind == 114 and idx == 0:
+                    role, text_field = "system", 1
+                else:
+                    continue
+                text = dict(protobuf_fields(body)).get(text_field)
+                if text is not None:
+                    messages.append({"role": role, "content": text.decode()})
         if not messages:
-            raise ValueError("conversation has no user or assistant messages")
+            raise ValueError(
+                "conversation has no user, assistant or initial system messages"
+            )
         return messages
     except (OSError, sqlite3.Error, UnicodeError, ValueError) as error:
         raise ValueError(f"agy conversation cannot read: {error}") from error
