@@ -198,7 +198,7 @@ No code starts until the Coordinator answers `LEGACY OK`. Other projects skip th
 - Workers do not call the `advisor` tool; architects and the Coordinator keep it. Each call re-reads the whole transcript uncached on the advisor model.
 - `/goal` is not part of the default worker brief. It is not shown to help yet; keep it for a long job whose worker is known to stop early, and write the condition for all the work you will send to that pane.
 - The goal is checked only when a turn ends. A prompt sent to a busy pane joins the running turn, so a goal set for one task is checked after all of them; once met it clears.
-- Prove the test **fails first**. Mutate one guard at a time and report which test caught it. A test that stays green under its own mutation pins nothing. Also check that every test has a kill no other test has: a test with no unique kill is a redundancy finding. Find a mutation only it catches, or merge it into the test that covers it, keeping its distinct inputs and assertions. Drop it only when it is a duplicate by the footprint skill's rule: same setup and inputs, assertions a subset of the other's. In a pure refactor, report the finding as a follow-up instead of editing the spec. A spec moved or ported in a refactor commit gets its mutation run again on the new code; a kill from the old code does not carry over.
+- Prove the test **fails first**. The author runs the mutants, one guard at a time, and tables them: per guard the exact mutation (a one-line diff or the sed/edit used), the test that turned red, and the raw failing line. A report without that table is not done. A test that stays green under its own mutation pins nothing. The reviewer only verifies the table and never mutates the reviewed tree; its rules are in [reviewer.md](references/reviewer.md). Also check that every test has a kill no other test has: a test with no unique kill is a redundancy finding. Find a mutation only it catches, or merge it into the test that covers it, keeping its distinct inputs and assertions. Drop it only when it is a duplicate by the footprint skill's rule: same setup and inputs, assertions a subset of the other's. In a pure refactor, report the finding as a follow-up instead of editing the spec. A spec moved or ported in a refactor commit gets its mutation run again on the new code; a kill from the old code does not carry over.
 - Run the linter **and** the formatter. Passing lint is not passing CI.
 - A pure refactor edits **no spec**, and the test count matches before and after.
 - **"Done" means the checks were actually run** — not that the file looks right. For anything deployable, the acceptance test is a real request against a real dependency.
@@ -252,7 +252,10 @@ Before you report a task complete, every line must hold:
 
 1. **Rendered output changed?** There is a before/after against the base branch, produced by running
    both, with the differences enumerated. "Should be identical" is not a result.
-2. **Mutation table has a kill per guard and a unique kill per test.** A mutation that *survived* is a
+2. **Mutation table has a kill per guard and a unique kill per test.** The author ran the mutants
+   and tabled them (see the guardrail above); the reviewer verifies the table without mutating the
+   reviewed tree ([reviewer.md](references/reviewer.md)). A guard with no kill: the author adds the
+   test and proves the kill. A mutation that *survived* is a
    finding — the behaviour is not covered where it now lives. Never accept it as a footnote. A test
    that no mutation turns red on its own is a redundancy finding until a mutation only it catches is
    shown; otherwise it is merged, keeping its distinct inputs and assertions, or dropped as a duplicate
