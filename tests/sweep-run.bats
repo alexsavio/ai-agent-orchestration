@@ -487,6 +487,36 @@ for line in open(sys.argv[1]):
   [ "$(field 'r["verdicts"]["FALSE"]')" -eq 4 ]
 }
 
+@test "by default the comment ends with the record, a blank line and the exact trailer" {
+  FAKE_FINDINGS=1 run_sweep
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys
+body = json.load(open(sys.argv[1]))["body"]
+assert body.endswith("\n-->\n\n*(Generated using Codex)*\n"), body[-200:]' "$TMP/posted.json"
+}
+
+@test "review.attribution_trailer false drops only the trailer and the blank line before it" {
+  FAKE_FINDINGS=1 run_sweep
+  [ "$status" -eq 0 ]
+  cp "$TMP/posted.json" "$TMP/with_line.json"
+  printf '[review]\nattribution_trailer = false\n' >"$ORCH_CONFIG"
+  rm "$TMP/posted.json"
+  FAKE_FINDINGS=1 run_sweep
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys
+sys.path.insert(0, sys.argv[1])
+import sweep_record, sweep_run
+posted = json.load(open(sys.argv[2]))["body"]
+record = json.load(open(sys.argv[3]))
+assert posted.endswith("\n-->\n"), posted[-200:]
+assert "Generated using" not in posted
+assert sweep_record.comment_record(posted) == record
+with_line = posted + "\n*(Generated using Codex)*\n"
+assert sweep_record.comment_record(with_line) == record
+sweep_run.resolved_settings = lambda: {"ORCH_REVIEW_ATTRIBUTION_TRAILER": "1"}
+assert sweep_run.fitting_body(record) == with_line' "$ROOT/lib" "$TMP/posted.json" "$TMP/record.json"
+}
+
 @test "the comment names the full head and carries the record" {
   FAKE_FINDINGS=1 run_sweep
   [ "$status" -eq 0 ]

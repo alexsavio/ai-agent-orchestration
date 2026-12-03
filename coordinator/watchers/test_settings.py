@@ -1440,6 +1440,17 @@ class ProvidersTest(SettingsTest):
             "1",
         )
 
+    def test_attribution_trailer_is_a_global_setting_that_is_on_by_default(self):
+        name = "ORCH_REVIEW_ATTRIBUTION_TRAILER"
+        self.assertEqual(self.resolve()[name], "1")
+        text = "[review]\nattribution_trailer = false\n"
+        self.assertEqual(self.resolve(text)[name], "0")
+        self.assertEqual(self.resolve(text, **{name: "1"})[name], "1")
+        root = self.repo()
+        (root / s.REPO_FILE).write_text(text)
+        with self.assertRaisesRegex(s.ConfigError, "is a global setting"):
+            s.load_repo(root, {})
+
     def test_the_repo_command_reads_the_global_file_ORCH_CONFIG_selects(self):
         root = self.repo()
         config = self.write("sel.toml", "[review]\nfinalize_comment = false\n")

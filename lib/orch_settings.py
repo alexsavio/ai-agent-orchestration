@@ -793,6 +793,13 @@ SETTINGS = [
         "After the approved findings are applied and pushed, the worker posts one PR comment with every finding. The global file sets it for every repo; a repo file overrides it",
         shared=True,
     ),
+    _g(
+        "review.attribution_trailer",
+        "ORCH_REVIEW_ATTRIBUTION_TRAILER",
+        "bool",
+        True,
+        "Sweep findings comments end with the runtime's attribution trailer; false leaves the line out",
+    ),
     _r(
         "legacy.scan",
         "ORCH_LEGACY_SCAN",

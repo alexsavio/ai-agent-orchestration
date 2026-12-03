@@ -950,9 +950,9 @@ def comment_body(record, tables=("Kept", "Dropped"), indent=1, compressed=False)
         + (f" Verdicts: {counts}." if counts else ""),
         "",
         *record_block(record, indent, compressed),
-        "",
-        TRAILERS[record["runtime"]],
     ]
+    if resolved_settings().get("ORCH_REVIEW_ATTRIBUTION_TRAILER") != "0":
+        lines += ["", TRAILERS[record["runtime"]]]
     return "\n".join(lines) + "\n"
 
 
