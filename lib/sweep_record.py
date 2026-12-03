@@ -561,12 +561,7 @@ def agy_manual_brief(path, swept, session, agent_id, found, kind):
     )
     if first.get("type") == "SYSTEM_MESSAGE" and first.get("source") == "SYSTEM":
         sender, text = agy_subagent_message(first.get("content"))
-        if (
-            sender == session
-            and isinstance(text, str)
-            and VALIDATOR_MARKER in text
-            and swept in text
-        ):
+        if sender == session and VALIDATOR_MARKER in text and swept in text:
             return None
         return (
             f"{path}: {kind} {agent_id} brief must include {VALIDATOR_MARKER} "
