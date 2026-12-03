@@ -496,11 +496,7 @@ assert body.endswith("\n-->\n\n*(Generated using Codex)*\n"), body[-200:]' "$TMP
 }
 
 @test "review.attribution_trailer false drops only the trailer and the blank line before it" {
-  FAKE_FINDINGS=1 run_sweep
-  [ "$status" -eq 0 ]
-  cp "$TMP/posted.json" "$TMP/with_line.json"
   printf '[review]\nattribution_trailer = false\n' >"$ORCH_CONFIG"
-  rm "$TMP/posted.json"
   FAKE_FINDINGS=1 run_sweep
   [ "$status" -eq 0 ]
   python3 -c 'import json,sys

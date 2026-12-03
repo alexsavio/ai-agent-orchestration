@@ -78,7 +78,6 @@ APPLIES = {
         "remote_control.architects",
         "recycle.park_idle",
         "review.finalize_comment",
-        "review.attribution_trailer",
     ),
     **_applies(
         WATCHER,
@@ -137,6 +136,7 @@ APPLIES = {
     **_applies(ALL_READERS, "heavy_slots.max", "recycle.pct"),
     "recycle.tokens": WATCHER_SESSION,
     "review.finalize_commands": SCRIPTS_AND_SESSIONS,
+    "review.attribution_trailer": SCRIPTS_AND_SESSIONS,
     "herdr.todo_pane": COORDINATOR_PANE,
     "herdr.update_popup": WATCHER_POPUP,
     "herdr.quota_popup": WATCHER_POPUP,
