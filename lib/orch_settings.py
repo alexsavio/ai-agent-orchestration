@@ -798,7 +798,7 @@ SETTINGS = [
         "ORCH_REVIEW_ATTRIBUTION_TRAILER",
         "bool",
         True,
-        "Sweep findings comments end with the runtime's attribution trailer; false leaves the line out",
+        "Sweep findings comments and dispatched review bodies end with an attribution line; false leaves it out",
     ),
     _r(
         "legacy.scan",

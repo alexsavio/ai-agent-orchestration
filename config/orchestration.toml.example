@@ -225,5 +225,5 @@ terminal_app = ""
 finalize_commands = ["/finalize-sweep"]
 # After the approved findings are applied and pushed, the worker posts one PR comment with every finding. The global file sets it for every repo; a repo file overrides it
 finalize_comment = true
-# Sweep findings comments end with the runtime's attribution trailer; false leaves the line out
+# Sweep findings comments and dispatched review bodies end with an attribution line; false leaves it out
 attribution_trailer = true

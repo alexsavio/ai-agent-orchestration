@@ -207,7 +207,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 | `pr_tabs.terminal_app` | `ORCH_PR_TABS_TERMINAL_APP` | empty | macOS app the popup's go to pane button brings to the front after focusing the Herdr pane; empty leaves the windows as they are |
 | `review.finalize_commands` | `ORCH_REVIEW_FINALIZE_COMMANDS` | `["/finalize-sweep"]` | Slash commands workers run before calling a PR done or ready, and again after every merge or rebase of the base; empty skips this step. The global file sets it for every repo; a repo file overrides it |
 | `review.finalize_comment` | `ORCH_REVIEW_FINALIZE_COMMENT` | `true` | After the approved findings are applied and pushed, the worker posts one PR comment with every finding. The global file sets it for every repo; a repo file overrides it |
-| `review.attribution_trailer` | `ORCH_REVIEW_ATTRIBUTION_TRAILER` | `true` | Sweep findings comments end with the runtime's attribution trailer; false leaves the line out |
+| `review.attribution_trailer` | `ORCH_REVIEW_ATTRIBUTION_TRAILER` | `true` | Sweep findings comments and dispatched review bodies end with an attribution line; false leaves it out |
 
 ## Repo settings
 

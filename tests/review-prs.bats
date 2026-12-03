@@ -338,6 +338,19 @@ fork_head_missing_from_pull_ref() {
   contains "$prompt" 'APPROVE|COMMENT|REQUEST_CHANGES'
 }
 
+@test "review.attribution_trailer false drops only the attribution clause from the review prompt" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  dispatch
+  default=$(cat "$TMP/review.prompt")
+  clause=', and end the body with *(Generated using Codex)* on its own line'
+  contains "$default" "when there are no inline findings$clause. APPROVE goes through"
+  rm -rf "$HOME/.cache/review-prs" "${XDG_CACHE_HOME:-$HOME/.cache}/review-prs" "$TMP/review.prompt"
+  printf '[review]\nattribution_trailer = false\n' >"$TMP/none.toml"
+  dispatch
+  [ "$(cat "$TMP/review.prompt")" = "${default/"$clause"/}" ]
+}
+
 @test "dispatch runs orch-sweep at the head in the review worktree before the prompt" {
   stub_review_tools
   : >"$TMP/none.toml"
