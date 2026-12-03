@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 
+# bats test_tags=macos
 @test "suite setup protects a file without test helpers" {
   [ "$(command -v launchctl)" = "$BATS_SERVICE_STUB_BIN/launchctl" ]
   [ "$(command -v systemctl)" = "$BATS_SERVICE_STUB_BIN/systemctl" ]
@@ -26,12 +27,15 @@ nested_first_run() {
   [ "$status" -eq 0 ]
 }
 
-@test "suite setup keeps fixture git steps off the caller's GIT_INDEX_FILE" {
+@test "suite setup keeps fixture git steps off the caller's Git index and ignore file" {
+  local config="$BATS_TEST_TMPDIR/config"
   git init -q "$BATS_TEST_TMPDIR/caller"
   printf 'caller\n' >"$BATS_TEST_TMPDIR/caller/caller.txt"
   GIT_INDEX_FILE="$BATS_TEST_TMPDIR/caller.index" git -C "$BATS_TEST_TMPDIR/caller" add caller.txt
   cp "$BATS_TEST_TMPDIR/caller.index" "$BATS_TEST_TMPDIR/caller.index.orig"
-  nested_first_run GIT_INDEX_FILE="$BATS_TEST_TMPDIR/caller.index"
+  mkdir -p "$config/git"
+  printf 'install.sh\n' >"$config/git/ignore"
+  nested_first_run GIT_INDEX_FILE="$BATS_TEST_TMPDIR/caller.index" XDG_CONFIG_HOME="$config"
   cmp "$BATS_TEST_TMPDIR/caller.index.orig" "$BATS_TEST_TMPDIR/caller.index"
   [ "$status" -eq 0 ]
 }

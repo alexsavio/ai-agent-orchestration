@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bash policy hook. Parses shell words; never executes the input.
-Broad-read config errors deny the read; unrelated errors fail open.
+Broad-read config errors deny the read. Evaluation errors fail open by default.
 Not a shell interpreter: dynamic variables, aliases and arbitrary shell wrappers
 are intentionally outside coverage. Git probes are read-only and time-bounded.
 """
@@ -17,6 +17,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+STRICT_ERRORS = "--strict-errors" in sys.argv[1:]
 
 PUSH_REASON = "Never push to main/master; open a PR (see .ai/git-workflow.md)."
 ATTR_REASON = "No AI attribution in commits, PR titles or PR bodies (global + .ai/git-workflow.md); remove the trailer and retry."
@@ -103,7 +105,7 @@ BAD_ATTR = re.compile(
 )
 
 
-def log_failure(exc, command=None, kind="fail-open"):
+def log_failure(exc, command, kind):
     try:
         line = f"{datetime.datetime.now().astimezone().isoformat(timespec='seconds')} guard-bash {kind}: {type(exc).__name__}: {exc}"
         if isinstance(command, str):
@@ -112,6 +114,12 @@ def log_failure(exc, command=None, kind="fail-open"):
             f.write(line.replace("\n", " ") + "\n")
     except Exception:
         pass
+
+
+def report_scan_error(exc, raw):
+    log_failure(exc, raw, "scan-error")
+    if STRICT_ERRORS:
+        raise RuntimeError("script scan failed") from exc
 
 
 def git_read(cwd, opts, *args):
@@ -1361,7 +1369,7 @@ def guard_script_kill(raw, cwd, disabled):
     except ValueError:
         return None
     except Exception as exc:
-        log_failure(exc, raw, "scan-error")
+        report_scan_error(exc, raw)
         return None
     state = {
         "left": SCRIPT_SCAN_BUDGET,
@@ -1378,7 +1386,7 @@ def guard_script_kill(raw, cwd, disabled):
         log_failure(exc, raw, "scan-budget")
         return "script scan budget exhausted with shell code left unchecked; split the command into smaller scripts."
     except Exception as exc:
-        log_failure(exc, raw, "scan-error")
+        report_scan_error(exc, raw)
     return None
 
 
@@ -2435,6 +2443,8 @@ def evaluate_words(words, where, command, disabled, pipeline):
 
 
 def evaluate(command, cwd, disabled=()):
+    if command.strip() == "agy -p /usage --output-format json":
+        return None
     try:
         normalized_command = re.sub(r"\\\n[ \t]*", "", command)
         if "guard_memory" not in disabled and "guard_broad_kill" not in disabled:
@@ -2490,8 +2500,8 @@ def main():
             raise ValueError("invalid hook input")
         reason = evaluate(command, cwd)
     except Exception as exc:
-        log_failure(exc, command)
-        return 0
+        log_failure(exc, command, "fail-closed" if STRICT_ERRORS else "fail-open")
+        return 1 if STRICT_ERRORS else 0
     if reason:
         print(reason, file=sys.stderr)
         return 2

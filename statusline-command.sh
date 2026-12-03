@@ -20,10 +20,18 @@ if [ -n "$session_id" ] && [ -n "$tokens" ]; then
     || echo "statusline: cannot write $HOME/.claude/context-usage/$session_id.tokens" >&2
 fi
 
-# Usage sensor: model id, session cost and the 7-day limit, only the fields the input has (never a 0 for a missing one).
-# cost.total_cost_usd is cumulative within a session id; /clear starts a new id. Written atomically: temp file in the same dir, then mv.
+# The usage sensor stores reported limits and cumulative session cost.
 if [ -n "$session_id" ]; then
-  usage=$(echo "$input" | jq -c '{model: .model.id, cost_usd: .cost.total_cost_usd, seven_day_pct: .rate_limits.seven_day.used_percentage, seven_day_resets_at: .rate_limits.seven_day.resets_at} | with_entries(select(.value != null))' 2>/dev/null)
+  usage=$(echo "$input" | jq -c '{
+    model: .model.id,
+    cost_usd: .cost.total_cost_usd,
+    seven_day_pct: .rate_limits.seven_day.used_percentage,
+    seven_day_resets_at: .rate_limits.seven_day.resets_at,
+    five_hour_pct: .rate_limits.five_hour.used_percentage,
+    five_hour_resets_at: .rate_limits.five_hour.resets_at,
+    spend_limit_pct: .rate_limits.spend_limit.used_percentage,
+    spend_limit_resets_at: .rate_limits.spend_limit.resets_at
+  } | with_entries(select(.value != null))' 2>/dev/null)
   if [ -n "$usage" ] && [ "$usage" != "{}" ]; then
     tmp=
     { mkdir -p "$HOME/.claude/context-usage" && tmp=$(mktemp "$HOME/.claude/context-usage/.$session_id.usage.XXXXXX") \

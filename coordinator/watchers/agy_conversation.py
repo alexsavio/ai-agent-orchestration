@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -100,8 +101,8 @@ def conversation_data(database):
         connection.close()
 
 
-def protobuf_fields(data):
-    """Yield length-delimited protobuf fields from one message."""
+def protobuf_fields(data, wire_type=2):
+    """Yield varints (wire type 0) or length-delimited fields (wire type 2)."""
     if not isinstance(data, bytes):
         raise ValueError("step payload is not a blob")
     offset = 0
@@ -109,7 +110,9 @@ def protobuf_fields(data):
         key, offset = varint(data, offset)
         wire = key & 7
         if wire == 0:
-            _, offset = varint(data, offset)
+            value, offset = varint(data, offset)
+            if wire_type == 0:
+                yield key >> 3, value
         elif wire == 1:
             offset += 8
         elif wire == 2:
@@ -117,7 +120,8 @@ def protobuf_fields(data):
             end = offset + length
             if end > len(data):
                 raise ValueError("truncated protobuf field")
-            yield key >> 3, data[offset:end]
+            if wire_type == 2:
+                yield key >> 3, data[offset:end]
             offset = end
         elif wire == 5:
             offset += 4
@@ -128,7 +132,7 @@ def protobuf_fields(data):
 
 
 def transcript(identifier, store=STORE):
-    """Read agy's user and assistant messages for one conversation."""
+    """Read agy's user and assistant messages and the step-zero system message."""
     try:
         conversation = database(identifier, store)
         if conversation.is_symlink() or not conversation.is_file():
@@ -138,35 +142,41 @@ def transcript(identifier, store=STORE):
         )
         try:
             rows = connection.execute(
-                "SELECT step_payload FROM steps ORDER BY idx"
+                "SELECT idx, step_payload FROM steps ORDER BY idx"
             ).fetchall()
         finally:
             connection.close()
         messages = []
-        for (payload,) in rows:
+        for idx, payload in rows:
             for kind, body in protobuf_fields(payload):
-                if kind in (19, 20):
-                    text = dict(protobuf_fields(body)).get(2 if kind == 19 else 1)
-                    if text is not None:
-                        messages.append(
-                            {
-                                "role": "user" if kind == 19 else "assistant",
-                                "content": text.decode(),
-                            }
-                        )
+                if kind == 19:
+                    role, text_field = "user", 2
+                elif kind == 20:
+                    role, text_field = "assistant", 1
+                elif kind == 114 and idx == 0:
+                    role, text_field = "system", 1
+                else:
+                    continue
+                text = dict(protobuf_fields(body)).get(text_field)
+                if text is not None:
+                    messages.append({"role": role, "content": text.decode()})
         if not messages:
-            raise ValueError("conversation has no user or assistant messages")
+            raise ValueError(
+                "conversation has no user, assistant or initial system messages"
+            )
         return messages
     except (OSError, sqlite3.Error, UnicodeError, ValueError) as error:
         raise ValueError(f"agy conversation cannot read: {error}") from error
 
 
-def resolve(folder, store=STORE):
+def resolve(folder, store=STORE, *, deadline=None):
     """Return the sole agy conversation for ``folder``, or ``None`` when unsure."""
     try:
         paths = workspace_paths(folder)
         matches = []
         for database in Path(store).glob("*.db"):
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
             if database.is_symlink():
                 continue
             try:
@@ -176,6 +186,8 @@ def resolve(folder, store=STORE):
                     for data in conversation_data(database)
                 ):
                     matches.append(identifier)
+                    if len(matches) > 1:
+                        return None
             except (OSError, sqlite3.Error, TooDeep, TypeError, ValueError):
                 return None
         return matches[0] if len(matches) == 1 else None

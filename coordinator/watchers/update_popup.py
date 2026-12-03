@@ -336,9 +336,9 @@ def own_popup_open(own_paths):
 def other_popup_candidates(own_paths):
     seen = set(own_paths)
     for own_path in own_paths:
-        suffix = own_path.name.removeprefix(STEM)
+        suffix = own_path.name.removeprefix(todo_popup.STEM)
         patterns = [(own_path.parent, f"*-popup{suffix}")]
-        if own_path.parent.name == PLUGIN:
+        if own_path.parent.name == todo_popup.PLUGIN:
             patterns.append((own_path.parent.parent, f"*/*-popup{suffix}"))
         for base, pattern in patterns:
             if not base.is_dir():
@@ -366,12 +366,12 @@ def other_popup_open(own_paths):
     )
 
 
-def open_if_free(environ=None):
+def open_if_free(environ=None, *, configure=configure_popup):
     env = dict(os.environ if environ is None else environ)
     with contextlib.ExitStack() as stack:
         if environ is not None:
             stack.enter_context(_patched_environ(env))
-        configure_popup()
+        configure()
         own_paths = todo_popup.pidfiles()
         path = todo_popup.pidfile()
         with path.with_suffix(".lock").open("a") as lock:
@@ -390,11 +390,11 @@ def open_if_free(environ=None):
                 "pane",
                 "open",
                 "--plugin",
-                PLUGIN,
+                todo_popup.PLUGIN,
                 "--entrypoint",
                 "view",
                 "--env",
-                f"{TOKEN_ENV}={token}",
+                f"{todo_popup.TOKEN_ENV}={token}",
             ]
             opened_at = time.time()
             while True:
@@ -476,20 +476,27 @@ def watch_pass(environ=None, now=None, check_interval=CHECK_INTERVAL_S):
     with state_lock(env) as path:
         data = read_state(path)
         checked_at = data.get("checked_at")
+        current_range = data.get("current_range")
         need_fetch = not isinstance(checked_at, (int, float)) or (
             now - checked_at >= check_interval
         )
     if need_fetch:
         fetched = update_check.inspect_clone(
-            clone, fetch=True, shown=update_check.POPUP_SHOWN
+            clone,
+            fetch=True,
+            shown=update_check.POPUP_SHOWN,
+            current_range=current_range,
+            environ=env,
         )
         with state_lock(env) as path:
             data = read_state(path)
             data["checked_at"] = now
             if fetched["offer"]:
-                data["available_sha"] = fetched["upstream_sha"]
+                data["available_sha"] = fetched["update_sha"]
+                data.pop("current_range", None)
             elif fetched["current"]:
                 data["available_sha"] = ""
+                data["current_range"] = fetched["current_range"]
                 question_remind.remind_path(path).unlink(missing_ok=True)
             write_state(path, data)
     with state_lock(env) as path:
@@ -498,17 +505,18 @@ def watch_pass(environ=None, now=None, check_interval=CHECK_INTERVAL_S):
     if not available:
         return
     local = update_check.inspect_clone(
-        clone, fetch=False, shown=update_check.POPUP_SHOWN
+        clone, fetch=False, shown=update_check.POPUP_SHOWN, environ=env
     )
     if not local["offer"]:
         if local["current"]:
             with state_lock(env) as path:
                 data = read_state(path)
                 data["available_sha"] = ""
+                data["current_range"] = local["current_range"]
                 write_state(path, data)
                 question_remind.remind_path(path).unlink(missing_ok=True)
         return
-    available = local["upstream_sha"]
+    available = local["update_sha"]
     with state_lock(env) as path:
         data = read_state(path)
         if data.get("available_sha") != available:

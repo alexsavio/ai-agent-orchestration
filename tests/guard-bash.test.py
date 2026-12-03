@@ -2,11 +2,13 @@
 """Policy integration tests plus in-memory mutation checks for guard-bash."""
 
 import importlib.util
+import io
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -46,7 +48,51 @@ def hook(command, cwd, timeout=20):
         return subprocess.CompletedProcess(HOOK, "timeout", "", "guard timed out")
 
 
+class CaseTimeout(BaseException):
+    pass
+
+
+def hook_in_process(command, cwd, timeout=20):
+    payload = json.dumps(
+        {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}
+    )
+    stdin = io.StringIO(payload)
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    saved_stdin, saved_stdout, saved_stderr = sys.stdin, sys.stdout, sys.stderr
+    saved_path = list(sys.path)
+    guard.shell_tokens.cache_clear()
+    guard.attribution_scan_text.cache_clear()
+
+    def on_timeout(signum, frame):
+        raise CaseTimeout
+
+    previous_handler = signal.signal(signal.SIGALRM, on_timeout)
+    try:
+        sys.stdin, sys.stdout, sys.stderr = stdin, stdout, stderr
+        signal.setitimer(signal.ITIMER_REAL, timeout)
+        returncode = guard.main()
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except CaseTimeout:
+        return subprocess.CompletedProcess(HOOK, "timeout", "", "guard timed out")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
+        sys.stdin, sys.stdout, sys.stderr = saved_stdin, saved_stdout, saved_stderr
+        sys.path[:] = saved_path
+    return subprocess.CompletedProcess(
+        HOOK, returncode, stdout.getvalue(), stderr.getvalue()
+    )
+
+
 def check_installer(repo, root, push_cwd):
+    def installer_copy(name):
+        folder = root / f"{name}-repo"
+        shutil.copytree(repo, folder, ignore=shutil.ignore_patterns(".git"))
+        git(folder, "init", "-q")
+        git(folder, "add", "--", "coordinator")
+        return folder
+
     home = root / "install-home"
     bindir = root / "install-bin"
     home.mkdir()
@@ -308,8 +354,7 @@ def check_installer(repo, root, push_cwd):
     )
     assert protected.returncode == 2, (protected.returncode, protected.stderr)
 
-    broken_repo = root / "broken-repo"
-    shutil.copytree(repo, broken_repo, ignore=shutil.ignore_patterns(".git"))
+    broken_repo = installer_copy("broken")
     (broken_repo / "hooks/guard-bash.py").write_text("import sys\nsys.exit(0)\n")
     broken_home = root / "broken-home"
     broken_home.mkdir()
@@ -329,8 +374,7 @@ def check_installer(repo, root, push_cwd):
         ("silent-deny", "import sys\nsys.exit(2)\n"),
         ("missing", None),
     ]:
-        bad_repo = root / (name + "-repo")
-        shutil.copytree(repo, bad_repo, ignore=shutil.ignore_patterns(".git"))
+        bad_repo = installer_copy(name)
         if guard_source is None:
             (bad_repo / "hooks/guard-bash.py").unlink()
         else:
@@ -3232,6 +3276,11 @@ pkill -f vite
     for name, command in [
         ("bare agy", "agy"),
         ("agy with a prompt", "agy -p hi"),
+        (
+            "agy quota with an extra flag",
+            "agy -p /usage --output-format json --model m",
+        ),
+        ("agy quota through xargs", "xargs agy -p /usage --output-format json"),
         ("agy with a model", "agy --model m --mode auto"),
         ("agy by path", "/opt/bin/agy --model m"),
         ("agy wrapped", "env FOO=1 agy --model m"),
@@ -3354,6 +3403,7 @@ pkill -f vite
         "agy -h",
         "agy help",
         "agy models",
+        "agy -p /usage --output-format json",
         "/opt/bin/agy models",
         "herdr pane run w1:p2 'agy --version'",
         "herdr agent prompt w 'use agy for this'",
@@ -3806,7 +3856,7 @@ pkill -f vite
         case(name, command)
     failed = []
     for name, command, deny, cwd in cases:
-        result = hook(command, cwd)
+        result = hook_in_process(command, cwd)
         expected = 2 if deny else 0
         if result.returncode != expected:
             failed.append(name)
@@ -3849,6 +3899,45 @@ pkill -f vite
         print(
             f"Mutation: disable {disabled} -> {len(caught)} test failures; witness: {witness}"
         )
+    saved_streams = (sys.stdin, sys.stdout, sys.stderr)
+    saved_path = list(sys.path)
+    saved_alarm = signal.getsignal(signal.SIGALRM)
+    with patch.object(guard, "evaluate", side_effect=lambda *args: time.sleep(1)):
+        timed_out = hook_in_process("git status", repo, timeout=0.05)
+    assert (
+        timed_out.returncode == "timeout" and timed_out.stderr == "guard timed out"
+    ), timed_out
+    assert (sys.stdin, sys.stdout, sys.stderr) == saved_streams
+    assert sys.path == saved_path
+    assert signal.getsignal(signal.SIGALRM) is saved_alarm
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+    after_timeout = hook_in_process("git status", repo)
+    assert after_timeout.returncode == 0 and not after_timeout.stderr
+    cli_allow = hook("git status", repo)
+    assert cli_allow.returncode == 0 and not cli_allow.stdout and not cli_allow.stderr
+    cli_deny = hook("git push origin main", repo)
+    assert (
+        cli_deny.returncode == 2
+        and not cli_deny.stdout
+        and cli_deny.stderr.strip() == guard.PUSH_REASON
+    ), (cli_deny.returncode, cli_deny.stdout, cli_deny.stderr)
+    cli_other_tool = subprocess.run(
+        [sys.executable, str(HOOK)],
+        input=json.dumps(
+            {
+                "tool_name": "Read",
+                "cwd": str(repo),
+                "tool_input": {"command": "git push origin main"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert (
+        cli_other_tool.returncode == 0
+        and not cli_other_tool.stdout
+        and not cli_other_tool.stderr
+    )
     for bad in (
         "{",
         "{}",

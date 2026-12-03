@@ -113,10 +113,14 @@ class UpdatePopupTest(IsolatedTestCase):
             text=True,
         ).stdout.strip()
 
-    def commit(self, *subjects):
+    def commit(self, *subjects, path="lib/test-fixture.py"):
+        file = self.origin / path
+        file.parent.mkdir(parents=True, exist_ok=True)
         sha = ""
         for subject in subjects:
-            self.git(self.origin, "commit", "-q", "--allow-empty", "-m", subject)
+            file.write_text(subject + "\n")
+            self.git(self.origin, "add", "--", path)
+            self.git(self.origin, "commit", "-q", "-m", subject)
             sha = self.git(self.origin, "rev-parse", "HEAD")
         return sha
 
@@ -144,6 +148,124 @@ class UpdatePopupTest(IsolatedTestCase):
 
     def frame(self):
         return SGR.sub("", self.out.getvalue().split("\033[2J")[-1])
+
+    def test_repo_only_commits_do_not_open_the_popup(self):
+        now = 1_700_000_000.0
+        with (
+            patch.object(update_popup, "popup_state", return_value="free"),
+            patch.object(update_popup, "doctor_advice", return_value={}) as doctor,
+            patch.object(update_popup, "open_if_free") as opener,
+        ):
+            for path in (
+                ".github/workflows/check.yml",
+                "docs/guide.md",
+                "README.md",
+                "CHANGELOG.md",
+                "tests/install.bats",
+                "coordinator/watchers/test_example.py",
+                "scripts/ci/setup.sh",
+            ):
+                with self.subTest(path=path):
+                    self.commit(path, path=path)
+                    update_popup.watch_pass(self.env, now=now)
+                    doctor.assert_not_called()
+                    opener.assert_not_called()
+                    now += update_popup.CHECK_INTERVAL_S
+            with patch.object(update_check, "installed_changes") as classify:
+                update_popup.watch_pass(self.env, now=now)
+                classify.assert_not_called()
+        self.assertIn(update_check.CURRENT, self.make_app().updates.lines)
+
+    def test_mixed_range_counts_only_installed_changes_and_keeps_the_offer_identity(
+        self,
+    ):
+        self.commit("docs only", path="docs/guide.md")
+        self.commit("settings change", path="lib/orch_settings.py")
+        self.commit("tests only", path="tests/install.bats")
+        skill = self.commit("skill instructions", path="skills/sample/SKILL.md")
+        self.commit("CI only", path=".github/workflows/check.yml")
+
+        app = self.make_app()
+        self.assertEqual(app.updates.update_sha, skill)
+        self.assertEqual(
+            app.updates.lines,
+            [
+                "New version: 2 new changes",
+                "",
+                "- skill instructions",
+                "- settings change",
+            ],
+        )
+
+    def test_merging_docs_does_not_count_as_an_installed_change(self):
+        self.git(self.origin, "switch", "-q", "-c", "docs")
+        self.commit("docs only", path="docs/guide.md")
+        self.git(self.origin, "switch", "-q", "main")
+        feature = self.commit("feature")
+        self.git(self.origin, "merge", "-qm", "merge docs", "docs")
+
+        info = update_check.inspect_clone(self.clone)
+        self.assertEqual(info["update_sha"], feature)
+        self.assertEqual(info["count"], 1)
+        self.assertEqual(info["subjects"], ["feature"])
+
+    def test_merging_docs_synced_with_installed_main_does_not_offer_an_update(self):
+        self.git(self.origin, "branch", "docs")
+        self.commit("installed feature")
+        self.git(self.clone, "pull", "-q", "--ff-only")
+        self.git(self.origin, "switch", "-q", "docs")
+        self.commit("docs only", path="docs/guide.md")
+        self.git(self.origin, "merge", "--no-ff", "-qm", "sync main into docs", "main")
+        self.git(self.origin, "switch", "-q", "main")
+        self.git(self.origin, "merge", "--no-ff", "-qm", "merge docs", "docs")
+
+        self.assertFalse(update_check.inspect_clone(self.clone)["offer"])
+
+    def test_signed_commit_is_listed_when_git_shows_signatures(self):
+        key = self.root / "git-signing"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+            check=True,
+        )
+        self.git(self.origin, "config", "gpg.format", "ssh")
+        self.git(self.origin, "config", "user.signingKey", str(key))
+        self.git(self.origin, "config", "commit.gpgSign", "true")
+        self.commit("signed change")
+        self.git(self.clone, "fetch", "-q", "origin")
+        signers = self.root / "allowed-signers"
+        signers.write_text("t@example.invalid " + key.with_suffix(".pub").read_text())
+        self.git(self.clone, "config", "gpg.format", "ssh")
+        self.git(self.clone, "config", "gpg.ssh.allowedSignersFile", str(signers))
+        self.git(self.clone, "config", "log.showSignature", "true")
+
+        self.assertIn("- signed change", self.make_app().updates.lines)
+
+    def test_chrome_only_commit_requires_the_installed_launcher(self):
+        self.commit("chrome change", path="chrome/pr-tabs/extension/manifest.json")
+        self.commit("chrome tests", path="chrome/pr-tabs/test/example.test.ts")
+        now = 1_700_000_000.0
+        with (
+            patch.object(update_popup, "popup_state", return_value="free"),
+            patch.object(update_popup, "doctor_advice", return_value={}),
+            patch.object(
+                update_popup, "open_if_free", return_value=update_popup.OPENED
+            ) as opener,
+        ):
+            update_popup.watch_pass(self.env, now=now)
+            opener.assert_not_called()
+            self.assertIn(update_check.CURRENT, self.make_app().updates.lines)
+
+            launcher = self.home / ".claude/chrome-pr-tabs/pr-tabs-host"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text("#!/bin/sh\n")
+            launcher.chmod(0o755)
+
+            update_popup.watch_pass(self.env, now=now + update_popup.CHECK_INTERVAL_S)
+            opener.assert_called_once()
+            self.assertEqual(
+                self.make_app().updates.lines,
+                ["New version: 1 new change", "", "- chrome change"],
+            )
 
     def test_popup_shows_changes_truncation_and_advisor_items(self):
         self.commit(*(f"change {n}" for n in range(7)))
@@ -173,6 +295,16 @@ class UpdatePopupTest(IsolatedTestCase):
         self.assertIn("Tool updates (included in Update now):", rendered)
         self.assertIn("- codex: 0.9.0 → 0.10.0", rendered)
         self.assertIn("  $ brew upgrade --cask codex", rendered)
+
+    def test_the_tool_log_shows_under_the_step_list(self):
+        app = self.make_app()
+        app.folder.mkdir(parents=True, exist_ok=True)
+        (app.folder / "updates.log").write_text("tool output line\n")
+        app.updates.ran = True
+        app.updates.lines = [update_check.UPDATING_TOOLS, "", "done     Link files"]
+        app.tick()
+        self.assertIn("done     Link files", self.frame())
+        self.assertIn("tool output line", self.frame())
 
     def test_update_now_runs_orchestrator_update_and_tool_batch_together(self):
         target = self.commit("ship popup")
@@ -260,8 +392,11 @@ class UpdatePopupTest(IsolatedTestCase):
         ):
             update_popup.watch_pass(self.env, now=now + 1000)
             self.assertEqual(opens, [])
-            second = self.commit("second update")
+            self.commit("docs after dismissal", path="docs/guide.md")
             update_popup.watch_pass(self.env, now=now + 2000)
+            self.assertEqual(opens, [])
+            second = self.commit("second update")
+            update_popup.watch_pass(self.env, now=now + 3000)
         self.assertEqual(len(opens), 1)
         self.assertEqual(
             update_popup.read_state(update_popup.state_path(self.env))["shown_sha"],
@@ -416,9 +551,9 @@ class UpdatePopupTest(IsolatedTestCase):
         calls = []
         real = update_check.inspect_clone
 
-        def spy(repo, runs=None, fetch=True, shown=update_check.SHOWN):
+        def spy(repo, runs=None, fetch=True, shown=update_check.SHOWN, **kwargs):
             calls.append(fetch)
-            return real(repo, runs=runs, fetch=fetch, shown=shown)
+            return real(repo, runs=runs, fetch=fetch, shown=shown, **kwargs)
 
         now = 1_700_000_000.0
         with patch.object(update_check, "inspect_clone", side_effect=spy):
@@ -442,6 +577,8 @@ class UpdatePopupTest(IsolatedTestCase):
     def test_successful_popup_update_appends_version_line_to_notes_md(self):
         self.git(self.origin, "tag", "v1.3.0")
         self.commit("feat one", "feat two")
+        self.commit("CI only", path=".github/workflows/check.yml")
+        self.commit("chrome change", path="chrome/pr-tabs/host/pr_tabs_host.py")
         self.git(self.clone, "fetch", "-q", "--tags", "origin")
         notes = self.home / ".claude/coordinator/notes.md"
         notes.parent.mkdir(parents=True)
@@ -455,7 +592,7 @@ class UpdatePopupTest(IsolatedTestCase):
         self.assertEqual(len(lines), 2)
         self.assertRegex(
             lines[1],
-            r"^- \d{4}-\d\d-\d\d \d\d:\d\d: orch updated to v1\.3\.0-2-g[0-9a-f]+: 2 changes$",
+            r"^- \d{4}-\d\d-\d\d \d\d:\d\d: orch updated to v1\.3\.0-4-g[0-9a-f]+: 2 changes$",
         )
 
     def test_successful_popup_update_sends_same_line_to_coordinator_binding(self):
@@ -536,10 +673,10 @@ class UpdatePopupTest(IsolatedTestCase):
         fetches = []
         real_inspect = update_check.inspect_clone
 
-        def spy(repo, runs=None, fetch=True, shown=update_check.SHOWN):
+        def spy(repo, runs=None, fetch=True, shown=update_check.SHOWN, **kwargs):
             if fetch:
                 fetches.append(True)
-            return real_inspect(repo, runs=runs, fetch=fetch, shown=shown)
+            return real_inspect(repo, runs=runs, fetch=fetch, shown=shown, **kwargs)
 
         with (
             patch.object(update_check, "inspect_clone", side_effect=spy),
@@ -584,7 +721,7 @@ class UpdatePopupTest(IsolatedTestCase):
     def test_git_timeout_while_recording_update_note_keeps_update_green_and_runs_tools(
         self,
     ):
-        for failing_subcmd in ("describe", "rev-list"):
+        for failing_subcmd in ("describe", "log"):
             with self.subTest(failing_subcmd=failing_subcmd):
                 target = self.commit(f"ship {failing_subcmd}")
                 marker = self.root / f"tool-{failing_subcmd}.txt"
@@ -773,7 +910,8 @@ class UpdatePopupTest(IsolatedTestCase):
         self.git(origin_b, "add", "install.sh")
         self.git(origin_b, "commit", "-qm", "init-b")
         self.git(self.root, "clone", "-q", str(origin_b), str(clone_b))
-        self.git(origin_b, "commit", "-q", "--allow-empty", "-m", "upgrade-b")
+        stub.write_text(INSTALL_STUB + "# upgrade-b\n")
+        self.git(origin_b, "commit", "-qam", "upgrade-b")
         self.git(clone_b, "fetch", "-q", "origin")
 
         self.out = io.StringIO()

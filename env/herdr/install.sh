@@ -248,7 +248,7 @@ env_install() {
   install_popups
 }
 
-# popup_select <todo|settings|update>: sets the popup the functions below work on.
+# popup_select <todo|settings|usage|update|quota>: sets the popup the functions below work on.
 popup_select() {
   case "$1" in
     todo)
@@ -259,9 +259,17 @@ popup_select() {
       POPUP_NAME="settings" POPUP_ID="combinaut.settings" POPUP_DIR=settings-plugin POPUP_KEY="prefix+shift+s"
       POPUP_DESCRIPTION="orchestration settings" POPUP_SETTING=ORCH_HERDR_SETTINGS_POPUP
       ;;
+    usage)
+      POPUP_NAME="AI usage" POPUP_ID="combinaut.usage" POPUP_DIR=usage-plugin POPUP_KEY="prefix+shift+u"
+      POPUP_DESCRIPTION="AI usage" POPUP_SETTING=ORCH_HERDR_USAGE_POPUP
+      ;;
     update)
       POPUP_NAME="update" POPUP_ID="combinaut.update" POPUP_DIR=update-plugin POPUP_KEY=""
       POPUP_DESCRIPTION="orchestrator updates" POPUP_SETTING=ORCH_HERDR_UPDATE_POPUP
+      ;;
+    quota)
+      POPUP_NAME="quota alert" POPUP_ID="combinaut.quota" POPUP_DIR=quota-plugin POPUP_KEY=""
+      POPUP_DESCRIPTION="AI quota alerts" POPUP_SETTING=ORCH_HERDR_QUOTA_POPUP
       ;;
   esac
   KEY_START="# >>> ai-agent-orchestration $POPUP_NAME key (managed by install.sh; edits inside are replaced)"
@@ -283,12 +291,12 @@ popup_key_markers_ok() {
   ' "$1"
 }
 
-# popup_config_check: ends the install, before either popup's plugin or key block changes, when a popup's key block markers are unpaired.
+# popup_config_check: rejects unpaired key markers before changing any popup.
 popup_config_check() {
   local target name
   target=$(resolve_link_path "$(herdr_config_file)") || die "cannot resolve $(herdr_config_file)"
   [ -f "$target" ] || return 0
-  for name in todo settings; do
+  for name in todo settings usage; do
     popup_select "$name"
     popup_key_markers_ok "$target" || die "$target has an unpaired '$KEY_START' or '$KEY_END' marker; fix or remove it, then run install.sh again (the file is unchanged)"
   done
@@ -405,7 +413,7 @@ install_popup() {
 install_popups() {
   local name
   popup_config_check
-  for name in todo settings update; do
+  for name in todo settings usage update quota; do
     popup_select "$name"
     install_popup
   done

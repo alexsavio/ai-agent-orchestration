@@ -1,0 +1,24 @@
+id = "combinaut.quota"
+name = "Quota alert"
+version = "1.0.0"
+min_herdr_version = "0.9.0"
+description = "Warns when an AI quota is projected to run out before reset."
+platforms = ["linux", "macos"]
+
+[[panes]]
+id = "view"
+title = "AI quota alert"
+placement = "popup"
+width = "60%"
+height = "50%"
+command = [
+  "bash",
+  "-c",
+  '''
+set -e
+. "$HOME/.claude/coordinator/watchers/coord-lib.sh"
+orch_load_config
+orch_watcher_python
+exec "$ORCH_WATCHER_PYTHON" "$HOME/.claude/coordinator/quota-view.py" --popup
+''',
+]

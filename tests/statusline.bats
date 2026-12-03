@@ -191,18 +191,19 @@ setup() {
   [[ "$linked_raw" == *"$OSC"* ]] || return 1
 }
 
-@test "non-ASCII branch name is encoded byte by byte (bash 3.2 safe)" {
+# bats test_tags=macos
+@test "non-ASCII branch name is encoded byte by byte under C, inherited, and UTF-8 locales" {
   make_repo "$REPO" 'café' git@github.com:acme/proj.git
   track "$REPO" origin 'café'
+  utf8_locale=$(locale -a | grep -iE '^(C\.UTF-8|en_US\.UTF-8|nl_NL\.UTF-8)$' | head -n 1)
+  [ -n "$utf8_locale" ] || utf8_locale=$(locale -a | grep -iE 'utf-?8' | head -n 1)
+  [ -n "$utf8_locale" ]
   run_line "$REPO"
   [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
-}
-
-@test "non-ASCII branch name is encoded the same under a UTF-8 locale" {
-  make_repo "$REPO" 'café' git@github.com:acme/proj.git
-  track "$REPO" origin 'café'
-  LC_ALL=nl_NL.UTF-8 run_line "$REPO"
-  [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
+  for loc in C "$utf8_locale"; do
+    LC_ALL="$loc" run_line "$REPO"
+    [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
+  done
 }
 
 @test "a semicolon in the branch name is encoded" {
@@ -337,12 +338,12 @@ plain_remotes() {
 # Usage sensor: <session-id>.usage holds only the fields the input has.
 usage_file() { printf '%s' "$HOME/.claude/context-usage/$1.usage"; }
 
-@test "usage file holds model id, cost and the 7-day limit when present" {
+@test "usage file holds model id, cost and each reported limit" {
   run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
-{"session_id":"s1","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"workspace":{"current_dir":"/tmp"},"cost":{"total_cost_usd":1.25},"rate_limits":{"seven_day":{"used_percentage":42.5,"resets_at":1893456000}}}
+{"session_id":"s1","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"workspace":{"current_dir":"/tmp"},"cost":{"total_cost_usd":1.25},"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1893452400},"seven_day":{"used_percentage":42.5,"resets_at":1893456000},"spend_limit":{"used_percentage":33}}}
 JSON
   [ "$status" -eq 0 ]
-  [ "$(jq -c . "$(usage_file s1)")" = '{"model":"claude-opus-5-5","cost_usd":1.25,"seven_day_pct":42.5,"seven_day_resets_at":1893456000}' ]
+  [ "$(jq -c . "$(usage_file s1)")" = '{"model":"claude-opus-5-5","cost_usd":1.25,"seven_day_pct":42.5,"seven_day_resets_at":1893456000,"five_hour_pct":12,"five_hour_resets_at":1893452400,"spend_limit_pct":33}' ]
   [ "$(find "$HOME/.claude/context-usage" -name ".*usage*" | wc -l | tr -d " ")" = 0 ]
 }
 

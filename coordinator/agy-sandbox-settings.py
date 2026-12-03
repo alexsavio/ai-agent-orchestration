@@ -124,15 +124,30 @@ def settings(cwd, reads, writes, wrapper):
             "command(gh issue list)",
             "command(gh run view)",
             "command(gh run list)",
+            "command(gh api graphql -f)",
+            "command(gh api graphql --raw-field)",
             "command(git add)",
+            "command(git branch)",
+            "command(git checkout)",
             "command(git commit)",
+            "command(git diff)",
+            "command(git fetch)",
+            "command(git log)",
+            "command(git merge)",
             "command(git push)",
+            "command(git rev-parse)",
+            "command(git show)",
+            "command(git status)",
+            "command(git switch)",
             "command(github-write)",
             "command(docker build)",
             "command(docker buildx build)",
             "command(docker run)",
         ]
     )
+    github_write = Path(wrapper).with_name("github-write")
+    if github_write.resolve() == orch_repo / "github-write":
+        grant(rules, "command", str(github_write))
     return {"permissions": {"allow": rules}}
 
 

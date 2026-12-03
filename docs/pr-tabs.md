@@ -2,6 +2,8 @@
 
 Orch Tabs is a Chrome extension for PR tabs in `ORCH_PR_TABS_ORG`. It sorts PR tabs into named groups, jumps to a PR, opens your open PRs or PRs requesting your review, and closes tabs whose PR merges or closes while the tab is open.
 
+![Orch Tabs popup with example PRs grouped by architect and repository](assets/orch-tabs.png)
+
 ## ✨ What it does
 
 - **Groups** every unpinned PR tab by the architect owning its checked-out head branch, or by repository name when no owner is available. Group colours are stored by name: new groups take the first free Chrome colour, then the least-used colour once all nine are taken. A colour becomes available when its group disappears. Ownership changes are picked up on the existing check cadence. New tabs sort themselves when they load.

@@ -16,6 +16,16 @@ class PopupTest(IsolatedTestCase):
         import todo_popup
 
         self.popup = todo_popup
+        self.enterContext(
+            patch.multiple(
+                todo_popup,
+                VIEW=Path(__file__).resolve().parents[1] / "user-todo-view.py",
+                PLUGIN="combinaut.todo",
+                TOKEN_ENV="ORCH_TODO_POPUP_TOKEN",
+                STEM="todo-popup",
+                NAME="to-do popup",
+            )
+        )
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "popup.json"

@@ -830,7 +830,14 @@ def transcript_problem(
                 issue = agy_manual_brief(path, swept, session, agent_id, found, kind)
             else:
                 if family == "Agy":
-                    first = initial_user_message(found)
+                    first = next(
+                        (
+                            message["content"]
+                            for message in found
+                            if message["role"] in ("user", "system")
+                        ),
+                        "",
+                    )
                 else:
                     with open(found, encoding="utf-8") as handle:
                         first = next(

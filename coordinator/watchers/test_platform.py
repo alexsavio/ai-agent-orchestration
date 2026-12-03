@@ -1,16 +1,33 @@
 import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from test_support import IsolatedTestCase
 
-from watcher_platform import LinuxHost, MacHost, herdr_bin, optional
+from watcher_platform import LinuxHost, MacHost, herdr_bin, host_metrics, optional
+from watcher_runtime import loop_clock
 
 
 class PlatformTests(IsolatedTestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "native macOS utilities")
+    def test_macos_native_metrics_and_clock(self):
+        def command(*args):
+            return subprocess.check_output(args, text=True, timeout=5)
+
+        metrics = host_metrics(command)
+        self.assertLessEqual(0, metrics["free"])
+        self.assertLessEqual(metrics["free"], 100)
+        self.assertGreaterEqual(metrics["load"], 0)
+        before = time.clock_gettime(time.CLOCK_MONOTONIC)
+        clock = loop_clock()
+        self.assertLessEqual(before, clock)
+        self.assertLessEqual(clock, time.clock_gettime(time.CLOCK_MONOTONIC))
+
     def test_herdr_falls_back_to_the_configured_binary(self):
         with patch.dict(os.environ, {"ORCH_HERDR_BIN": "/opt/herdr/bin/herdr"}):
             os.environ.pop("HERDR_BIN_PATH", None)

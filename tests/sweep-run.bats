@@ -751,6 +751,7 @@ sys.exit(sweep_run.main(["orch-sweep", *sys.argv[2:]]))' "$ROOT/lib" run --pr "$
   done
 }
 
+# bats test_tags=macos
 @test "a stopped run stops agents that ignore SIGTERM within the heavy-slot grace" {
   cd "$REPO"
   FAKE_IGNORE_TERM=1 FAKE_SLEEP=60 "$ROOT/orch-sweep" run --pr "$PR" --head "$HEAD_SHA" --base-ref main --no-comment >/dev/null 2>&1 &
@@ -862,6 +863,7 @@ assert visible.count("\n</details>\n") == 1, visible' "$ROOT/lib" "$TMP/record.j
   [ "$status" -eq 0 ]
 }
 
+# bats test_tags=macos
 @test "a timed-out agent's whole process group is stopped" {
   FAKE_CHILD=pr-text FAKE_HANG=pr-text run_sweep --no-comment --agent-timeout 2
   [ "$status" -eq 4 ]
@@ -908,6 +910,7 @@ json.dump([[{"user": {"login": "someone"}, "author_association": "MEMBER", "body
   grep -q "MALFORMED-MARK-1" "$TMP"/prompts/validator.*
 }
 
+# bats test_tags=macos
 @test "an agent's background child is stopped when the agent succeeds" {
   FAKE_CHILD=pr-text run_sweep --no-comment
   [ "$status" -eq 0 ]
@@ -952,6 +955,7 @@ except sweep_run.Failure as error:
   [ "$output" = "gh api x timed out after 2s" ]
 }
 
+# bats test_tags=macos
 @test "a gh whose child keeps its output open times out and the child is stopped" {
   printf '#!/usr/bin/env bash\nsleep 1000 &\necho $! >"%s/gh-child.pid"\nsleep 1000\n' "$TMP" >"$TMP/bin/gh"
   run --separate-stderr python3 -c 'import signal, sys

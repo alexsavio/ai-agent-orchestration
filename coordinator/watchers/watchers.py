@@ -2766,15 +2766,24 @@ def main():
                 with runtime.deadline(runtime.ITERATION_TIMEOUT, f"{mode} output"):
                     print(line, flush=True)
             if mode == "answers" and not args.fixture and not args.preview_answers:
-                with (
-                    runtime.deadline(
-                        2 * WATCH_TIMING["answers"]["soft_budget"], "update popup"
-                    ),
-                    contextlib.suppress(
-                        OSError, ValueError, RuntimeError, subprocess.SubprocessError
-                    ),
+                import quota_popup
+
+                for popup, name in (
+                    (update_popup.watch_pass, "update"),
+                    (quota_popup.watch_pass, "quota"),
                 ):
-                    update_popup.watch_pass()
+                    with (
+                        runtime.deadline(
+                            2 * WATCH_TIMING["answers"]["soft_budget"], f"{name} popup"
+                        ),
+                        contextlib.suppress(
+                            OSError,
+                            ValueError,
+                            RuntimeError,
+                            subprocess.SubprocessError,
+                        ),
+                    ):
+                        popup()
 
 
 if __name__ == "__main__":

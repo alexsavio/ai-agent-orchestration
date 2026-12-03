@@ -344,10 +344,9 @@ def discover_owners(root, values):
 def orch_values(root):
     """Global settings with ORCH_* environment overrides."""
     spec = importlib.util.spec_from_file_location(
-        "orch_settings", root / "lib/orch_settings.py"
+        "pr_tabs_settings", root / "lib/orch_settings.py"
     )
     config = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = config
     spec.loader.exec_module(config)
     values = config.load_global(
         os.environ.get("ORCH_CONFIG", str(Path.home() / ".claude/orchestration.toml"))

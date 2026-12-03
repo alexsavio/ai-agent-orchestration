@@ -35,7 +35,16 @@ UPDATED = "Updated. Close and reopen this popup to use the new version."
 TOOLS_BUSY = "Updated orchestrator; another tool update batch is already running."
 TOOLS_FAILED = "Updated orchestrator; a tool update failed (see Doctor update log)."
 INSTALL_MARK = "== install"
+STEP_MARK = "@step "
+# install.sh's step words and the state shown for each.
+STEP_STATES = {
+    "plan": "waiting",
+    "running": "running",
+    "done": "done",
+    "failed": "failed",
+}
 TOOLS_MARK = "== tools"
+INSTALL_PATHS = Path(__file__).resolve().parents[2] / "install-paths"
 
 
 class Blocked(Exception):
@@ -142,7 +151,45 @@ def require_clean_main(repo, runs=None):
         raise Blocked("This copy has local changes, so it cannot be updated here.")
 
 
-def inspect_clone(repo, runs=None, fetch=True, shown=SHOWN):
+def installed_paths(environ=None):
+    env = os.environ if environ is None else environ
+    home = Path(env.get("HOME") or Path.home())
+    launcher = home / ".claude/chrome-pr-tabs/pr-tabs-host"
+    chrome = launcher.is_file() and os.access(launcher, os.X_OK)
+    paths = []
+    for line in INSTALL_PATHS.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        kind, pathspec = line.split(maxsplit=1)
+        if kind != "chrome" or chrome:
+            paths.append(pathspec)
+    return paths
+
+
+def installed_changes(repo, before, after, paths, runs=None):
+    log = git(
+        repo,
+        "log",
+        "--full-history",
+        "--simplify-merges",
+        "--date-order",
+        "--diff-merges=first-parent",
+        "--diff-filter=ACDMRTUXB",
+        "--no-renames",
+        "--no-patch",
+        "--no-show-signature",
+        "--format=%H%x00%s",
+        f"{before}..{after}",
+        "--",
+        *paths,
+        runs=runs,
+    )
+    return [line.split("\0", 1) for line in log.split("\n")] if log else []
+
+
+def inspect_clone(
+    repo, runs=None, fetch=True, shown=SHOWN, current_range=None, environ=None
+):
     """State of repo against its upstream; fetch=False reads only local refs."""
 
     def ask(*args, timeout=GIT_S):
@@ -154,22 +201,21 @@ def inspect_clone(repo, runs=None, fetch=True, shown=SHOWN):
         require_clean_main(repo, runs)
         if fetch:
             ask("fetch", "--quiet", timeout=FETCH_S)
-        upstream_sha = ask("rev-parse", "@{u}")
-        if int(ask("rev-list", "--count", "@{u}..HEAD")):
+        head, tip = ask("rev-parse", "HEAD", "@{u}").splitlines()
+        if head != tip and int(ask("rev-list", "--count", f"{tip}..{head}")):
             raise Blocked(
                 "This copy has its own commits, so it cannot be updated here."
             )
-        count = int(ask("rev-list", "--count", "HEAD..@{u}"))
-        subjects = (
-            ask("log", f"-{shown}", "--format=%s", "HEAD..@{u}").splitlines()
-            if count
-            else []
-        )
+        paths = installed_paths(environ)
+        checked_range = [head, tip, paths]
+        changes = []
+        if head != tip and checked_range != current_range:
+            changes = installed_changes(repo, head, tip, paths, runs=runs)
     except Blocked as blocked:
         return {
             "offer": False,
             "current": False,
-            "upstream_sha": "",
+            "update_sha": "",
             "count": 0,
             "subjects": [],
             "error": str(blocked),
@@ -178,7 +224,7 @@ def inspect_clone(repo, runs=None, fetch=True, shown=SHOWN):
         return {
             "offer": False,
             "current": False,
-            "upstream_sha": "",
+            "update_sha": "",
             "count": 0,
             "subjects": [],
             "error": f"Could not check for updates: {TOO_LONG}",
@@ -187,17 +233,18 @@ def inspect_clone(repo, runs=None, fetch=True, shown=SHOWN):
         return {
             "offer": False,
             "current": False,
-            "upstream_sha": "",
+            "update_sha": "",
             "count": 0,
             "subjects": [],
             "error": f"Could not check for updates: {error}",
         }
     return {
-        "offer": count > 0,
-        "current": count == 0,
-        "upstream_sha": upstream_sha,
-        "count": count,
-        "subjects": subjects,
+        "offer": bool(changes),
+        "current": not changes,
+        "update_sha": changes[0][0] if changes else "",
+        "current_range": checked_range if not changes else None,
+        "count": len(changes),
+        "subjects": [subject for _, subject in changes[:shown]],
         "error": None,
     }
 
@@ -237,11 +284,12 @@ class Updater:
             shown,
             updated,
         )
-        self.lines, self.offer, self.upstream_sha = [CHECKING], False, ""
+        self.lines, self.offer, self.update_sha = [CHECKING], False, ""
         self.thread, self.found = None, None
         self.process, self.log, self.repo = None, None, None
         self.saw_install, self.saw_tools = False, False
         self.ran, self.runs = False, Runs()
+        self.steps, self.read_to = {}, 0
 
     def close(self):
         """Ends a check in progress; a started update keeps running."""
@@ -250,17 +298,19 @@ class Updater:
     def busy(self):
         return self.thread is not None or self.process is not None
 
-    def seed(self, repo):
-        """Loads any already-fetched upstream changes without a network fetch."""
+    def seed(self, repo, environ=None):
+        """Loads an available update from local refs."""
         if self.busy() or self.ran:
             return False
-        info = inspect_clone(repo, self.runs, fetch=False, shown=self.shown)
+        info = inspect_clone(
+            repo, self.runs, fetch=False, shown=self.shown, environ=environ
+        )
         if not info["offer"]:
             return False
         self.lines, self.offer = format_status(
             info, self.heading, self.tail, self.shown
         )
-        self.upstream_sha = info["upstream_sha"]
+        self.update_sha = info["update_sha"]
         return True
 
     def check(self, repo):
@@ -279,7 +329,7 @@ class Updater:
             else:
                 info = inspect_clone(repo, self.runs, fetch=True, shown=self.shown)
                 lines, offer = format_status(info, self.heading, self.tail, self.shown)
-                self.found = (lines, offer, info["upstream_sha"])
+                self.found = (lines, offer, info["update_sha"])
 
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
@@ -334,7 +384,26 @@ class Updater:
     def output(self):
         with self.log.open("rb") as log:
             log.seek(max(0, log.seek(0, os.SEEK_END) - LOG_TAIL))
-            return log.read().decode(errors="replace")
+            text = log.read().decode(errors="replace")
+        lines = text.splitlines(keepends=True)
+        return "".join(x for x in lines if not x.startswith(STEP_MARK))
+
+    def read_steps(self):
+        """Takes the step changes from the whole lines added to the log."""
+        with self.log.open("rb") as log:
+            log.seek(self.read_to)
+            for line in log:
+                if not line.endswith(b"\n"):
+                    break
+                self.read_to += len(line)
+                text = line.decode(errors="replace").rstrip("\n")
+                if text.startswith(STEP_MARK):
+                    word, _, name = text.removeprefix(STEP_MARK).partition(" ")
+                    if word in STEP_STATES:
+                        self.steps[name] = STEP_STATES[word]
+
+    def step_lines(self):
+        return [f"{state:<8} {name}" for name, state in self.steps.items()]
 
     def poll(self):
         """Takes over whatever the background work has produced."""
@@ -343,12 +412,13 @@ class Updater:
             if self.found:
                 self.lines, self.offer, sha = self.found
                 if sha:
-                    self.upstream_sha = sha
+                    self.update_sha = sha
                 self.found = None
             else:
                 self.lines = ["Could not check for updates: the check stopped"]
         if self.process:
             code = self.process.poll()
+            self.read_steps()
             text = self.output()
             head, mark, installed = text.partition(INSTALL_MARK)
             if mark:
@@ -356,25 +426,33 @@ class Updater:
             if TOOLS_MARK in (installed if mark else text).splitlines():
                 self.saw_tools = True
             if code is None:
-                self.lines = [
+                head_line = (
                     UPDATING_TOOLS
                     if self.saw_tools
                     else INSTALLING
-                    if self.saw_install
+                    if self.saw_install or self.steps
                     else PULLING
-                ]
+                )
+                self.lines = [head_line]
+                if self.steps:
+                    self.lines += ["", *self.step_lines()]
                 return
             self.process = None
             self.log.unlink(missing_ok=True)
             if self.saw_tools and code == 2:
-                self.lines = [TOOLS_BUSY]
+                result = TOOLS_BUSY
             elif self.saw_tools and code:
-                self.lines = [TOOLS_FAILED]
+                result = TOOLS_FAILED
             elif code:
                 why = reason(installed if mark else head, self.repo)
-                self.lines = [f"Update failed: {why}"]
+                result = f"Update failed: {why}"
+                for name, state in self.steps.items():
+                    if state == "running":
+                        self.steps[name] = "failed"
             else:
-                self.lines = [self.updated]
+                result = self.updated
+            self.lines = [*self.step_lines(), ""] if self.steps else []
+            self.lines.append(result)
 
 
 def run_update(repo, plan=None):
@@ -391,18 +469,22 @@ def run_update(repo, plan=None):
             git(repo, "pull", "--ff-only", "--quiet", timeout=PULL_S)
             print(INSTALL_MARK, flush=True)
             # No timeout: stopping install.sh partway leaves the links half made.
+            env = {**os.environ, "ORCH_INSTALL_PROGRESS": "1"}
             code = subprocess.run(
-                ["./install.sh"], cwd=repo, stdin=subprocess.DEVNULL
+                ["./install.sh"], cwd=repo, stdin=subprocess.DEVNULL, env=env
             ).returncode
             if code:
                 return code
             if plan and plan.get("notify") and before:
                 try:
                     after = git(repo, "rev-parse", "HEAD")
-                    count = int(git(repo, "rev-list", "--count", f"{before}..{after}"))
-                    import update_popup
+                    count = len(
+                        installed_changes(repo, before, after, installed_paths())
+                    )
+                    if count:
+                        import update_popup
 
-                    update_popup.record_completed_update(repo, count)
+                        update_popup.record_completed_update(repo, count)
                 except (
                     OSError,
                     RuntimeError,

@@ -78,34 +78,86 @@ The architect splits the work into tasks. It does not edit code. For each task i
 
 Workers get a soft recycle ask and a hard limit capped at 60% of their known model window; live heavy jobs finish before handoff. Workers, recycles and handoffs: [`docs/workers.md`](docs/workers.md).
 
-### 📝 The to-do pane
+## Features
 
-The Coordinator opens a to-do pane at start, and `prefix+t` opens the same list as a popup (on by default; `todo_popup = false` turns the popup off). Every item can be answered there: select one, press `a`, then type (items with numbered choices also take a number key). Answers not delivered yet show as rows you can cancel. `todo_pane = false` turns the pane off. Details, keys and settings: [docs/todo.md](docs/todo.md).
+### To-do popup
 
-### 🎛️ Settings popup
+In Herdr, press `prefix+t` to answer, dismiss, or snooze to-do items. [Read more](docs/todo.md).
 
-`prefix+shift+s` opens a popup that edits `~/.claude/orchestration.toml` and keeps your comments (on by default; `settings_popup = false` turns it off). See [docs/settings.md](docs/settings.md#-edit-in-a-popup).
+<a href="docs/assets/todo-popup.png"><img src="docs/assets/readme/todo-popup.png" alt="To-do popup with sample decisions and action keys" width="800"></a>
 
-### ❓ User questions
+### To-do web panel
 
-Every question for you gets its own pane under the to-do pane, with keys to answer, dismiss it, or be reminded later. Details, keys and the feed lines: [`docs/questions.md`](docs/questions.md).
+Open the private Claude panel published by the Coordinator with `/todo-panel` to submit answers to to-do items. [Read more](docs/todo.md#answering-from-a-claudeai-panel).
 
-### 🔍 Review PRs
+<a href="docs/assets/todo-web-panel.png"><img src="docs/assets/readme/todo-web-panel.png" alt="Web panel with a selected answer and a text box" width="800"></a>
 
-`/review-prs` lists the open PRs that request your review, bucketed by CI, conflicts and drafts. `/review-prs watch` reports each change and starts a Codex review (`ORCH_CODEX_WORKER_MODEL`, or `ORCH_CODEX_SMART_MODEL` when only that one is set) in a Herdr pane for every PR that is ready; `dispatch.sh` first reuses an acceptable author/reviewer sweep record and runs [`orch-sweep`](docs/sweep-script.md) only when evidence is missing or stale; only undisputed kept `fix` findings block APPROVE. The repo can opt out with `review.finalize_commands = []`. A PR that asks for your review again at a reviewed head is reviewed again. Codex posts the review only through `orch-sweep post-review`, which refuses APPROVE unless the sweep gate passes, and ends its turn, and the pane closes through `close-pane.sh`, so the workers watcher reports it as closed, not dead. A PR absent from one search is checked directly before it is cleared; at most 10 checks run per poll and an unconfirmed absence clears after five misses. Scope: `--repo`, `--org`, `--all`, else the current repo, else `watchers.pr_scope`. Details: [`skills/review-prs/SKILL.md`](skills/review-prs/SKILL.md).
+### Settings popup
 
-### 🐘 Heavy jobs
+Press `prefix+shift+s` in Herdr to edit global settings and see when changes take effect. [Read more](docs/settings.md#-edit-in-a-popup).
 
-Many sessions share one machine. `heavy-slot` caps how many test runs, browsers or builds run at once (`ORCH_HEAVY_SLOTS_MAX`):
+<a href="docs/assets/settings-popup.png"><img src="docs/assets/readme/settings-popup.png" alt="Settings popup with the Herdr tab selected" width="800"></a>
 
-```bash
-heavy-slot take acme-tests --note "unit tests" -- npm test   # waits up to 1800 s for a free slot, then runs; --note names the job in list and feed lines
-heavy-slot count                         # slots in use
-heavy-slot list                          # names, pids, ages, notes, stale records
-heavy-slot stop acme-tests               # stops that slot's job
-```
+### AI usage popup
 
-If the cap stays full, `take` prints `NEED SLOT`. Details: [`docs/heavy-slot.md`](docs/heavy-slot.md).
+Press `prefix+shift+u` in Herdr to check AI quotas, reset times, and active worker counts. [Read more](docs/usage.md).
+
+<a href="docs/assets/ai-usage.png"><img src="docs/assets/readme/ai-usage.png" alt="AI usage overview with demo quotas and worker counts" width="800"></a>
+
+### Update popup
+
+When enabled, the popup opens automatically in Herdr when an update is available and no other popup is open. Review the changes, then update or set a reminder. [Read more](docs/settings.md#standalone-update-popup).
+
+<a href="docs/assets/update-popup.png"><img src="docs/assets/readme/update-popup.png" alt="Update popup with sample changes and update controls" width="800"></a>
+
+### Doctor
+
+Open the Doctor tab in the Settings popup or run `orch-doctor` to check the installation, watchers, and agent tools. [Read more](docs/settings.md#doctor).
+
+<a href="docs/assets/doctor.png"><img src="docs/assets/readme/doctor.png" alt="Doctor tab with sample check results" width="800"></a>
+
+### Q panel
+
+When an architect asks a question, open its `Q:` pane in Herdr to answer, dismiss it, or set a reminder. [Read more](docs/questions.md).
+
+<a href="docs/assets/question-reminders.png"><img src="docs/assets/readme/question-reminders.png" alt="Question pane with the reminder picker open" width="800"></a>
+
+### Claude Code status line
+
+Look at the bottom of a Claude Code session to see the model, remaining context, and current branch or worktree. [Read more](docs/status-line.md).
+
+<a href="docs/assets/status-line.png"><img src="docs/assets/readme/status-line.png" alt="Claude Code status line for an example checkout" width="800"></a>
+
+### Orch Tabs
+
+Click the Orch Tabs button on the Chrome toolbar to browse grouped PRs and jump to the matching Herdr pane. [Read more](docs/pr-tabs.md).
+
+<a href="docs/assets/orch-tabs.png"><img src="docs/assets/readme/orch-tabs.png" alt="Orch Tabs popup with three demo pull requests" width="800"></a>
+
+### Radar
+
+Open Herdr’s Agents panel to see worker activity grouped by architect. [Read more](docs/architecture.md#radar).
+
+<a href="docs/assets/readme/radar.png"><img src="docs/assets/readme/radar.png" alt="Radar Agents panel in active order with two demo architects, their workers, and a Coordinator" width="800"></a>
+
+**To get this view**
+
+- Use a terminal Nerd Font such as JetBrainsMono Nerd Font Mono and set `variant = "font"` in Radar’s `config.toml`. Run `herdr plugin action invoke hhdebb.herdr-radar.install-font` to install the provider glyphs and map them in existing Ghostty or kitty configs. Other terminals may need explicit codepoint mapping or Radar’s patched `dist/JetBrainsMonoHerdr-Regular.ttf` font.
+- From a Herdr pane, run `node <radar-checkout>/bin/agent-view.js --active` to group sessions by recent activity.
+- Give each worker workspace an `owner` token set to its architect’s workspace ID. Use `role=architect` and `role=coordinator` on the corresponding panes. See [workspace and pane tags](docs/architecture.md#-roles).
+- In `$(herdr plugin config-dir hhdebb.herdr-radar)/config.toml`, set `group_colors = true`, `group_gap = true`, `group_headers = false`, `group_indent = 0`, and `row_label = "title"`. After editing, run `herdr plugin action invoke hhdebb.herdr-radar.state-stop`, then `herdr plugin action invoke hhdebb.herdr-radar.state-start`.
+- For the purple background and selected row, set `sidebar_bg = "#291b47"` and `active_row_bg = "#483b70"` in your own Herdr `[theme.custom]` table. If Radar already supplies that table, move it outside Radar’s managed markers first. Your table takes precedence.
+
+### How it works
+
+- [Coordinator and architects](docs/architecture.md#-roles). Talk to the Coordinator while architects split and track work.
+- [Workers](docs/workers.md). Follow agents in their own panes and worktrees as they report progress or hand off work.
+- [PR reviews](docs/pr-reviews.md). Find PRs waiting for your review, dispatch reviews, and check the evidence behind a PR.
+- [Finalize sweep](docs/sweep-script.md). Check a PR’s diff and description, validate findings, and record the reviewed head.
+- [Heavy slots](docs/heavy-slot.md). Share a cap on concurrent test runs, browsers, and builds.
+- [Watchers](docs/watchers.md). Get updates when PRs change, workers need attention, or the machine is under pressure.
+- [Bash guard](docs/bash-guard.md). Block risky shell commands in agent sessions.
+- [Installer](docs/installer.md). Set up or update the skills, hooks, services, and Herdr integration.
 
 ## 🏷️ Releases
 
