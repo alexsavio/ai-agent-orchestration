@@ -13,6 +13,7 @@ from unittest.mock import patch
 from test_support import IsolatedTestCase
 
 import usage_data
+from reminder_picker import RESET, SGR
 
 SCRIPT = Path(__file__).resolve().parents[2] / "orch-usage"
 _loader = SourceFileLoader("orch_usage", str(SCRIPT))
@@ -178,9 +179,11 @@ class LineTests(IsolatedTestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
 
-    def run_line(self):
+    def run_line(self, extra_args=(), env=None):
         out = io.StringIO()
+        env_patch = patch.dict(os.environ, env or {}, clear=False)
         with (
+            env_patch,
             patch.object(orch_usage.Path, "home", return_value=self.home),
             patch.object(orch_usage.time, "time", return_value=NOW),
             patch.object(
@@ -197,7 +200,7 @@ class LineTests(IsolatedTestCase):
             ),
             redirect_stdout(out),
         ):
-            rc = orch_usage.main(["--line"])
+            rc = orch_usage.main(["--line", *extra_args])
         return rc, out.getvalue()
 
     def test_line_reads_cache_only_and_formats_summary(self):
@@ -267,11 +270,87 @@ class LineTests(IsolatedTestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(output, "C ? · X ? · G ?\n")
 
+    def test_line_color_uses_popup_palette_and_honours_no_color(self):
+        limits = {
+            "claude": [
+                usage_data.Window(
+                    "Weekly", 20, NOW + usage_data.WEEK // 2, usage_data.WEEK, NOW
+                )
+            ],
+            "codex": [
+                usage_data.Window(
+                    "Weekly", 89, NOW + usage_data.WEEK // 2, usage_data.WEEK, NOW
+                )
+            ],
+            "gemini": [
+                usage_data.Window(
+                    "Weekly", 50, NOW + usage_data.WEEK // 2, usage_data.WEEK, NOW
+                )
+            ],
+        }
+        usage_data.write_cache(usage_data.cache_path(self.home), limits, NOW)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NO_COLOR", None)
+            rc_plain, plain = self.run_line()
+            self.assertEqual(rc_plain, 0)
+            self.assertEqual(plain, "C 20% · X 89%↑ · G 50%\n")
+            self.assertFalse(SGR.search(plain))
+
+            rc_color, colored = self.run_line(("--color",))
+            self.assertEqual(rc_color, 0)
+            self.assertEqual(SGR.sub("", colored), plain)
+            p = usage_data.PALETTE
+            self.assertEqual(
+                colored,
+                f"{p['claude']}C{RESET} {p['good']}20%{RESET}"
+                f" · {p['codex']}X{RESET} {p['short']}89%{RESET}{p['short']}↑{RESET}"
+                f" · {p['gemini']}G{RESET} {p['tight']}50%{RESET}\n",
+            )
+
+            out_rev = io.StringIO()
+            with (
+                patch.object(orch_usage.Path, "home", return_value=self.home),
+                patch.object(orch_usage.time, "time", return_value=NOW),
+                redirect_stdout(out_rev),
+            ):
+                self.assertEqual(orch_usage.main(["--color", "--line"]), 0)
+            self.assertEqual(out_rev.getvalue(), colored)
+
+        rc_nocolor, nocolor = self.run_line(("--color",), env={"NO_COLOR": "1"})
+        self.assertEqual(rc_nocolor, 0)
+        self.assertEqual(nocolor, plain)
+
+        rc_empty_nc, empty_nc = self.run_line(("--color",), env={"NO_COLOR": ""})
+        self.assertEqual(rc_empty_nc, 0)
+        self.assertEqual(empty_nc, colored)
+
+        unknown_limits = {
+            "claude": [usage_data.Window("Weekly", 40, None, usage_data.WEEK, NOW)],
+            "codex": [],
+            "gemini": [],
+        }
+        usage_data.write_cache(usage_data.cache_path(self.home), unknown_limits, NOW)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NO_COLOR", None)
+            rc_unk, unk = self.run_line(("--color",))
+        self.assertEqual(rc_unk, 0)
+        p = usage_data.PALETTE
+        self.assertEqual(
+            unk,
+            f"{p['claude']}C{RESET} {p['secondary']}40%{RESET}"
+            f" · {p['codex']}X{RESET} {p['secondary']}?{RESET}"
+            f" · {p['gemini']}G{RESET} {p['secondary']}?{RESET}\n",
+        )
+
     def test_unknown_flag_exits_with_error(self):
         err = io.StringIO()
         with redirect_stderr(err):
             rc = orch_usage.main(["--bogus"])
         self.assertEqual(rc, 2)
+        err2 = io.StringIO()
+        with redirect_stderr(err2):
+            rc2 = orch_usage.main(["--color"])
+        self.assertEqual(rc2, 2)
 
 
 if __name__ == "__main__":

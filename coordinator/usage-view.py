@@ -21,33 +21,17 @@ import todo_popup  # noqa: E402
 import usage_data as data  # noqa: E402
 from popup_terminal import ESCAPES, fit, split_input  # noqa: E402
 from reminder_picker import RESET, SGR, cells  # noqa: E402
-from usage_data import duration, pace  # noqa: E402
+from usage_data import duration, pace, style  # noqa: E402
 
 TABS = ("Overview", *data.PROVIDERS.values())
 REFRESH_INTERVAL = data.REFRESH_INTERVAL
 VALUE_COLUMN = 13
 PERCENT_WIDTH = len("100.0% left")
-PALETTE = {
-    "claude": "\033[38;2;184;87;58m",
-    "codex": "\033[38;2;0;125;139m",
-    "gemini": "\033[38;2;56;128;74m",
-    "good": "\033[38;2;56;128;74m",
-    "tight": "\033[38;2;151;110;16m",
-    "short": "\033[38;2;202;67;63m",
-    "secondary": "\033[38;2;117;117;117m",
-    "divider": "\033[2m",
-    "active": "\033[1;7m",
-    "heading": "\033[1m",
-}
 ARROWS = {
     f"\x1b{lead}{key}": name
     for lead in ("[", "O")
     for key, name in zip("ABCD", ("up", "down", "right", "left"))
 }
-
-
-def style(text, shade, color):
-    return PALETTE[shade] + text + RESET if color else text
 
 
 def clean(value):

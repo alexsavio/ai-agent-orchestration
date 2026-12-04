@@ -20,7 +20,7 @@ A repo key in the global file (except the two `review.*` keys above), a global k
 
 With the herdr env, `prefix+shift+s` opens a popup titled "Settings Orchestrator" that edits the global file. `herdr.settings_popup = false` plus a run of `install.sh` removes the key and the plugin; `python3 ~/.claude/coordinator/settings-view.py` runs the same editor in any terminal.
 
-It lists every setting the global file accepts by its short name, such as `codex_worker`, under the relevant tab, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The Doctor and Update tabs show diagnostics and actions. The last tab, Advanced, shows the settings file path followed by the `install` and `doctor` settings.
+It lists every setting the global file accepts by its short name, such as `codex_worker`, under the relevant tab, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The Doctor and Update tabs show diagnostics and actions. The last tab, Advanced, shows the settings file path, the `install` and `doctor` settings, and the Status line editor.
 
 | Tab | Sections |
 |---|---|
@@ -31,7 +31,7 @@ It lists every setting the global file accepts by its short name, such as `codex
 | Herdr | `herdr`, `user_todo`, `user_questions`, `remote_control` |
 | Doctor | [Doctor checks and advice](#doctor) |
 | Update | [Orchestrator updates](#-update-from-the-popup) |
-| Advanced | `install`, `doctor` |
+| Advanced | `install`, `doctor`, `statusline` |
 
 Enter edits a value in its row or opens the list editor. Enter confirms a value, `s` confirms a list, and Esc cancels the field or list edit. Confirmed changes stay in the popup until Apply writes them to the file. An on/off setting or a fixed set of values shows `‹ value ›`, and ← and → change it.
 
@@ -42,6 +42,7 @@ Enter edits a value in its row or opens the list editor. Enter confirms a value,
 | a list of fixed values (providers) | Enter, Space to tick, `s` to confirm |
 | text and numbers | Enter, type, Enter. Ctrl-U clears the field |
 | other lists | Enter, then `a` add, Enter edit, `x` delete, `J`/`K` move, `s` confirm |
+| status line (`statusline.blocks`) | On the Advanced tab: ↑ and ↓ select, Space toggles on/off, Shift+↑ and Shift+↓ move, `s` saves, `r` resets to the default order |
 
 On a selected setting, `u` selects its default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups matches by tab name. Clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter. Opening Settings again keeps an existing popup and its edits. Esc or `q` from the settings list closes the popup immediately when it is clean. With unsaved changes, `a` applies and closes, `s` discards and closes, and Esc returns to the editor. Clicking a row selects it, and clicking its value opens the editor for that setting.
 
@@ -122,6 +123,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 |---|---|---|---|
 | `doctor.ai` | `ORCH_DOCTOR_AI` | `true` | Enable Ask AI in the Doctor tab and orch-doctor --ai |
 | `doctor.timeout_s` | `ORCH_DOCTOR_TIMEOUT_S` | `60` | Maximum seconds for the Claude advice request |
+| `statusline.blocks` | `ORCH_STATUSLINE_BLOCKS` | `["model", "context", "repo", "worktree", "branch", "style", "usage"]` | Status line blocks to show, in display order (model, context, repo, worktree, branch, style, usage) |
 | `pr.author` | `ORCH_PR_AUTHOR` | empty | GitHub login whose open PRs the audit watches in the repos of the open workspaces ("@me" works); required by the audit watcher |
 | `pr.since` | `ORCH_PR_SINCE` | empty | Only PRs updated on or after this date (YYYY-MM-DD); empty means no date filter |
 | `pr.bot_reviewer_login` | `ORCH_BOT_REVIEWER_LOGIN` | empty | Optional bot whose "Needs a closer look" review raises a COPILOT line; empty disables bot-review events |

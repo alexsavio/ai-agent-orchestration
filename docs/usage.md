@@ -20,9 +20,9 @@ The quota alert opens when a Claude, Codex, or Gemini weekly or 5-hour limit has
 
 Run `orch-usage` to print the last reported Claude weekly quota and the recorded session costs by workspace. The quota comes from the [Claude Code status line](status-line.md). Costs come from the [closed-session ledger](architecture.md#-context-recycle).
 
-Run `orch-usage --line` for a one-line status summary such as `C 42% · X 89%↑ · G 12%` (weekly used percentage per provider; `↑` when the projected pace runs out before reset; `?` when missing, reset, or older than 6 hours). It only reads `~/.claude/coordinator/usage-cache.json`, written by the AI usage collector, and never spawns provider probes. When the cache file does not exist, it prints nothing and exits 0.
+Run `orch-usage --line` for a one-line plain-text status summary such as `C 42% · X 89%↑ · G 12%` (weekly used percentage per provider; `↑` when the projected pace runs out before reset; `?` when missing, reset, or older than 6 hours). Pass `--color` (`orch-usage --line --color`) to colour the provider letters, percentages, and `↑` with the AI usage popup palette; `NO_COLOR` disables colour. It only reads `~/.claude/coordinator/usage-cache.json`, written by the AI usage collector, and never spawns provider probes. When the cache file does not exist, it prints nothing and exits 0.
 
-The Claude Code [status line](status-line.md) appends the `orch-usage --line` output as its last plain-text segment (after the output style) when `~/.local/bin/orch-usage` is installed and produces output, bounded by a 1-second timeout.
+The Claude Code [status line](status-line.md) appends the `orch-usage --line --color` output as its `usage` block (last by default, configurable via `statusline.blocks`) when `~/.local/bin/orch-usage` is installed and produces output, bounded by a 1-second timeout.
 
 To show it in Herdr's tab bar status area (`~/.config/herdr/config.toml`):
 

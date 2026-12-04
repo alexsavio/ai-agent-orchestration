@@ -2,6 +2,7 @@
 """The weekly limit read from the status line files, then session count and cost per workspace label from the ledger."""
 
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -63,10 +64,10 @@ def ledger_lines(ledger):
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if args in (["-h"], ["--help"]):
-        print("usage: orch-usage [--line]")
+        print("usage: orch-usage [--line [--color]]")
         return 0
     home = Path.home()
-    if args == ["--line"]:
+    if args in (["--line"], ["--line", "--color"], ["--color", "--line"]):
         import usage_data
 
         try:
@@ -75,11 +76,13 @@ def main(argv=None):
             )
         except FileNotFoundError:
             return 0
-        print(usage_data.summary_line(limits, time.time()))
+        color = "--color" in args and not os.environ.get("NO_COLOR")
+        print(usage_data.summary_line(limits, time.time(), color=color))
         return 0
     if args:
         print(
-            f"usage: orch-usage [--line] (unknown: {' '.join(args)})", file=sys.stderr
+            f"usage: orch-usage [--line [--color]] (unknown: {' '.join(args)})",
+            file=sys.stderr,
         )
         return 2
     print(weekly(home / ".claude/context-usage", time.time()))

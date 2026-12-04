@@ -1563,10 +1563,11 @@ PY
 @test "a key install cannot drop is named and install goes on" {
   fresh_install
   cfg="$HOME/.claude/orchestration.toml"
-  printf '%s\n' 'pr = { repos = ["acme/web"], author = "me" }' >"$cfg"
+  expected=$'pr = { repos = ["acme/web"], author = "me" }\n[statusline]\nblocks = ["model"]'
+  printf '%s\n' "$expected" >"$cfg"
   install_ok
   contains "$output" "cannot drop pr.repos in place; edit it by hand"
-  [ "$(cat "$cfg")" = 'pr = { repos = ["acme/web"], author = "me" }' ]
+  [ "$(cat "$cfg")" = "$expected" ]
   run grep 'fill in.*WARNING' <<<"$output"
   [ "$status" -eq 1 ]
 }
@@ -1877,6 +1878,51 @@ TOML
   install_ok
   not_contains "$output" 'removed pr_tabs.topics'
   not_contains "$output" 'repos and architects come from the open work'
+}
+
+@test "installer seeds statusline.blocks once when absent and keeps a user value" {
+  fresh_install
+  cfg="$HOME/.claude/orchestration.toml"
+  python3 - "$cfg" <<'PY'
+import re, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+text = re.sub(r"(?ms)^\[statusline\]\n.*?(?=^\[|\Z)", "", p.read_text())
+p.write_text(text)
+PY
+  run grep '^\[statusline\]' "$cfg"
+  [ "$status" -ne 0 ]
+
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == ["model", "context", "repo", "worktree", "branch", "style", "usage"]' "$cfg"
+  [ "$status" -eq 0 ]
+
+  cp "$cfg" "$TMP/after-seed.toml"
+  install_ok
+  cmp "$TMP/after-seed.toml" "$cfg"
+
+  python3 - "$cfg" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace(
+    'blocks = ["model", "context", "repo", "worktree", "branch", "style", "usage"]',
+    'blocks = ["repo", "model"]',
+))
+PY
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == ["repo", "model"]' "$cfg"
+  [ "$status" -eq 0 ]
+
+  python3 - "$cfg" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace('blocks = ["repo", "model"]', 'blocks = []'))
+PY
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == []' "$cfg"
+  [ "$status" -eq 0 ]
 }
 
 @test "--print-repo-path prints the configured clone folder and does nothing else" {

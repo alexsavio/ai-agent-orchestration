@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Editor for the global settings file, in a terminal or a Herdr popup."""
 
+import json
 import os
 import re
 import sys
@@ -16,6 +17,7 @@ import orch_settings  # noqa: E402
 import popup_terminal  # noqa: E402
 import todo_popup  # noqa: E402
 import update_check  # noqa: E402
+import usage_data  # noqa: E402
 from popup_terminal import ESCAPES, fit, split_input  # noqa: E402
 from reminder_picker import RESET, cells, wrap  # noqa: E402
 
@@ -54,6 +56,7 @@ APPLIES = {
         "pr_tabs.org",
         "pr_tabs.default_repo",
         "pr_tabs.open_all",
+        "statusline.blocks",
     ),
     **_applies(
         SESSION,
@@ -249,6 +252,7 @@ HELP = {
     "pr_tabs.repos": "Chooses which repositories can be opened by pull request number.",
     "pr_tabs.open_all": "Sets the GitHub search used by the Open all button.",
     "pr_tabs.terminal_app": "Chooses which terminal app opens when you jump to a pane from PR Tabs.",
+    "statusline.blocks": "Chooses which blocks the status line shows and in what order.",
     "review.finalize_commands": "Chooses the checks workers run before handing off a pull request.",
     "review.finalize_comment": "Posts review sweep findings on the pull request.",
 }
@@ -262,9 +266,24 @@ TABS = (
     ("Herdr", ("herdr", "user_todo", "user_questions", "remote_control")),
     ("Doctor", ()),
     ("Update", ()),
-    ("Advanced", ("install", "doctor")),
+    ("Advanced", ("install", "doctor", "statusline")),
 )
 DOCTOR_TAB, UPDATE_TAB, ADVANCED_TAB = range(len(TABS) - 3, len(TABS))
+STATUSLINE_KEY = "statusline.blocks"
+# (id, label, sample, ansi_color, icon, hide_note)
+STATUSLINE_SPEC = (
+    ("model", "Model", "Opus 5.5", "\033[32m", "", ""),
+    ("context", "Context", "81% 191k", "\033[0;37m", "", ""),
+    ("repo", "Repo", "my-repo", "\033[33m", "", ""),
+    ("worktree", "Worktree", "feat-demo", "\033[34m", "\uf402 ", ""),
+    ("branch", "Branch", "main", "\033[36m", "\ue725 ", "hidden in a worktree"),
+    ("style", "Output style", "concise", "\033[35m", "", "hidden when default"),
+    ("usage", "AI usage", "C 24% · X 12% · G 8%", "", "", ""),
+)
+STATUSLINE_BY_ID = {spec[0]: spec for spec in STATUSLINE_SPEC}
+STATUSLINE_HINT = (
+    "↑↓ select · space toggle · Shift+↑↓ move · s save · r reset · ←→ tab · q close"
+)
 ACTIVE_TAB = "\033[1;48;5;141;38;5;16m"
 TABLE_ORDER = [table for _, tables in TABS for table in tables]
 FIELD_MAX = 4096
@@ -290,7 +309,104 @@ FIELD_HINT = "Enter confirm · Esc cancel"
 ENTRY_HINT = "Enter ok · Ctrl-U clear · Esc discard"
 ARROWS = {"A": "up", "B": "down", "C": "right", "D": "left"}
 ARROW = re.compile(r"\x1b[\[O]([ABCD])")
+SHIFT_ARROWS = {"A": "shift_up", "B": "shift_down", "a": "shift_up", "b": "shift_down"}
+SHIFT_ARROW = re.compile(r"\x1b\[(?:1;2([AB])|([ab]))")
 MOUSE = re.compile(r"\x1b\[<0;(\d+);(\d+)M")
+
+
+def _read_git_head_branch(git_dir):
+    try:
+        head = (git_dir / "HEAD").read_text().strip()
+    except OSError:
+        return ""
+    return head[16:] if head.startswith("ref: refs/heads/") else ""
+
+
+def _probe_git_info(cwd):
+    try:
+        path = Path(cwd).resolve()
+    except OSError:
+        return Path(cwd).name, "", ""
+    for candidate in (path, *path.parents):
+        marker = candidate / ".git"
+        if marker.is_dir():
+            return candidate.name, "", _read_git_head_branch(marker)
+        if marker.is_file():
+            try:
+                line = marker.read_text().strip()
+            except OSError:
+                break
+            if not line.startswith("gitdir:"):
+                break
+            git_dir = Path(line[7:].strip())
+            if not git_dir.is_absolute():
+                git_dir = (candidate / git_dir).resolve()
+            else:
+                git_dir = git_dir.resolve()
+            branch = _read_git_head_branch(git_dir)
+            common_file = git_dir / "commondir"
+            if common_file.is_file():
+                try:
+                    raw = common_file.read_text().strip()
+                except OSError:
+                    raw = ""
+                if raw:
+                    common = Path(raw)
+                    common = (
+                        common.resolve()
+                        if common.is_absolute()
+                        else (git_dir / common).resolve()
+                    )
+                    if common != git_dir:
+                        return common.parent.name, candidate.name, branch
+            return candidate.name, "", branch
+    return path.name, "", ""
+
+
+def probe_statusline_values(environ, cwd=None):
+    """Cheap session values for the status line preview without starting subprocesses."""
+    home = Path(environ.get("HOME") or Path.home())
+    try:
+        work_dir = cwd or os.getcwd()
+    except OSError:
+        work_dir = ""
+    repo, worktree, branch = _probe_git_info(work_dir) if work_dir else ("", "", "")
+    style = ""
+    try:
+        data = json.loads((home / ".claude/settings.json").read_text())
+        if isinstance(data, dict) and isinstance(data.get("outputStyle"), str):
+            style = data["outputStyle"]
+    except (OSError, ValueError):
+        pass
+    usage = ""
+    usage_preview = ""
+    use_color = not environ.get("NO_COLOR")
+    try:
+        cache = usage_data.cache_path(home)
+        if cache.is_file():
+            limits, _ = usage_data.read_cache(cache)
+            now = time.time()
+            usage = usage_data.summary_line(limits, now)
+            usage_preview = usage_data.summary_line(limits, now, color=use_color)
+    except (OSError, ValueError):
+        pass
+    if not usage_preview:
+        usage_preview = " · ".join(
+            f"{usage_data.style(tag, provider, use_color)} {usage_data.style(pct, 'good', use_color)}"
+            for (provider, tag), pct in zip(
+                usage_data.PROVIDER_TAGS, ("24%", "12%", "8%")
+            )
+        )
+    return {
+        "model": STATUSLINE_BY_ID["model"][2],
+        "context": STATUSLINE_BY_ID["context"][2],
+        "repo": repo or STATUSLINE_BY_ID["repo"][2],
+        "worktree": worktree,
+        "branch": branch,
+        "style": style,
+        "usage": usage or STATUSLINE_BY_ID["usage"][2],
+        "usage_preview": usage_preview,
+    }
 
 
 def editor_kind(setting):
@@ -379,7 +495,14 @@ class App:
     """Screen state, driven by feed(), lone_escape() and tick(); needs no terminal."""
 
     def __init__(
-        self, environ, out, size, feed=feed_attach.FEED, updates=None, doctor=None
+        self,
+        environ,
+        out,
+        size,
+        feed=feed_attach.FEED,
+        updates=None,
+        doctor=None,
+        statusline_preview=None,
     ):
         self.environ, self.out, self.size = environ, out, size
         self.doctor = doctor or doctor_tab.DoctorTab(environ)
@@ -393,6 +516,13 @@ class App:
         self.filter, self.filtering = "", False
         self.field, self.editor = None, None
         self.selected, self.top, self.hits = 0, 0, {}
+        self.statusline_probe = statusline_preview or (
+            lambda: probe_statusline_values(self.environ)
+        )
+        self.statusline_preview_values = None
+        self.statusline_index = 0
+        self.statusline_items, self.statusline_synced = [], None
+        self.statusline_hits = {}
         self.values, self.path, self.create = {}, "", False
         self.last_refresh, self.shown_size = None, None
         self.settings = sorted(
@@ -491,9 +621,17 @@ class App:
                 if self.error:
                     self.status = self.error
                     return False
+                statusline_setting = self.statusline_setting()
+                applied_statusline = (
+                    self.pending[statusline_setting][1]
+                    if statusline_setting in self.pending
+                    else None
+                )
                 orch_settings.edit_settings(
                     self.path, self.pending, self.environ, create=self.create
                 )
+                if applied_statusline is not None:
+                    self._refresh_statusline_cache(applied_statusline)
                 self.unsent.update(
                     dict.fromkeys(setting.key for setting in self.pending)
                 )
@@ -542,6 +680,169 @@ class App:
             self.updates.check(self.clone())
         self.on_update = opened
 
+    # --- status line ---
+
+    def statusline_setting(self):
+        return orch_settings.BY_KEY[STATUSLINE_KEY]
+
+    def in_statusline(self):
+        return (
+            self.tab == ADVANCED_TAB
+            and not self.searching()
+            and self.current() is self.statusline_setting()
+        )
+
+    def statusline_value(self):
+        setting = self.statusline_setting()
+        if setting.env in self.environ:
+            raw = self.environ[setting.env]
+            return [item for item in raw.split(setting.sep) if item] if raw else []
+        return list(self.value(setting))
+
+    def sync_statusline(self):
+        current = self.statusline_value()
+        if self.statusline_synced == current and self.statusline_items:
+            return
+        seen, items = set(), []
+        for block_id in current:
+            if block_id in STATUSLINE_BY_ID and block_id not in seen:
+                items.append([block_id, True])
+                seen.add(block_id)
+        for block_id in orch_settings.STATUSLINE_BLOCKS:
+            if block_id not in seen:
+                items.append([block_id, False])
+        self.statusline_items = items
+        self.statusline_synced = list(current)
+        self.statusline_index = min(
+            self.statusline_index, max(0, len(self.statusline_items) - 1)
+        )
+
+    def commit_statusline(self, items):
+        setting = self.statusline_setting()
+        enabled = [block_id for block_id, on in items if on]
+        error = self.save(setting, enabled, self.value(setting))
+        if error:
+            self.status = error
+            return False
+        self.statusline_items = items
+        self.statusline_synced = list(enabled)
+        return True
+
+    def _refresh_statusline_cache(self, blocks):
+        try:
+            orch_settings.write_statusline_cache(blocks, self.environ, source=self.path)
+        except OSError:
+            pass
+
+    def save_statusline(self):
+        setting = self.statusline_setting()
+        self.load()
+        reason = self.blocked(setting)
+        if reason:
+            self.status = reason
+            return False
+        if setting not in self.pending:
+            self.status = "nothing to save"
+            return True
+        entry = self.pending[setting]
+        try:
+            orch_settings.edit_settings(
+                self.path, {setting: entry}, self.environ, create=self.create
+            )
+        except (orch_settings.ConfigError, OSError) as error:
+            self.status = str(error).removeprefix(f"{self.path}: ")
+            return False
+        self._refresh_statusline_cache(entry[1])
+        self.pending.pop(setting, None)
+        self.load()
+        self.status = "Saved status line"
+        return True
+
+    def statusline_key(self, token):
+        self.sync_statusline()
+        if token in ("\r", "\n"):
+            return True
+        if token == "up":
+            if self.statusline_index > 0:
+                self.statusline_index -= 1
+                self.status = ""
+            elif self.selected > 0:
+                self.selected -= 1
+                self.status = ""
+            return True
+        if token == "down":
+            self.statusline_index = min(
+                len(self.statusline_items) - 1, self.statusline_index + 1
+            )
+            self.status = ""
+            return True
+        if token == " ":
+            items = [list(row) for row in self.statusline_items]
+            items[self.statusline_index][1] = not items[self.statusline_index][1]
+            self.commit_statusline(items)
+            return True
+        if token in ("shift_up", "shift_down"):
+            step = -1 if token == "shift_up" else 1
+            target = self.statusline_index + step
+            if 0 <= target < len(self.statusline_items):
+                items = [list(row) for row in self.statusline_items]
+                items[self.statusline_index], items[target] = (
+                    items[target],
+                    items[self.statusline_index],
+                )
+                if self.commit_statusline(items):
+                    self.statusline_index = target
+            return True
+        if token in ("r", "u"):
+            setting = self.statusline_setting()
+            if setting in self.pending:
+                self.load()
+                if self.error:
+                    self.status = self.error
+                    return True
+                current = self.values.get(setting, setting.default)
+                if current != self.pending[setting][0]:
+                    del self.pending[setting]
+                    self.statusline_synced = None
+                    self.sync_statusline()
+                    self.status = ""
+                    return True
+            items = [[block_id, True] for block_id in orch_settings.STATUSLINE_BLOCKS]
+            self.commit_statusline(items)
+            return True
+        if token == "s":
+            self.save_statusline()
+            return True
+        return False
+
+    def statusline_preview_line(self):
+        values = self.statusline_preview_values
+        if values is None:
+            values = self.statusline_preview_values = self.statusline_probe()
+        segments = []
+        for block_id, enabled in self.statusline_items:
+            if not enabled:
+                continue
+            _, _, _, color, icon, _ = STATUSLINE_BY_ID[block_id]
+            val = values.get(block_id, "")
+            if block_id == "branch" and values.get("worktree"):
+                continue
+            if block_id == "style" and (not val or val == "default"):
+                continue
+            if not val:
+                continue
+            if block_id == "usage" and values.get("usage_preview"):
+                segments.append(values["usage_preview"])
+                continue
+            piece = f"{icon}{clean(val)}"
+            segments.append(f"{color}{piece}{RESET}" if color else piece)
+        rendered = (
+            f" \033[2m|{RESET} ".join(segments)
+            if segments
+            else f"\033[2m(empty){RESET}"
+        )
+        return f"Preview: {rendered}"
+
     # --- input ---
 
     def current(self):
@@ -554,6 +855,9 @@ class App:
         self.tab = index % len(TABS)
         self.rows = [x for x in self.settings if tab_of(x) == self.tab]
         self.selected, self.top, self.status = 0, 0, ""
+        if self.tab == ADVANCED_TAB:
+            self.statusline_index = 0
+            self.statusline_preview_values = self.statusline_probe()
 
     def apply_filter(self):
         """The matches from every tab; without a filter, the selected row's tab."""
@@ -594,6 +898,11 @@ class App:
             self.status = self.save(setting, chosen, value) or self.status
         elif action != "enter":
             return
+        elif setting.key == STATUSLINE_KEY:
+            self.filtering, self.filter = False, ""
+            self.apply_filter()
+            self.statusline_index = 0
+            self.statusline_preview_values = self.statusline_probe()
         elif kind in ("list", "checklist"):
             self.editor = Editor(setting, value)
         elif kind in ("toggle", "cycle"):
@@ -688,8 +997,11 @@ class App:
 
     def key(self, token):
         arrow = ARROW.fullmatch(token)
+        shift_arrow = SHIFT_ARROW.fullmatch(token)
         if arrow:
             token = ARROWS[arrow[1]]
+        elif shift_arrow:
+            token = SHIFT_ARROWS[shift_arrow[1] or shift_arrow[2]]
         elif len(token) != 1:
             return
         if self.confirm_close:
@@ -716,11 +1028,15 @@ class App:
             self.apply_filter()
         elif self.doctor_open() and self.doctor.key(token, self):
             return
+        elif self.in_statusline() and self.statusline_key(token):
+            return
         elif token in ("up", "down"):
             step = -1 if token == "up" else 1
             self.selected = min(
                 max(0, self.selected + step), max(0, len(self.rows) - 1)
             )
+            if self.in_statusline():
+                self.statusline_index = 0
             self.status = ""
         elif token == "/":
             self.filtering = True
@@ -770,7 +1086,14 @@ class App:
             self.request_close()
 
     def click(self, column, line):
-        if self.confirm_close or self.field or self.editor or line not in self.hits:
+        if self.confirm_close or self.field or self.editor:
+            return
+        if line in self.statusline_hits:
+            self.selected = self.rows.index(self.statusline_setting())
+            self.statusline_index = self.statusline_hits[line]
+            self.status = ""
+            return
+        if line not in self.hits:
             return
         self.selected, self.status = self.hits[line], ""
         if column >= VALUE_COLUMN:
@@ -828,7 +1151,8 @@ class App:
         elif kind == "cycle":
             text = choice_label(value)
         elif kind == "checklist":
-            text = f"{', '.join(value) or 'automatic'} >"
+            empty = "(empty)" if setting.key == STATUSLINE_KEY else "automatic"
+            text = f"{', '.join(value) or empty} >"
         elif kind == "list":
             text = f"{len(value)} {'entry' if len(value) == 1 else 'entries'} >"
         elif kind == "number":
@@ -887,6 +1211,7 @@ class App:
 
     def body(self, width):
         """The scrolling lines, the line to keep visible and {line: row index}."""
+        self._block_rows = {}
         if self.editor:
             return self.editor_body(width)
         if self.doctor_open():
@@ -906,6 +1231,12 @@ class App:
             lines.append("")
         group = None
         for index, setting in enumerate(self.rows):
+            if (
+                setting.key == STATUSLINE_KEY
+                and self.tab == ADVANCED_TAB
+                and not self.searching()
+            ):
+                continue
             if self.searching() and tab_of(setting) != group:
                 group = tab_of(setting)
                 lines.append(f"\033[1m{TABS[group][0]}{RESET}")
@@ -920,6 +1251,39 @@ class App:
             else:
                 text = label + self.shown(setting)
             lines.append(f"\033[7m{text}{RESET}" if picked else text)
+        if self.tab == ADVANCED_TAB and not self.searching():
+            self.sync_statusline()
+            values = self.statusline_preview_values
+            if values is None:
+                values = self.statusline_preview_values = self.statusline_probe()
+            sl_setting = self.statusline_setting()
+            heading = f"\033[1mStatus line{RESET}"
+            if sl_setting.env in self.environ:
+                heading += f"  \033[2menv {sl_setting.env} wins{RESET}"
+            lines.extend(["", heading])
+            active = self.in_statusline()
+            for idx, (block_id, enabled) in enumerate(self.statusline_items):
+                _, name, sample, _, _, note = STATUSLINE_BY_ID[block_id]
+                picked = active and idx == self.statusline_index
+                if picked:
+                    focus = len(lines)
+                self._block_rows[len(lines)] = idx
+                raw = values.get(block_id, "")
+                if block_id == "style" and (not raw or raw == "default"):
+                    shown = sample
+                else:
+                    shown = raw or sample
+                suffix = f" ({note})" if note else ""
+                mark = ">" if picked else " "
+                tick = "[x]" if enabled else "[ ]"
+                text = f"{mark} {tick} {name:<14} {clean(shown)}{suffix}"
+                if picked:
+                    lines.append(f"\033[7m{text}{RESET}")
+                elif not enabled:
+                    lines.append(f"\033[2m{text}{RESET}")
+                else:
+                    lines.append(text)
+            lines.extend(["", self.statusline_preview_line()])
         if not self.rows:
             lines.append("no setting matches")
         return lines, focus, rows
@@ -957,6 +1321,8 @@ class App:
             hint = self.doctor.hint()
         elif self.update_open():
             hint = OFFER_HINT if self.offered() else UPDATE_HINT
+        elif self.in_statusline():
+            hint = STATUSLINE_HINT
         else:
             hint = MAIN_HINT
             if setting in self.pending:
@@ -1001,11 +1367,23 @@ class App:
                 self.top = max(0, focus - above)
             elif focus >= self.top + room:
                 self.top = focus - room + 1
+            if (
+                self.in_statusline()
+                and self.statusline_index == len(self.statusline_items) - 1
+                and room >= 4
+                and len(body) - 1 >= self.top + room
+            ):
+                self.top = len(body) - room
             self.top = max(0, min(self.top, len(body) - room))
         window = body[self.top : self.top + room]
         self.hits = {
             len(head) + line - self.top + 1: index
             for line, index in rows.items()
+            if 0 <= line - self.top < len(window)
+        }
+        self.statusline_hits = {
+            len(head) + line - self.top + 1: idx
+            for line, idx in self._block_rows.items()
             if 0 <= line - self.top < len(window)
         }
         lines = [fit(line, width) for line in head + window + footer]

@@ -61,10 +61,13 @@ class UsageViewTest(IsolatedTestCase):
         window = data.Window("Weekly", 75, 1800, 3600, 0)
         colored = " ".join(view.limit_lines(window, 0, "codex", True))
         plain = " ".join(view.limit_lines(window, 0, "codex", False))
-        self.assertIn(view.PALETTE["short"] + "▎", colored)
-        self.assertIn(view.PALETTE["codex"] + "█", colored)
+        self.assertIn(data.PALETTE["short"] + "▎", colored)
+        self.assertIn(data.PALETTE["codex"] + "█", colored)
         self.assertEqual(SGR.sub("", colored), plain)
         self.assertIn("runs out in", plain)
+
+    def test_palette_and_style_come_from_shared_usage_data(self):
+        self.assertIs(view.style, data.style)
 
     def test_keys_refresh_and_close(self):
         calls = []

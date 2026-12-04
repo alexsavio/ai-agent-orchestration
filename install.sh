@@ -774,6 +774,15 @@ personal_config() {
   drop_removed_keys
   have=$(settings_cli keys "$CONFIG" 2>&1) || die "${have#ERROR: }"
   have=" $have "
+  case "$have" in
+    *" ORCH_STATUSLINE_BLOCKS "*) ;;
+    *)
+      local default_blocks
+      default_blocks=$(settings_cli default ORCH_STATUSLINE_BLOCKS) || die "cannot read default ORCH_STATUSLINE_BLOCKS"
+      write_config_key ORCH_STATUSLINE_BLOCKS "$default_blocks"
+      have="$have ORCH_STATUSLINE_BLOCKS "
+      ;;
+  esac
   load_config_cache
   local missing_project_keys=""
   for k in ORCH_PR_TABS_ORG ORCH_PR_TABS_DEFAULT_REPO ORCH_PR_TABS_OPEN_ALL; do

@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import question_remind
+from reminder_picker import RESET
 from usage_records import (
     FRESH_S,
     LedgerUnreadable,
@@ -37,6 +38,18 @@ TAIL_BYTES = 256 * 1024
 ROLLOUTS_MAX = 48
 PROVIDERS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
 PROVIDER_TAGS = (("claude", "C"), ("codex", "X"), ("gemini", "G"))
+PALETTE = {
+    "claude": "\033[38;2;184;87;58m",
+    "codex": "\033[38;2;0;125;139m",
+    "gemini": "\033[38;2;56;128;74m",
+    "good": "\033[38;2;56;128;74m",
+    "tight": "\033[38;2;151;110;16m",
+    "short": "\033[38;2;202;67;63m",
+    "secondary": "\033[38;2;117;117;117m",
+    "divider": "\033[2m",
+    "active": "\033[1;7m",
+    "heading": "\033[1m",
+}
 REFRESH_INTERVAL = 60
 GEMINI_REFRESH_INTERVAL = 5 * 60
 AUTO_REFRESH_SETTING = "ORCH_HERDR_USAGE_AUTO_REFRESH"
@@ -581,16 +594,23 @@ def cached_fallback(path, now):
     return {provider: cached_readings(items, now) for provider, items in limits.items()}
 
 
-def summary_line(limits, now):
+def style(text, shade, color):
+    return PALETTE[shade] + text + RESET if color else text
+
+
+def summary_line(limits, now, *, color=False):
     parts = []
     for provider, tag in PROVIDER_TAGS:
+        letter = style(tag, provider, color)
         item = weekly_window(limits, provider)
         if not current_reading(item, now):
-            parts.append(f"{tag} ?")
+            parts.append(f"{letter} {style('?', 'secondary', color)}")
             continue
         status, _ = pace(item, now)
-        arrow = "↑" if status == "short" else ""
-        parts.append(f"{tag} {round(item.used)}%{arrow}")
+        shade = "secondary" if status == "unknown" else status
+        pct = style(f"{round(item.used)}%", shade, color)
+        arrow = style("↑", "short", color) if status == "short" else ""
+        parts.append(f"{letter} {pct}{arrow}")
     return " · ".join(parts)
 
 
