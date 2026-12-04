@@ -40,17 +40,15 @@ SH
   WRAPPER="$HOME/.local/bin/orch-signal-agy"
   mkdir -p "$HOME/.local/bin"
   ln -s "$ROOT/orch-signal-agy" "$WRAPPER"
-  ln -s "$ROOT/github-write" "$HOME/.local/bin/github-write"
 }
 
-# allow_rules: the permissions.allow entries of the --settings JSON in the agent start call, one per line.
-allow_rules() {
-  python3 -c 'import json, sys; line = open(sys.argv[1]).read(); print("\n".join(json.loads(line.split(" --settings ", 1)[1])["permissions"]["allow"]))' "$HERDR_CALLS"
+install_rules() {
+  run python3 -I "$ROOT/lib/agy_settings.py" allow "$ROOT" "$ORCH_CONFIG" "$HOME/.claude/heavy-slots"
+  [ "$status" -eq 0 ]
 }
 
-# has_rule <rule>: the start call grants exactly this rule.
 has_rule() {
-  allow_rules | grep -qxF "$1"
+  jq -e --arg rule "$1" '.permissions.allow | index($rule) != null' "$SETTINGS" >/dev/null
 }
 
 teardown() {
@@ -60,20 +58,20 @@ teardown() {
 @test "worker tier starts agy with --model and --mode auto" {
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [[ "$(cat "$HERDR_CALLS")" == "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto --settings {"* ]] || false
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
 }
 
 @test "smart tier starts agy with the smart model" {
   run "$SCRIPT" w1 pane1 smart "$REPORTS"
   [ "$status" -eq 0 ]
-  [[ "$(cat "$HERDR_CALLS")" == "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode auto --settings {"* ]] || false
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode auto" ]
 }
 
 @test "one set Gemini model serves both tiers" {
   printf '[models]\ngemini_worker = ""\ngemini_smart = "gemini-4-neon-high"\n' >"$ORCH_CONFIG"
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [[ "$(cat "$HERDR_CALLS")" == "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode auto --settings {"* ]] || false
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode auto" ]
 }
 
 @test "an empty tier setting with no fallback means gemini is not configured" {
@@ -130,7 +128,7 @@ teardown() {
   printf '[models]\ngemini_worker = "gemini-4-neon-medium"\n' >"$ORCH_CONFIG"
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [[ "$(cat "$HERDR_CALLS")" == "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto --settings {"* ]] || false
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
 }
 
 @test "a missing agy plugin manifest is refused" {
@@ -166,77 +164,32 @@ teardown() {
   [ ! -e "$HERDR_CALLS" ]
 }
 
-@test "agy gets read rules for the orch checkout, config and report root and write rules for the worker's report folder and slots" {
+@test "the launcher creates the report and slot folders" {
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  has_rule "read_file($ROOT)"
-  has_rule "read_file($ORCH_CONFIG)"
-  has_rule "read_file($HOME/.claude/worker-reports)"
-  has_rule "write_file($REPORTS)"
-  has_rule "write_file($HOME/.claude/heavy-slots)"
-  ! has_rule "write_file($HOME/.claude/worker-reports)" || false
   [ -d "$REPORTS" ]
   [ -d "$HOME/.claude/heavy-slots" ]
 }
 
-@test "agy gets only the routine worker command prefixes" {
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
-  LC_ALL=C sort <<RULES | diff -u - <(allow_rules | grep -vE '^(read_file|write_file)\(/' | LC_ALL=C sort)
-command($WRAPPER)
-command(gh pr view)
-command(gh pr list)
-command(gh pr diff)
-command(gh pr checks)
-command(gh issue view)
-command(gh issue list)
-command(gh run view)
-command(gh run list)
-command(gh api graphql -f)
-command(gh api graphql --raw-field)
-command(git add)
-command(git branch)
-command(git checkout)
-command(git commit)
-command(git diff)
-command(git fetch)
-command(git log)
-command(git merge)
-command(git push)
-command(git rev-parse)
-command(git show)
-command(git status)
-command(git switch)
-command(github-write)
-command($HOME/.local/bin/github-write)
-command($ROOT/github-write)
-command(docker build)
-command(docker buildx build)
-command(docker run)
-RULES
-}
-
 @test "a start through the installed coordinator link finds the checkout's wrapper" {
   mkdir -p "$HOME/.claude/coordinator/watchers"
-  for f in gemini-start.sh agy-sandbox-settings.py watchers/coord-lib.sh; do
+  for f in gemini-start.sh watchers/coord-lib.sh; do
     ln -s "$ROOT/coordinator/$f" "$HOME/.claude/coordinator/$f"
   done
   run "$HOME/.claude/coordinator/gemini-start.sh" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  has_rule "command($WRAPPER)"
+  [ -s "$HERDR_CALLS" ]
 }
 
 @test "relative launcher links, started from another folder, find the checkout's wrapper" {
   mkdir -p "$HOME/.claude/coordinator/watchers" "$TMP/elsewhere"
   ln -s "$ROOT" "$HOME/checkout"
-  for f in agy-sandbox-settings.py watchers/coord-lib.sh; do
-    ln -s "$ROOT/coordinator/$f" "$HOME/.claude/coordinator/$f"
-  done
+  ln -s "$ROOT/coordinator/watchers/coord-lib.sh" "$HOME/.claude/coordinator/watchers/coord-lib.sh"
   ln -s ../../checkout/coordinator/gemini-start.sh "$HOME/.claude/coordinator/gemini-start.sh"
   cd "$TMP/elsewhere"
   run "$HOME/.claude/coordinator/gemini-start.sh" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  has_rule "command($WRAPPER)"
+  [ -s "$HERDR_CALLS" ]
 }
 
 # checkout_copy: a private checkout holding what gemini-start.sh runs, with the wrapper linked to it.
@@ -302,30 +255,6 @@ checkout_copy() {
   [ ! -e "$HERDR_CALLS" ]
 }
 
-# writable <path>: a write_file rule names the path or a folder above it.
-writable() {
-  local rule
-  while IFS= read -r rule; do
-    case "$rule" in "write_file("*) rule=${rule#write_file(}; rule=${rule%)}
-      case "$1" in "$rule" | "$rule"/*) return 0 ;; esac ;;
-    esac
-  done < <(allow_rules)
-  return 1
-}
-
-@test "the write rules cover a report in the worker's folder and not machine-rules.md, its target or the top folder" {
-  mkdir -p "$HOME/.claude/worker-reports" "$TMP/checkout"
-  printf 'rules\n' >"$TMP/checkout/machine-rules.md"
-  ln -s "$TMP/checkout/machine-rules.md" "$HOME/.claude/worker-reports/machine-rules.md"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS/"
-  [ "$status" -eq 0 ]
-  writable "$REPORTS/report.md"
-  ! writable "$HOME/.claude/worker-reports/machine-rules.md" || false
-  ! writable "$TMP/checkout/machine-rules.md" || false
-  ! writable "$HOME/.claude/worker-reports/top.md" || false
-  ! writable "$HOME/.claude/worker-reports/other/report.md" || false
-}
-
 @test "a missing report folder argument is refused" {
   run "$SCRIPT" w1 pane1 worker
   [ "$status" -eq 2 ]
@@ -356,41 +285,26 @@ writable() {
   done
 }
 
-@test "a configured heavy-slot dir gets the write rule" {
-  export ORCH_HEAVY_SLOTS_DIR="$TMP/slots"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
-  has_rule "write_file($TMP/slots)"
-  ! has_rule "write_file($HOME/.claude/heavy-slots)" || false
-}
-
-@test "the global git config, its includes, the excludes file and the worktree's git dir are readable" {
+@test "the global git config, its includes, and the excludes file are readable without a git common-dir grant" {
   printf '[include]\n\tpath = ~/.gitconfig.local\n[core]\n\texcludesFile = ~/.gitignore_global\n' >"$HOME/.gitconfig"
   printf '[user]\n\tname = probe\n' >"$HOME/.gitconfig.local"
   : >"$HOME/.gitignore_global"
   git init -q "$TMP/main"
   git -C "$TMP/main" -c user.email=a@b -c user.name=a commit -q --allow-empty -m init
   git -C "$TMP/main" worktree add -q "$TMP/wt" 2>/dev/null
-  export PANE_CWD="$TMP/wt"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  cd "$TMP/wt"
+  install_rules
   has_rule "read_file($HOME/.gitconfig)"
   has_rule "read_file($HOME/.gitconfig.local)"
   has_rule "read_file($HOME/.gitignore_global)"
-  has_rule "read_file($TMP/main/.git)"
+  ! has_rule "read_file($TMP/main/.git)" || false
 }
 
-@test "an includeIf for the pane's repo and git's default ignore and attributes files are readable" {
-  git init -q "$TMP/main"
-  printf '[includeIf "gitdir:%s/main/"]\n\tpath = ~/.gitconfig.work\n' "$TMP" >"$HOME/.gitconfig"
-  printf '[user]\n\tname = work\n' >"$HOME/.gitconfig.work"
+@test "default Git ignore and attributes files are readable" {
   mkdir -p "$HOME/.config/git"
   : >"$HOME/.config/git/ignore"
   : >"$HOME/.config/git/attributes"
-  export PANE_CWD="$TMP/main"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
-  has_rule "read_file($HOME/.gitconfig.work)"
+  install_rules
   has_rule "read_file($HOME/.config/git/ignore)"
   has_rule "read_file($HOME/.config/git/attributes)"
 }
@@ -399,8 +313,7 @@ writable() {
   printf '[include]\n\tpath = ~/.gitconfig.inc\n' >"$HOME/.gitconfig"
   printf '[core]\n\texcludesFile = ~/.ignore.inc\n' >"$HOME/.gitconfig.inc"
   : >"$HOME/.ignore.inc"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  install_rules
   has_rule "read_file($HOME/.ignore.inc)"
 }
 
@@ -410,8 +323,7 @@ writable() {
   printf '[include]\n\tpath = ~/.gitconfig.xdg\n' >"$HOME/.config/git/config"
   printf '[core]\n\texcludesFile = ~/.ignore.xdg\n' >"$HOME/.gitconfig.xdg"
   : >"$HOME/.ignore.xdg"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  install_rules
   has_rule "read_file($HOME/.gitconfig)"
   has_rule "read_file($HOME/.config/git/config)"
   has_rule "read_file($HOME/.gitconfig.xdg)"
@@ -425,32 +337,47 @@ writable() {
   printf '[include]\n\tpath = empty.inc\n\tpath = ~/comment.inc\n' >"$HOME/main.inc"
   : >"$HOME/empty.inc"
   printf '# nothing set\n' >"$HOME/comment.inc"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  install_rules
   has_rule "read_file($HOME/.gitconfig)"
   has_rule "read_file($HOME/empty.inc)"
   has_rule "read_file($HOME/comment.inc)"
 }
 
-@test "an empty includeIf target is readable only when its condition holds in the pane's folder" {
+@test "only active conditional Git includes receive read grants" {
   git init -q "$HOME/main"
+  cd "$HOME/main"
   printf '[includeIf "gitdir:%s/main/"]\n\tpath = ~/work.inc\n[includeIf "gitdir:./main/"]\n\tpath = ~/relative.inc\n[includeIf "gitdir:%s/other/"]\n\tpath = ~/other.inc\n' "$HOME" "$HOME" >"$HOME/.gitconfig"
   : >"$HOME/work.inc"
   : >"$HOME/relative.inc"
   : >"$HOME/other.inc"
-  export PANE_CWD="$HOME/main"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  install_rules
   has_rule "read_file($HOME/work.inc)"
   has_rule "read_file($HOME/relative.inc)"
   ! has_rule "read_file($HOME/other.inc)" || false
 }
 
+@test "Git origins include a target matched by a global remote URL" {
+  cat >"$HOME/.gitconfig" <<'GITCONFIG'
+[includeIf "hasconfig:remote.*.url:https://example.invalid/active/**"]
+  path = ~/active.inc
+[includeIf "hasconfig:remote.*.url:https://example.invalid/inactive/**"]
+  path = ~/inactive.inc
+[remote "origin"]
+  url = https://example.invalid/active/project
+GITCONFIG
+  printf '[core]\n  excludesFile = ~/remote-ignore\n' >"$HOME/active.inc"
+  printf '[user]\n  name = inactive\n' >"$HOME/inactive.inc"
+  : >"$HOME/remote-ignore"
+  install_rules
+  has_rule "read_file($HOME/active.inc)"
+  has_rule "read_file($HOME/remote-ignore)"
+  ! has_rule "read_file($HOME/inactive.inc)" || false
+}
+
 @test "an empty GIT_CONFIG_GLOBAL file is readable" {
   : >"$HOME/global.conf"
   export GIT_CONFIG_GLOBAL="$HOME/global.conf"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  install_rules
   has_rule "read_file($HOME/global.conf)"
 }
 
@@ -458,26 +385,23 @@ writable() {
   printf '[user]\n\tname = home\n' >"$HOME/.gitconfig"
   mkdir -p "$HOME/.config/git"
   : >"$HOME/.config/git/config"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  install_rules
   has_rule "read_file($HOME/.config/git/config)"
 }
 
 @test "paths that do not exist get no rule" {
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  install_rules
   has_rule "read_file($ORCH_CONFIG)"
-  ! allow_rules | grep -qF '.config/git' || false
-  ! allow_rules | grep -qF '.git)' || false
-  ! allow_rules | grep -qF 'gitconfig' || false
+  ! jq -r '.permissions.allow[]' "$SETTINGS" | grep -qF '.config/git' || false
+  ! jq -r '.permissions.allow[]' "$SETTINGS" | grep -qF '.git)' || false
+  ! jq -r '.permissions.allow[]' "$SETTINGS" | grep -qF 'gitconfig' || false
 }
 
 @test "a symlinked path is granted at its link and its target" {
   mkdir -p "$TMP/elsewhere"
   mv "$ORCH_CONFIG" "$TMP/elsewhere/orchestration.toml"
   ln -s "$TMP/elsewhere/orchestration.toml" "$ORCH_CONFIG"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 0 ]
+  install_rules
   has_rule "read_file($ORCH_CONFIG)"
   has_rule "read_file($TMP/elsewhere/orchestration.toml)"
 }
@@ -497,6 +421,24 @@ settings_dir() {
 seed_settings() {
   mkdir -p "${SETTINGS%/*}"
   printf '%s\n' "$1" >"$SETTINGS"
+}
+
+@test "install preserves escaped surrogates and literal Unicode when adding rules" {
+  seed_settings '{"surrogate": "\ud800", "note": "é"}'
+  install_rules
+  run python3 - "$SETTINGS" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+raw = Path(sys.argv[1]).read_text(encoding="utf-8")
+data = json.loads(raw)
+assert "command(git commit)" in data["permissions"]["allow"]
+assert data["surrogate"] == "\ud800"
+assert data["note"] == "é"
+assert "é" in raw
+PYTHON
+  [ "$status" -eq 0 ]
 }
 
 @test "a symlinked pane folder is trusted by its resolved path" {
@@ -548,6 +490,41 @@ refused_unchanged() {
   refused_unchanged '{"trustedWorkspaces": [' 'is not valid JSON'
 }
 
+@test "duplicate agy settings keys are refused at every object level" {
+  for input in '{"permissions":{"deny":["command(git clean)"]},"permissions":{"allow":[]}}' '{"permissions":{"deny":[],"deny":["command(git clean)"]}}'; do
+    refused_unchanged "$input" 'is not valid JSON (duplicate object key)'
+    install_rules
+    [[ "$output" == *"is not valid JSON"* ]] || false
+    cmp "$TMP/before" "$SETTINGS"
+  done
+}
+
+@test "an agy settings save during the installer write is retained" {
+  seed_settings '{"model":"old"}'
+  run python3 -I - "$ROOT/lib/agy_settings.py" allow "$ROOT" "$ORCH_CONFIG" "$HOME/.claude/heavy-slots" <<'PYTHON'
+import os
+import runpy
+import sys
+from pathlib import Path
+
+settings = Path.home() / ".gemini/antigravity-cli/settings.json"
+fsync = os.fsync
+
+def save_personal_settings(fd):
+    fsync(fd)
+    saved = settings.with_suffix(".saved")
+    saved.write_text('{"model":"new"}\n', encoding="utf-8")
+    saved.replace(settings)
+
+os.fsync = save_personal_settings
+runpy.run_path(sys.argv.pop(1), run_name="__main__")
+PYTHON
+  [ "$status" -eq 0 ]
+  [ "$(cat "$SETTINGS")" = '{"model":"new"}' ]
+  [[ "$output" == *"settings changed during update"* ]] || false
+  [ "$(settings_dir)" = 'settings.json settings.json.orch-lock ' ]
+}
+
 @test "a top level that is not an object is refused and left unchanged" {
   refused_unchanged '[]' 'is not a JSON object'
 }
@@ -577,17 +554,23 @@ refused_unchanged() {
 
 @test "a failed write leaves the file and no temp file, and agy does not start" {
   seed_settings '{}'
-  mkdir "$TMP/inject"
-  printf 'import os\ndef fail(*a, **k):\n    raise OSError("disk full")\nos.replace = fail\n' >"$TMP/inject/fault.py"
   loader=$(. "$ROOT/coordinator/watchers/coord-lib.sh" && orch_python)
   # -I ignores PYTHONPATH, so the wrapper loads the fault itself.
   cat >"$TMP/bin/failing-python" <<SH
 #!/bin/sh
-if [ "\$2" = - ]; then
-  { cat "$TMP/inject/fault.py"; cat; } >"$TMP/inject/run.py"
-  shift 2
-  exec "$loader" -I "$TMP/inject/run.py" "\$@"
-fi
+case "\$2" in */lib/agy_settings.py)
+  shift
+  exec "$loader" -I -c '
+import os, runpy, sys
+
+def fail(*args):
+    raise OSError("disk full")
+
+os.replace = fail
+runpy.run_path(sys.argv.pop(1), run_name="__main__")
+' "\$@"
+  ;;
+esac
 exec "$loader" "\$@"
 SH
   chmod +x "$TMP/bin/failing-python"
@@ -682,5 +665,5 @@ SH
 @test "a normal job name starts" {
   run "$SCRIPT" fix-login-bug pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [[ "$(cat "$HERDR_CALLS")" == "agent start fix-login-bug --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto --settings {"* ]] || false
+  [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
 }

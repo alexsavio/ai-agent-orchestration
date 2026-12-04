@@ -20,12 +20,12 @@ DOC_READERS = {
     "watchers",
 }
 SOURCES = {
+    "lib/agy_settings.py": {"bats:gemini-start", "bats:install"},
     "lib/sweep_record.py": SWEEP,
     "lib/sweep_run.py": {"bats:sweep-run"},
     "orch-sweep": SWEEP,
     "orch-sweep-record": SWEEP,
     "docs/sweep-script.md": {"bats:sweep-run"},
-    "coordinator/agy-sandbox-settings.py": {"bats:gemini-start"},
     "coordinator/gemini-start.sh": {"bats:gemini-start"},
     "coordinator/settings-view.py": {"watchers"},
     "coordinator/todo-panel.html": {"watchers"},
@@ -78,7 +78,7 @@ MACOS_NATIVE = {
     "chrome/pr-tabs/extension.id",
     "chrome/pr-tabs/extension/manifest.json",
     "chrome/pr-tabs/public/manifest.json",
-    "coordinator/agy-sandbox-settings.py",
+    "lib/agy_settings.py",
     "coordinator/settings-view.py",
     "coordinator/update-view.py",
     "coordinator/watchers/close_worker.py",

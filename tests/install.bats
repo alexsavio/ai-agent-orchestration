@@ -1909,6 +1909,7 @@ TOML
   check_doc_contains skills/architect/SKILL.md 'joins the running turn'
   check_doc_contains skills/finalize-sweep/SKILL.md '## Report-only mode'
   check_doc_contains skills/finalize-sweep/SKILL.md 'max-slices=<n>'
+  check_doc_contains docs/workers.md '](../snippets/agy-sandbox.md)'
   for doc in skills/architect/references/worker-close.md skills/architect/SKILL.md skills/coordinate/SKILL.md docs/architecture.md; do
     check_doc_contains "$doc" 'composer-state.py'
   done
@@ -2231,4 +2232,65 @@ STEP_PLAN='@step plan Link shared files
   contains "$output" '@step failed Set up background services'
   not_contains "$output" '@step done Set up background services'
   [ "$(progress_lines "$output" | tail -n 1)" = '@step done Update agent rules' ]
+}
+
+@test "install appends agy worker rules once and keeps personal settings" {
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  mkdir -p "$(dirname "$settings")"
+  printf '%s\n' '{"permissions":{"allow":["command(mise)","command(git commit)","command(mise)"],"deny":["command(git clean)"],"ask":["command(git push)"]},"trustedWorkspaces":["/work"]}' >"$settings"
+  chmod 640 "$settings"
+  export ORCH_HEAVY_SLOTS_DIR="$TMP/custom-\$HOME-slots"
+  fresh_install
+  local agy_home slots
+  agy_home=$(python3 -c 'from pathlib import Path; print(Path.home())')
+  slots=$(python3 -c 'import os; print(os.path.abspath(os.environ["ORCH_HEAVY_SLOTS_DIR"]))')
+  jq -e --arg home "$agy_home" --arg clone "$(cd "$CLONE" && pwd -P)" --arg slots "$slots" '
+    .trustedWorkspaces == ["/work"] and
+    .permissions.deny == ["command(git clean)"] and
+    .permissions.ask == ["command(git push)"] and
+    (.permissions.allow as $allow |
+      $allow[:3] == ["command(mise)","command(git commit)","command(mise)"] and
+      ([$allow[] | select(. == "command(git commit)")] | length) == 1 and
+      ([
+        "read_file(\($clone))",
+        "read_file(\($home)/.claude/coordinator)",
+        "read_file(\($home)/.claude/worker-reports)",
+        "read_file(\($home)/.claude/orchestration.toml)",
+        "write_file(\($home)/.claude/worker-reports)",
+        "write_file(\($home)/.claude/coordinator/worker-signals)",
+        "write_file(\($slots))",
+        "command(gh pr view)",
+        "command(docker buildx build)"
+      ] + ([ "orch-signal-agy", "github-write", "heavy-slot" ] |
+        map(. as $tool | ["command(\($tool))", "command(~/.local/bin/\($tool))", "command(\($home)/.local/bin/\($tool))"]) |
+        add) | . - $allow) == [])
+  ' "$settings"
+  [ "$(python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$settings")" = 0o640 ]
+  cp "$settings" "$TMP/agy-before"
+  install_ok
+  cmp "$TMP/agy-before" "$settings"
+}
+
+@test "install warns and leaves malformed agy JSON intact" {
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  mkdir -p "$(dirname "$settings")"
+  printf '%s\n' '{"permissions":' >"$TMP/agy-before"
+  cp "$TMP/agy-before" "$settings"
+  fresh_install
+  contains "$output" "/.gemini/antigravity-cli/settings.json is not valid JSON; skipped agy permission rules"
+  cmp "$TMP/agy-before" "$settings"
+}
+
+
+@test "install warns and skips a relative agy heavy-slot write grant" {
+  mkdir -p "$HOME/.claude"
+  printf '[heavy_slots]\ndir = "-slots"\n' >"$HOME/.claude/orchestration.toml"
+  fresh_install
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  jq -e '
+    .permissions.allow as $allow |
+    ($allow | index("command(heavy-slot)") != null) and
+    all($allow[]; endswith("/-slots)") | not)
+  ' "$settings"
+  contains "$output" "heavy_slots.dir must be absolute; skipped agy write rule for '-slots'"
 }

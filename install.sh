@@ -854,6 +854,12 @@ merge_settings() {
   [ -n "$current" ] || say "added" "$settings: statusLine ($STATUSLINE_CMD)"
 }
 
+merge_agy_settings() {
+  local slots
+  slots=$(config_value ORCH_HEAVY_SLOTS_DIR)
+  "$INSTALL_PYTHON" -I "$ORCH_REPO/lib/agy_settings.py" allow -- "$ORCH_REPO" "$CONFIG" "${slots:-"$CLAUDE_DIR/heavy-slots"}"
+}
+
 # Lets sessions run bind-self.py and heavy-slot stop themselves in auto mode. Appends the missing rules to permissions.allow and keeps every entry you have.
 allow_bind_self() {
   local settings="$CLAUDE_DIR/settings.json" script="coordinator/watchers/bind-self.py" bindings="coordinator/watchers/bindings" rules missing tmp backup target mode
@@ -1491,6 +1497,7 @@ fi
 step "$STEP_SETTINGS"
 personal_config
 merge_settings
+merge_agy_settings
 allow_bind_self
 verify_guard
 step "$STEP_ENV"

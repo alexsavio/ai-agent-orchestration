@@ -16,7 +16,8 @@ lists. For PRs, Ubuntu selects checks from changed paths.
 | agy guard adapter source | agy guard Python tests plus first-run and installer Bats |
 | Guard and agy guard test files | the corresponding guard Python suite |
 | To-do panel test, JS, HTML and Python | Node panel tests for the JS and its tests, watcher Python tests for the panel source files |
-| Gemini launcher and agy sandbox settings | gemini-start Bats |
+| Gemini launcher | gemini-start Bats |
+| agy settings helper | gemini-start and installer Bats |
 | agy signal wrapper | orch-signal-agy, gemini-start and installer Bats |
 | Settings and update views, update checks, inbox, feed action patterns and Codex subagent tracking | watcher Python tests |
 | agy conversation lookup | watcher Python tests and close-worker, sweep-record and sweep-run Bats |
