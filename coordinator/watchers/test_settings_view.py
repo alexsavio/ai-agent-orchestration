@@ -1580,6 +1580,15 @@ class ScreenTest(ViewCase):
         )
         self.assertIn("watchers restart", self.view.APPLIES["herdr.update_popup"])
 
+    def test_usage_auto_refresh_applies_on_the_next_pass_of_a_running_watcher(self):
+        self.size = Size(200, 30)
+        self.at("herdr.usage_auto_refresh")
+        self.assertIn(
+            "Applies when the popup opens and on the running usage watcher's next pass.",
+            self.frame(),
+        )
+        self.assertIn("Reinstall to register or remove the service.", self.frame())
+
     def test_the_list_scrolls_to_keep_the_selection_visible(self):
         self.size = Size(100, 14)
         app = self.app()

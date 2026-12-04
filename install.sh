@@ -1008,6 +1008,13 @@ render_services() {
           continue
         fi
         ;;
+      *coord-watcher-usage.*)
+        if [ "$(config_file_value ORCH_HERDR_USAGE_AUTO_REFRESH)" = 0 ]; then
+          label=$(basename "$t" .template)
+          skip "${label%.*} watcher (herdr.usage_auto_refresh is false)"
+          continue
+        fi
+        ;;
     esac
     render_service "$t" "$start_hint"
     dest="$CLAUDE_DIR/${t#"$ORCH_REPO"/}"

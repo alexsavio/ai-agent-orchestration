@@ -1,12 +1,18 @@
+import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from unittest.mock import patch
 
 from test_support import IsolatedTestCase
+
+import usage_data
 
 SCRIPT = Path(__file__).resolve().parents[2] / "orch-usage"
 _loader = SourceFileLoader("orch_usage", str(SCRIPT))
@@ -164,6 +170,108 @@ class LedgerTests(IsolatedTestCase):
 
     def test_missing_ledger(self):
         self.assertEqual(orch_usage.ledger_lines(self.path), ["ledger: none yet"])
+
+
+class LineTests(IsolatedTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+
+    def run_line(self):
+        out = io.StringIO()
+        with (
+            patch.object(orch_usage.Path, "home", return_value=self.home),
+            patch.object(orch_usage.time, "time", return_value=NOW),
+            patch.object(
+                subprocess,
+                "Popen",
+                side_effect=AssertionError(
+                    "orch-usage --line must not spawn processes"
+                ),
+            ),
+            patch.object(
+                usage_data,
+                "collect_limits",
+                side_effect=AssertionError("orch-usage --line must not probe"),
+            ),
+            redirect_stdout(out),
+        ):
+            rc = orch_usage.main(["--line"])
+        return rc, out.getvalue()
+
+    def test_line_reads_cache_only_and_formats_summary(self):
+        limits = {
+            "claude": [
+                usage_data.Window(
+                    "Weekly", 42, NOW + usage_data.WEEK // 2, usage_data.WEEK, NOW
+                )
+            ],
+            "codex": [
+                usage_data.Window(
+                    "Weekly", 89, NOW + usage_data.WEEK // 2, usage_data.WEEK, NOW
+                )
+            ],
+            "gemini": [
+                usage_data.Window(
+                    "Weekly", 12, NOW + usage_data.WEEK // 2, usage_data.WEEK, NOW
+                )
+            ],
+        }
+        usage_data.write_cache(usage_data.cache_path(self.home), limits, NOW)
+        rc, output = self.run_line()
+        self.assertEqual(rc, 0)
+        self.assertEqual(output, "C 42% · X 89%↑ · G 12%\n")
+
+    def test_line_prints_nothing_when_cache_is_missing(self):
+        rc, output = self.run_line()
+        self.assertEqual(rc, 0)
+        self.assertEqual(output, "")
+        self.assertFalse(usage_data.cache_path(self.home).exists())
+
+    def test_line_prints_unknown_when_cache_is_unreadable(self):
+        with (
+            patch.object(Path, "stat", side_effect=PermissionError),
+            patch.object(Path, "read_text", side_effect=PermissionError),
+        ):
+            self.assertEqual(self.run_line(), (0, "C ? · X ? · G ?\n"))
+
+    def test_line_keeps_stale_or_corrupt_cache_read_only(self):
+        stale = {
+            "claude": [
+                usage_data.Window(
+                    "Weekly",
+                    42,
+                    NOW + usage_data.WEEK // 2,
+                    usage_data.WEEK,
+                    NOW - usage_data.FRESH_S - 1,
+                )
+            ],
+            "codex": [
+                usage_data.Window("Weekly", 89, NOW - 1, usage_data.WEEK, NOW - 60)
+            ],
+            "gemini": [
+                usage_data.Window(
+                    "Weekly", 12, NOW + usage_data.WEEK // 2, usage_data.WEEK, NOW - 120
+                )
+            ],
+        }
+        cache = usage_data.cache_path(self.home)
+        usage_data.write_cache(cache, stale, NOW - 120)
+        rc, output = self.run_line()
+        self.assertEqual(rc, 0)
+        self.assertEqual(output, "C ? · X ? · G 12%\n")
+
+        cache.write_text("{not json")
+        rc, output = self.run_line()
+        self.assertEqual(rc, 0)
+        self.assertEqual(output, "C ? · X ? · G ?\n")
+
+    def test_unknown_flag_exits_with_error(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = orch_usage.main(["--bogus"])
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

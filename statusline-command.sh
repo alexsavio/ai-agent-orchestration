@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude Code status line: model, cwd, git branch, output style, context remaining.
+# Claude Code status line: model, cwd, git branch, output style, context remaining, AI usage summary.
 input=$(cat)
 
 model=$(echo "$input" | jq -r '.model.display_name // empty')
@@ -103,6 +103,38 @@ link() {
   if [ -n "$1" ]; then printf '\033]8;;%s\a%s\033]8;;\a' "$1" "$2"; else printf '%s' "$2"; fi
 }
 
+# Run orch-usage --line in its own process group with a 1-second timeout.
+run_usage_line() {
+  local bin=$1 tmp pid watchdog line rc=0
+  tmp=$(mktemp -d 2>/dev/null) || return 1
+  set -m
+  "$bin" --line >"$tmp/output" 2>/dev/null &
+  pid=$!
+  (
+    sleep 1
+    mkdir "$tmp/finished" || exit 0
+    kill -TERM -- "-$pid"
+    sleep 0.1
+    kill -KILL -- "-$pid"
+  ) >/dev/null 2>&1 &
+  watchdog=$!
+  set +m
+  wait "$pid" 2>/dev/null || rc=$?
+  if mkdir "$tmp/finished" 2>/dev/null; then
+    kill -TERM -- "-$watchdog" 2>/dev/null
+    wait "$watchdog" 2>/dev/null
+    if [ "$rc" -eq 0 ]; then
+      IFS= read -r line <"$tmp/output" || true
+      [ -n "$line" ] && printf '%s' "$line"
+    fi
+  else
+    wait "$watchdog" 2>/dev/null
+    rc=124
+  fi
+  rm -rf "$tmp"
+  return "$rc"
+}
+
 branch=""
 worktree=""
 repo_url=""
@@ -175,6 +207,11 @@ if [ -n "$branch" ] && [ -z "$worktree" ]; then
 fi
 if [ -n "$style" ] && [ "$style" != "default" ]; then
   segments+=("$(printf '\033[35m%s\033[0m' "$style")")
+fi
+usage_bin="$HOME/.local/bin/orch-usage"
+if [ -x "$usage_bin" ]; then
+  usage_line=$(run_usage_line "$usage_bin")
+  [ -n "$usage_line" ] && segments+=("$usage_line")
 fi
 
 output=""

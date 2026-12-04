@@ -153,6 +153,8 @@ todo_pane = true
 settings_popup = true
 # install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin
 usage_popup = true
+# Automatically refresh AI usage in the background watcher and while the popup is open. With `false`, the usage watcher skips collection and the popup refreshes only on open and r. `herdr.quota_popup` probes independently. Disable both settings to stop automatic provider probes
+usage_auto_refresh = true
 # install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env
 update_popup = true
 # Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset

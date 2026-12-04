@@ -28,6 +28,7 @@ BOTH = "next script run; watchers after they restart"
 INSTALL = "after you run install.sh"
 WATCHER_POPUP = "after the watchers restart; plugin setup after you run install.sh"
 SCRIPTS_AND_SERVICES = "next script run; services after you run install.sh"
+USAGE_WATCHER = "next usage watcher pass and install.sh for service registration"
 WATCHER_SESSION = "watchers after they restart; sessions at their next recycle"
 SCRIPTS_AND_SESSIONS = "next script run; a running session at its next recycle"
 ALL_READERS = "next script run; watchers after restart; sessions at next recycle"
@@ -132,11 +133,16 @@ APPLIES = {
         "herdr.settings_popup",
         "herdr.usage_popup",
     ),
-    **_applies(SCRIPTS_AND_SERVICES, "watchers.python3", "herdr.bin"),
+    **_applies(
+        SCRIPTS_AND_SERVICES,
+        "watchers.python3",
+        "herdr.bin",
+    ),
     **_applies(ALL_READERS, "heavy_slots.max", "recycle.pct"),
     "recycle.tokens": WATCHER_SESSION,
     "review.finalize_commands": SCRIPTS_AND_SESSIONS,
     "herdr.todo_pane": COORDINATOR_PANE,
+    "herdr.usage_auto_refresh": USAGE_WATCHER,
     "herdr.update_popup": WATCHER_POPUP,
     "herdr.quota_popup": WATCHER_POPUP,
 }
@@ -149,6 +155,7 @@ EFFECT = {
     INSTALL: "Takes effect after you rerun the installer.",
     WATCHER_POPUP: "Takes effect after the watchers restart. Enabling may need the installer.",
     SCRIPTS_AND_SERVICES: "Takes effect on the next run and for services after reinstalling.",
+    USAGE_WATCHER: "Applies when the popup opens and on the running usage watcher's next pass. Reinstall to register or remove the service.",
     WATCHER_SESSION: "Takes effect after watcher restart and session recycle.",
     SCRIPTS_AND_SESSIONS: "Takes effect on the next run and at session recycle.",
     ALL_READERS: "Takes effect on the next run, watcher restart or session recycle.",
@@ -215,6 +222,7 @@ HELP = {
     "herdr.todo_pane": "Shows your to-do list beside the Coordinator.",
     "herdr.settings_popup": "Enables the keyboard shortcut for opening this settings popup.",
     "herdr.usage_popup": "Enables the keyboard shortcut for opening the AI usage popup.",
+    "herdr.usage_auto_refresh": "Refreshes AI usage automatically in the background and while the popup is open. Quota alerts (herdr.quota_popup) probe independently.",
     "herdr.update_popup": "Shows a popup when a new orchestrator version is ready.",
     "herdr.quota_popup": "Warns when a weekly or 5-hour AI quota is below 25% and may run out before reset.",
     "user_todo.status_dir": "Sets the folder the to-do list reads for work status.",

@@ -410,3 +410,99 @@ JSON
   [ ! -e "$(usage_file s9)" ]
   [ "$(find "$HOME/.claude/context-usage" -name ".s9.usage.*" | wc -l | tr -d " ")" = 0 ]
 }
+
+@test "usage summary segment is appended plain after output style when cache exists" {
+  mkdir -p "$HOME/.local/bin" "$HOME/.claude/coordinator"
+  ln -s "$BATS_TEST_DIRNAME/../orch-usage" "$HOME/.local/bin/orch-usage"
+  python3 - "$HOME/.claude/coordinator/usage-cache.json" <<'PY'
+import json, sys, time
+now = time.time()
+week = 7 * 86400
+payload = {
+    "gemini_probed_at": now,
+    "limits": {
+        "claude": [{"label": "Weekly", "used": 96, "reset": now + week / 2, "duration": week, "observed": now, "bucket_id": None, "quota_group": None}],
+        "codex": [{"label": "Weekly", "used": 58, "reset": now + week / 2, "duration": week, "observed": now, "bucket_id": None, "quota_group": None}],
+        "gemini": [{"label": "Weekly", "used": 24, "reset": now + week / 2, "duration": week, "observed": now, "bucket_id": None, "quota_group": None}],
+    },
+}
+with open(sys.argv[1], "w") as handle:
+    json.dump(payload, handle)
+PY
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  plain=$(strip_all "$output")
+  [ "$plain" = "Claude | tmp | ELI5 | C 96%↑ · X 58%↑ · G 24%" ]
+  [[ "$output" == *$'\033[2m|\033[0m C 96%↑ · X 58%↑ · G 24%' ]] || return 1
+}
+
+@test "usage summary segment is skipped when cache is missing, tool fails, or tool hangs" {
+  mkdir -p "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-usage" "$HOME/.local/bin/orch-usage"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | tmp | ELI5" ]
+
+  rm -f "$HOME/.local/bin/orch-usage"
+  printf '#!/bin/sh\nprintf "failed-usage-sentinel\\n"\nexit 1\n' >"$HOME/.local/bin/orch-usage"
+  chmod +x "$HOME/.local/bin/orch-usage"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | tmp | ELI5" ]
+
+  printf '#!/bin/sh\nsleep 10\n' >"$HOME/.local/bin/orch-usage"
+  started=$(python3 -c 'import time; print(int(time.monotonic()))')
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  elapsed=$(( $(python3 -c 'import time; print(int(time.monotonic()))') - started ))
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | tmp | ELI5" ]
+  [ "$elapsed" -lt 4 ]
+}
+
+@test "usage timeout discards partial output and kills the leader and child" {
+  mkdir -p "$HOME/.local/bin"
+  mkfifo "$HOME/usage-pipe"
+  cat >"$HOME/.local/bin/orch-usage" <<'PY'
+#!/usr/bin/env python3
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+writer = os.open(Path.home() / "usage-pipe", os.O_RDWR | os.O_NONBLOCK)
+child = os.fork()
+if child:
+    if os.environ["USAGE_TERM"] == "exit":
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    Path.home().joinpath("usage-ready").touch()
+    print("partial-usage-sentinel", flush=True)
+release = Path.home() / "usage-release"
+end = time.monotonic() + 10
+while not release.exists() and time.monotonic() < end:
+    time.sleep(0.02)
+PY
+  chmod +x "$HOME/.local/bin/orch-usage"
+
+  for mode in exit ignore; do
+    export USAGE_TERM="$mode"
+    run_line /tmp
+    if [ ! -f "$HOME/usage-ready" ] ||
+      ! python3 -c 'import os; from pathlib import Path; os.read(os.open(Path.home() / "usage-pipe", os.O_RDONLY | os.O_NONBLOCK), 1)'; then
+      touch "$HOME/usage-release"
+      return 1
+    fi
+    [ "$status" -eq 0 ]
+    [ "$(strip_all "$output")" = "Claude | tmp" ]
+    rm "$HOME/usage-ready"
+  done
+}

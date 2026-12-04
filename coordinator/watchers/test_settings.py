@@ -1603,6 +1603,14 @@ class DriftTest(SettingsTest):
             doc,
         )
 
+    def test_usage_auto_refresh_help_mentions_independent_quota_probes(self):
+        row = next(
+            line
+            for line in s.markdown_table("global").splitlines()
+            if line.startswith("| `herdr.usage_auto_refresh` |")
+        )
+        self.assertIn("`herdr.quota_popup` probes independently", row)
+
     def test_links_to_the_settings_doc_reach_a_heading(self):
         def anchor(heading):
             kept = "".join(

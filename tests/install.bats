@@ -1607,6 +1607,30 @@ PY
   contains "$output" 'coord-watcher-audit'
 }
 
+# bats test_tags=macos
+@test "usage watcher service uses the default cadence and skips when usage_auto_refresh is false" {
+  fresh_install
+  config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET '/tmp/socket'
+  install_ok
+  case "$(uname -s)" in
+    Darwin) adapter=macos; suffix=plist ;;
+    Linux) adapter=linux; suffix=service ;;
+  esac
+  services="$HOME/.claude/coordinator/watchers/service/$adapter"
+  usage="$services/orch.coord-watcher-usage.$suffix"
+  [ -f "$usage" ]
+  contains "$(cat "$usage")" 'coord-usage-watch.sh'
+  contains "$(cat "$usage")" '--loop'
+  not_contains "$(cat "$usage")" '--interval'
+  not_contains "$(cat "$usage")" '@ORCH_'
+
+  rm -f "$usage"
+  config_set ORCH_HERDR_USAGE_AUTO_REFRESH '0'
+  install_ok
+  contains "$output" 'orch.coord-watcher-usage watcher (herdr.usage_auto_refresh is false)'
+  [ ! -f "$usage" ]
+}
+
 @test "installed audit entrypoint exports own-PR config to the collector" {
   fresh_install
   config_set ORCH_PR_AUTHOR 'author'
