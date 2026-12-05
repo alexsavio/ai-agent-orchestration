@@ -1529,6 +1529,30 @@ class OutdatedCodeTest(IsolatedTestCase):
             update_popup.read_state(update_popup.state_path(self.env)),
         )
 
+    def test_waiting_update_does_not_start_after_the_code_changed(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow_doctor(*_):
+            release.wait(30)
+            return {"models": [], "tools": []}
+
+        app = self.view.App(
+            self.env, io.StringIO(), lambda: self.size, doctor_fn=slow_doctor
+        )
+        self.addCleanup(app.close)
+        self.keys(app, "u")
+        self.assertTrue(app.pending_update)
+        copy.write_text("new schema\n")
+        release.set()
+        app.doctor_thread.join(30)
+        with patch.object(app.updates, "update") as update:
+            app.poll()
+        self.assertTrue(app.outdated)
+        update.assert_not_called()
+
     def test_changed_code_starts_no_new_check(self):
         copy = self.schema()
         app = self.make_app()

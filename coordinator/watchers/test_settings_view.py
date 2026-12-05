@@ -1127,6 +1127,21 @@ class OutdatedCodeTest(ViewCase):
         app.render()
         app.doctor.open.assert_not_called()
 
+    def test_open_doctor_preview_runs_nothing_after_the_code_changed(self):
+        copy = self.schema()
+        app = self.app()
+        panel = self.view.doctor_tab.DoctorTab(self.env)
+        self.addCleanup(panel.close)
+        panel.results = {"Tool": unittest.mock.Mock(command=["true"])}
+        panel.mode = "update"
+        app.doctor, app.on_doctor = panel, True
+        app.show_tab(self.view.DOCTOR_TAB)
+        self.change_code(copy)
+        app.load()
+        with patch.object(self.view.doctor_tab, "start_batch") as start:
+            self.keys(app, "\r")
+        start.assert_not_called()
+
     def test_broken_file_with_unchanged_code_still_shows_the_error(self):
         import update_check
 
