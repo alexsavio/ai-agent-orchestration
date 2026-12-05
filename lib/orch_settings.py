@@ -1,12 +1,16 @@
 """Every orchestration setting, its TOML key and scope; the readers of the global and repo files."""
 
 import json
+import math
 import os
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -39,6 +43,10 @@ class Setting:
         shared=False,
         pattern=None,
         pattern_doc="",
+        minimum=0,
+        maximum=None,
+        above=None,
+        unique=False,
     ):
         self.key, self.env, self.kind, self.default = key, env, kind, default
         self.scope, self.doc, self.sep, self.paths = scope, doc, sep, paths
@@ -49,8 +57,11 @@ class Setting:
             why,
         )
         self.nonempty = nonempty
+        self.unique = unique
         self.shared = shared
         self.pattern, self.pattern_doc = pattern, pattern_doc
+        # Number range for settings edits.
+        self.minimum, self.maximum, self.above = minimum, maximum, above
 
     @property
     def table(self):
@@ -92,10 +103,26 @@ PROVIDERS = [
         "one",
         default_on=False,
     ),
+    # Gemini through the agy CLI. Off by default until a model is set, unlike codex.
+    Provider(
+        "gemini",
+        ["ORCH_GEMINI_WORKER_MODEL", "ORCH_GEMINI_SMART_MODEL"],
+        "one",
+        default_on=False,
+    ),
 ]
 REQUIRED_PROVIDERS = ["claude"]
 CLAUDE_TIERS = ["haiku", "sonnet", "opus", "fable"]
 EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"]
+STATUSLINE_BLOCKS = [
+    "model",
+    "context",
+    "repo",
+    "worktree",
+    "branch",
+    "style",
+    "usage",
+]
 
 DEFAULT_PATH = [
     "~/.local/bin",
@@ -108,6 +135,31 @@ DEFAULT_PATH = [
 ]
 
 SETTINGS = [
+    _g(
+        "doctor.ai",
+        "ORCH_DOCTOR_AI",
+        "bool",
+        True,
+        "Enable Ask AI in the Doctor tab and orch-doctor --ai",
+    ),
+    _g(
+        "doctor.timeout_s",
+        "ORCH_DOCTOR_TIMEOUT_S",
+        "int",
+        60,
+        "Maximum seconds for the Claude advice request",
+        minimum=1,
+    ),
+    _g(
+        "statusline.blocks",
+        "ORCH_STATUSLINE_BLOCKS",
+        "list",
+        list(STATUSLINE_BLOCKS),
+        "Status line blocks to show, in display order (model, context, repo, worktree, branch, style, usage)",
+        sep=",",
+        choices=STATUSLINE_BLOCKS,
+        unique=True,
+    ),
     _g(
         "pr.author",
         "ORCH_PR_AUTHOR",
@@ -126,8 +178,8 @@ SETTINGS = [
         "pr.bot_reviewer_login",
         "ORCH_BOT_REVIEWER_LOGIN",
         "str",
-        "copilot-pull-request-reviewer",
-        'Bot whose "Needs a closer look" review raises a COPILOT line',
+        "",
+        'Optional bot whose "Needs a closer look" review raises a COPILOT line; empty disables bot-review events',
     ),
     _g(
         "audit.packs_max",
@@ -135,6 +187,7 @@ SETTINGS = [
         "int",
         50,
         "Pack files in a clone of the open work before a PACKS line",
+        minimum=1,
     ),
     _g(
         "audit.worktrees_max",
@@ -142,6 +195,7 @@ SETTINGS = [
         "int",
         40,
         "Worktrees in a clone of the open work before a WORKTREES line",
+        minimum=1,
     ),
     _g(
         "audit.page_prs",
@@ -149,6 +203,8 @@ SETTINGS = [
         "int",
         80,
         "PR search page size (1-100)",
+        minimum=1,
+        maximum=100,
     ),
     _g(
         "audit.page_nodes",
@@ -156,6 +212,8 @@ SETTINGS = [
         "int",
         100,
         "Nested GitHub query page size (1-100); a cut-off result prints TRUNCATED",
+        minimum=1,
+        maximum=100,
     ),
     _g(
         "legacy.scans_max",
@@ -163,6 +221,7 @@ SETTINGS = [
         "int",
         10,
         "PRs scanned for legacy code per audit pass; the rest wait for the next pass",
+        minimum=1,
     ),
     _g(
         "legacy.reads_max",
@@ -170,6 +229,7 @@ SETTINGS = [
         "int",
         20,
         "File reads per PR scan for files GitHub returns without a patch",
+        minimum=1,
     ),
     _g(
         "legacy.map_repo",
@@ -185,6 +245,7 @@ SETTINGS = [
         "int",
         4,
         "Most heavy jobs at once on the machine",
+        minimum=1,
     ),
     _g(
         "heavy_slots.dir",
@@ -213,7 +274,7 @@ SETTINGS = [
         "ORCH_PROVIDERS",
         "list",
         [],
-        "Worker families this machine uses (claude, codex, pi, cursor); claude is required, the Coordinator and the architects run on it. Empty means claude and codex, plus pi or cursor when a model of that family is set. A family left out is never started or asked for, and its model settings may stay empty",
+        "Worker families this machine uses (claude, codex, pi, cursor, gemini); claude is required, the Coordinator and the architects run on it. Empty means claude and codex, plus pi, cursor or gemini when a model of that family is set. A family left out is never started or asked for, and its model settings may stay empty",
         sep=",",
         choices=[p.name for p in PROVIDERS],
         required=REQUIRED_PROVIDERS,
@@ -294,7 +355,25 @@ SETTINGS = [
         "ORCH_CODEX_SMART_REASONING_EFFORT",
         "str",
         "medium",
-        "Reasoning effort for Codex smart starts and resumes: one lowercase word (such as low, medium or high), passed as -c model_reasoning_effort=<value>; the routine worker tier keeps Codex's default",
+        "Reasoning effort for smart Codex worker starts and resumes: one lowercase word (such as low, medium or high), passed as -c model_reasoning_effort=<value>",
+        pattern=r"^[a-z]+$",
+        pattern_doc="one lowercase word, such as low, medium or high",
+    ),
+    _g(
+        "models.codex_worker_reasoning_effort",
+        "ORCH_CODEX_WORKER_REASONING_EFFORT",
+        "str",
+        "medium",
+        "Reasoning effort for routine Codex workers, passed as -c model_reasoning_effort=<value>",
+        pattern=r"^[a-z]+$",
+        pattern_doc="one lowercase word, such as low, medium or high",
+    ),
+    _g(
+        "models.codex_review_reasoning_effort",
+        "ORCH_CODEX_REVIEW_REASONING_EFFORT",
+        "str",
+        "high",
+        "Reasoning effort for Codex reviewers, passed as -c model_reasoning_effort=<value>",
         pattern=r"^[a-z]+$",
         pattern_doc="one lowercase word, such as low, medium or high",
     ),
@@ -333,6 +412,20 @@ SETTINGS = [
         "str",
         "",
         "Cursor CLI model for hard work (for example grok-4.7-high); empty or a placeholder means cursor_worker serves it too. With cursor on, set at least one of the two",
+    ),
+    _g(
+        "models.gemini_worker",
+        "ORCH_GEMINI_WORKER_MODEL",
+        "str",
+        "",
+        "Gemini model for routine work through the agy CLI (for example gemini-4-neon-medium); empty or a placeholder means gemini_smart serves it too. With gemini on, set at least one of the two",
+    ),
+    _g(
+        "models.gemini_smart",
+        "ORCH_GEMINI_SMART_MODEL",
+        "str",
+        "",
+        "Gemini model for hard work through the agy CLI (for example gemini-4-neon-high); empty or a placeholder means gemini_worker serves it too. With gemini on, set at least one of the two",
     ),
     _g(
         "remote_control.architects",
@@ -375,6 +468,7 @@ SETTINGS = [
         "number",
         55,
         "Context percentage used when the token sensor is absent",
+        maximum=100,
     ),
     _g(
         "recycle.park_idle",
@@ -483,6 +577,48 @@ SETTINGS = [
         'install.sh links a Herdr plugin that opens the to-do view in a popup titled "Your to-do" on prefix+t, with a marked `[[keys.command]]` block in Herdr\'s `config.toml`; `false` removes both. Needs the herdr env',
     ),
     _g(
+        "herdr.todo_pane",
+        "ORCH_HERDR_TODO_PANE",
+        "bool",
+        True,
+        "The Coordinator opens a to-do pane beside its own at start and after a recycle; `false` makes `todo-pane.sh` open none and close every pane labelled To-do. The to-do popup is separate",
+    ),
+    _g(
+        "herdr.settings_popup",
+        "ORCH_HERDR_SETTINGS_POPUP",
+        "bool",
+        True,
+        "install.sh links a Herdr plugin that opens a settings editor for this file in a popup on prefix+shift+s, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env",
+    ),
+    _g(
+        "herdr.usage_popup",
+        "ORCH_HERDR_USAGE_POPUP",
+        "bool",
+        True,
+        "install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin",
+    ),
+    _g(
+        "herdr.usage_auto_refresh",
+        "ORCH_HERDR_USAGE_AUTO_REFRESH",
+        "bool",
+        True,
+        "Automatically refresh AI usage in the background watcher and while the popup is open. With `false`, the usage watcher skips collection and the popup refreshes only on open and r. `herdr.quota_popup` probes independently. Disable both settings to stop automatic provider probes",
+    ),
+    _g(
+        "herdr.update_popup",
+        "ORCH_HERDR_UPDATE_POPUP",
+        "bool",
+        True,
+        'install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env',
+    ),
+    _g(
+        "herdr.quota_popup",
+        "ORCH_HERDR_QUOTA_POPUP",
+        "bool",
+        True,
+        "Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset",
+    ),
+    _g(
         "user_todo.status_dir",
         "ORCH_USER_TODO_STATUS_DIR",
         "str",
@@ -520,6 +656,7 @@ SETTINGS = [
         "number",
         20,
         "Host watcher: lowest free memory percentage",
+        maximum=100,
     ),
     _g(
         "host.swap_max_mb",
@@ -555,6 +692,7 @@ SETTINGS = [
         "number",
         1.5,
         "Feed: ratio between severity steps; greater than 1",
+        above=1,
     ),
     _g(
         "alerts.digest_s",
@@ -570,7 +708,7 @@ SETTINGS = [
         1800,
         "Feed: seconds a condition stays clear before its clear line",
     ),
-    _g("hog.gb", "ORCH_HOG_GB", "number", 6, "Hog watcher: process size in GB"),
+    _g("hog.gb", "ORCH_HOG_GB", "number", 3, "Hog watcher: process size in GB"),
     _g(
         "hog.git_gb",
         "ORCH_HOG_GIT_GB",
@@ -591,6 +729,7 @@ SETTINGS = [
         "int",
         1800,
         "Maximum seconds a worker question waits for an answer",
+        minimum=1,
     ),
     _g(
         "workers.wait_s",
@@ -604,7 +743,8 @@ SETTINGS = [
         "ORCH_WAIT_REPEAT_S",
         "number",
         1800,
-        "Seconds between waiting alerts (minimum 60)",
+        "Seconds between repeated waiting alerts and to-do answer failure alerts (minimum 60)",
+        minimum=60,
     ),
     _g(
         "workers.idle_s",
@@ -668,8 +808,8 @@ SETTINGS = [
         "review.finalize_commands",
         "ORCH_REVIEW_FINALIZE_COMMANDS",
         "list",
-        ["/finalize-change-footprint", "/finalize-code-comments"],
-        "Slash commands workers run before calling a PR done or ready; empty skips this step. The global file sets it for every repo; a repo file overrides it",
+        ["/finalize-sweep"],
+        "Slash commands workers run before calling a PR done or ready, and again after every merge or rebase of the base; empty skips this step. The global file sets it for every repo; a repo file overrides it",
         sep="|",
         shared=True,
     ),
@@ -747,13 +887,19 @@ class ConfigError(ValueError):
 
 
 def list_problem(setting, items):
-    """Why items break the setting's choices, required entries or nonempty rule, else None."""
+    """Why items break the setting's choices, uniqueness, required entries or nonempty rule, else None."""
     if setting.nonempty and not items:
         return f"must name at least one of {', '.join(setting.choices)}"
     if setting.choices is not None:
         unknown = [item for item in items if item not in setting.choices]
         if unknown:
             return f"unknown entry {json.dumps(unknown[0])}; known: {', '.join(setting.choices)}"
+    if setting.unique:
+        seen = set()
+        for item in items:
+            if item in seen:
+                return f"duplicate entry {json.dumps(item)}"
+            seen.add(item)
     missing = [item for item in setting.required if item not in items]
     if items and missing:
         return f"must include {json.dumps(missing[0])}" + (
@@ -792,6 +938,30 @@ def claude_tiers(values):
     if problem:
         raise ConfigError(f"{setting.key} ({setting.env}): {problem}")
     return [t for t in CLAUDE_TIERS if t in names]
+
+
+def statusline_blocks(values):
+    """The status line blocks resolved ORCH_* values enable, in configured order."""
+    setting = BY_KEY["statusline.blocks"]
+    text = values.get(setting.env, "")
+    if text == "":
+        return []
+    known = set(STATUSLINE_BLOCKS)
+    seen = set()
+    blocks = []
+    unknown = []
+    for name in text.split(setting.sep):
+        if name in known:
+            if name not in seen:
+                seen.add(name)
+                blocks.append(name)
+        elif name not in unknown:
+            unknown.append(name)
+    if unknown:
+        warn(
+            f"{setting.key} ({setting.env}): ignoring unknown entries {', '.join(json.dumps(x) for x in unknown)}"
+        )
+    return blocks
 
 
 def required_models(values):
@@ -1014,7 +1184,74 @@ def resolved_global(path, environ):
     }
     values[BY_KEY["providers.enabled"].env] = ",".join(enabled_providers(values))
     values[BY_KEY["providers.claude"].env] = ",".join(claude_tiers(values))
+    values[BY_KEY["statusline.blocks"].env] = ",".join(statusline_blocks(values))
     return values
+
+
+def default_config_path(environ=None):
+    home = Path((environ or os.environ).get("HOME") or Path.home())
+    return home / ".claude/orchestration.toml"
+
+
+def statusline_config_stamp(path):
+    st = Path(path).stat()
+    sec, nsec = divmod(st.st_mtime_ns, 1_000_000_000)
+    return f"{sec}.{nsec:09d} {st.st_size}"
+
+
+def statusline_cache_path(environ=None):
+    home = Path((environ or os.environ).get("HOME") or Path.home())
+    return home / ".claude/coordinator/statusline-blocks"
+
+
+def write_statusline_cache(blocks, environ=None, *, source):
+    """Atomically writes source stamp and one block name per line to ~/.claude/coordinator/statusline-blocks."""
+    default_cfg = default_config_path(environ)
+    if Path(source).resolve() != default_cfg.resolve():
+        return
+    stamp = statusline_config_stamp(source)
+    target = statusline_cache_path(environ)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".statusline-blocks.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(f"# {stamp}\n")
+            if blocks:
+                stream.write("\n".join(blocks) + "\n")
+        os.replace(name, target)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def quota_state_path(environ):
+    home = Path(environ.get("HOME") or Path.home())
+    return home / ".claude/coordinator/quota-popup.json"
+
+
+def active_worker_avoidances(state, now):
+    saved = state.get("worker_avoidances", {})
+    legacy = state.get("worker_preference", {})
+    entries = list(saved.items()) if isinstance(saved, dict) else []
+    if isinstance(legacy, dict):
+        entries.append((legacy.get("avoid"), legacy.get("until")))
+    avoidances = {}
+    for family, until in entries:
+        if (
+            family in ("claude", "codex", "gemini")
+            and type(until) in (int, float)
+            and now < until < 253402300799
+        ):
+            avoidances[family] = max(avoidances.get(family, 0), until)
+    return avoidances
+
+
+def worker_avoidances(environ, now=None):
+    now = time.time() if now is None else now
+    try:
+        state = json.loads(quota_state_path(environ).read_text())
+    except (OSError, ValueError):
+        return {}
+    return active_worker_avoidances(state, now) if isinstance(state, dict) else {}
 
 
 def config_path(environ):
@@ -1025,10 +1262,13 @@ def config_path(environ):
     return chosen or str(Path(GLOBAL_FILE).expanduser())
 
 
+CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+
+
 def print_lines(values):
     """One NAME=value line per setting; a control character in a value would split or hide a line."""
     for name, value in values.items():
-        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", value):
+        if CONTROL.search(value):
             raise ConfigError(
                 f"{name}: the value contains a control character; one setting must stay on one line"
             )
@@ -1089,7 +1329,23 @@ def local_tracked(root):
 
 
 def warn(message):
-    print(f"WARNING: {message}", file=sys.stderr)
+    one_line = re.sub(r"[\x00-\x1f\x7f]", lambda m: repr(m.group())[1:-1], message)
+    print(f"WARNING: {one_line}", file=sys.stderr)
+
+
+OLD_FINALIZE = ("/finalize-change-footprint", "/finalize-code-comments")
+FINALIZE_SETTING = "review.finalize_commands"
+
+
+def warn_old_finalize(commands, source):
+    """One warning when the resolved commands name the old pair and not /finalize-sweep."""
+    names = [c.split()[0] for c in commands if c.split()]
+    if "/finalize-sweep" in names or not any(n in OLD_FINALIZE for n in names):
+        return
+    warn(
+        f"{source} sets {FINALIZE_SETTING} to {' '.join(commands)}; "
+        "/finalize-sweep replaces /finalize-change-footprint and /finalize-code-comments"
+    )
 
 
 def local_values(root):
@@ -1155,22 +1411,36 @@ def merged(layers, environ):
     return result
 
 
-def load_repo(start, environ=None):
+def load_repo(start, environ=None, exported=None):
     """Repo settings for the checkout containing start: committed file, the main checkout's personal file, its own."""
     environ = os.environ if environ is None else environ
     root = repo_root(start)
-    layers = []
+    layers, labels = [], []
     if root is not None:
         committed = root / REPO_FILE
         if committed.is_file():
             layers.append(
                 committed_layer(read_file(committed, "repo"), os.fspath(committed))
             )
+            labels.append(os.fspath(committed))
         main = main_checkout(root)
         if main is not None:
             layers.append(local_values(main))
+            labels.append(os.fspath(main / LOCAL_FILE))
         layers.append(local_values(root))
-    return merged(layers, environ)
+        labels.append(os.fspath(root / LOCAL_FILE))
+    result = merged(layers, environ)
+    setting = BY_KEY[FINALIZE_SETTING]
+    sources = [(global_layer(environ), config_path(environ)), *zip(layers, labels)]
+    exported = environ if exported is None else exported
+    source = setting.env if setting.env in exported else None
+    for layer, label in reversed(sources):
+        if source is None and any(k.key == FINALIZE_SETTING for k in layer):
+            source = label
+    if source is not None:
+        value = exported.get(setting.env, result[setting.env])
+        warn_old_finalize(value.split(setting.sep), source)
+    return result
 
 
 def load_remote(repo, ref, committed_text, clone=None, environ=None):
@@ -1775,28 +2045,83 @@ def migrate(env_path, toml_path, snippet_dir):
     return [f"converted {env_path} -> {toml_path}"] + report
 
 
-def set_key(path, env, text):
-    """Sets one global setting in the file from its ORCH_* string form, keeping every other line."""
-    setting = BY_ENV[env]
-    value = from_env(setting, text)
-    value = [] if value is None else value
+MAX_FILE_BYTES = 1 << 20
+WRITE_ATTEMPTS = 3
+EXAMPLE_FILE = Path(__file__).resolve().parents[1] / "config/orchestration.toml.example"
+
+
+TABLE_HEADER = re.compile(r'^\s*\[\s*(["\']?)([A-Za-z0-9_-]+)\1\s*\]\s*(#.*)?$')
+
+
+def comment_columns(text):
+    """(line, column) of every TOML comment in text."""
+    found, quote, index, line, start = [], None, 0, 0, 0
+    while index < len(text):
+        char = text[index]
+        if char == "\n":
+            line, start = line + 1, index + 1
+        elif quote:
+            if char == "\\" and quote[0] == '"':
+                if text[index + 1 : index + 2] != "\n":
+                    index += 1
+            elif text.startswith(quote, index):
+                # Extra quotes before a closing """ or ''' belong to the string.
+                while len(quote) == 3 and text.startswith(quote, index + 1):
+                    index += 1
+                index += len(quote) - 1
+                quote = None
+        elif char in "\"'":
+            quote = char * 3 if text.startswith(char * 3, index) else char
+            index += len(quote) - 1
+        elif char == "#":
+            found.append((line, index - start))
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+            continue
+        index += 1
+    return found
+
+
+def value_end(lines, start):
+    """The line after the key/value that starts at lines[start]: the shortest run of lines that parses."""
+    for end in range(start + 1, len(lines) + 1):
+        try:
+            parse("\n".join(line.rstrip("\r") for line in lines[start:end]), "value")
+        except ConfigError:
+            continue
+        return end
+    return None
+
+
+def spliced(label, text, setting, value):
+    """The file text with one setting set to value; every other line keeps its bytes."""
     rendered = toml_value(value)
-    lines = Path(path).read_text().splitlines()
+    lines = text.split("\n")
 
     def name(part):
         return rf'(?:"{part}"|\'{part}\'|{part})'
 
-    header = re.compile(r'^\s*\[\s*("?)([A-Za-z0-9_-]+)\1\s*\]\s*(#.*)?$')
-    plain = re.compile(rf"^\s*{name(setting.name)}\s*=")
-    dotted = re.compile(rf"^\s*{name(setting.table)}\s*\.\s*{name(setting.name)}\s*=")
+    plain = re.compile(rf"^\s*{name(setting.name)}\s*=[ \t]*")
+    dotted = re.compile(
+        rf"^\s*{name(setting.table)}\s*\.\s*{name(setting.name)}\s*=[ \t]*"
+    )
     dotted_table = re.compile(rf"^\s*{name(setting.table)}\s*\.")
-    table, start, done, last_dotted = None, None, False, None
-    for index, current in enumerate(lines):
-        match = header.match(current)
-        if match:
-            table = match[2]
-            start = index if table == setting.table else start
+    table, start, last_dotted, index = None, None, None, 0
+    while index < len(lines):
+        current = lines[index]
+        stripped = current.strip()
+        if not stripped or stripped.startswith("#"):
+            index += 1
             continue
+        if stripped.startswith("["):
+            match = TABLE_HEADER.match(current)
+            table = match[2] if match else ""
+            start = index if table == setting.table else start
+            index += 1
+            continue
+        end = value_end(lines, index)
+        if end is None:
+            raise ConfigError(f"{label}: {setting.key}: edit it by hand")
         found = (
             plain.match(current)
             if table == setting.table
@@ -1805,36 +2130,187 @@ def set_key(path, env, text):
             else None
         )
         if found:
-            if current.rstrip().endswith(("[", "{")):
-                raise ConfigError(
-                    f"{path}: {setting.key}: spans several lines; edit it by hand"
-                )
-            key = (
-                setting.name
-                if table == setting.table
-                else f"{setting.table}.{setting.name}"
-            )
-            lines[index], done = f"{key} = {rendered}", True
-            break
+            old = [line.rstrip("\r") for line in lines[index:end]]
+            eol = "\r" if lines[end - 1].endswith("\r") else ""
+            indent = current[: len(current) - len(current.lstrip())]
+            above, tail = [], ""
+            for line, column in comment_columns("\n".join(old)):
+                if line == len(old) - 1:
+                    before = old[line][:column]
+                    tail = before[len(before.rstrip()) :] + old[line][column:]
+                else:
+                    above.append(indent + old[line][column:])
+            new = (found[0] + rendered + tail).split("\n")
+            lines[index:end] = [line + eol for line in above + new]
+            return "\n".join(lines)
         if table is None and dotted_table.match(current):
-            last_dotted = index
-    if not done and start is not None:
-        lines.insert(start + 1, f"{setting.name} = {rendered}")
-    elif not done and last_dotted is not None:
-        lines.insert(last_dotted + 1, f"{setting.table}.{setting.name} = {rendered}")
-    elif not done:
-        lines += (
-            ["", f"[{setting.table}]", f"{setting.name} = {rendered}"]
-            if lines
-            else [f"[{setting.table}]", f"{setting.name} = {rendered}"]
+            last_dotted = end - 1
+        index = end
+    eol = "\r" if "\r\n" in text else ""
+    final_newline = lines[-1] == ""
+    if final_newline:
+        lines.pop()
+    else:
+        lines[-1] += eol
+
+    def added(*new):
+        return [line + eol for part in new for line in part.split("\n")]
+
+    if start is not None:
+        lines[start + 1 : start + 1] = added(f"{setting.name} = {rendered}")
+    elif last_dotted is not None:
+        lines[last_dotted + 1 : last_dotted + 1] = added(f"{setting.key} = {rendered}")
+    else:
+        lines += added(
+            *([""] if lines else []),
+            f"[{setting.table}]",
+            f"{setting.name} = {rendered}",
         )
-    text_out = "\n".join(lines) + "\n"
-    written = validate(parse(text_out, str(path)), str(path), "global")
-    if written.get(setting) != value:
-        raise ConfigError(
-            f"{path}: {setting.key}: cannot be set in place; edit it by hand"
-        )
-    Path(path).write_text(text_out)
+    result = "\n".join(lines)
+    return result + "\n" if final_newline else result.removesuffix(eol)
+
+
+def without(data, setting):
+    """Parsed TOML minus one setting and every empty table."""
+    result = {
+        table: dict(entries) if isinstance(entries, dict) else entries
+        for table, entries in data.items()
+    }
+    if isinstance(result.get(setting.table), dict):
+        result[setting.table].pop(setting.name, None)
+    return {table: entries for table, entries in result.items() if entries != {}}
+
+
+def changed_text(label, text, setting, value):
+    """spliced(), proven to parse, to hold value and to differ in nothing else."""
+    before = parse(text, label)
+    new = spliced(label, text, setting, value)
+    problem = ConfigError(
+        f"{label}: {setting.key}: cannot be set in place; edit it by hand"
+    )
+    try:
+        after = parse(new, label)
+    except ConfigError:
+        raise problem from None
+    written = validate(after, label, "global")
+    if written.get(setting) != value or without(after, setting) != without(
+        before, setting
+    ):
+        raise problem
+    return new
+
+
+def check_resolves(candidate, label):
+    """Raise ConfigError unless the candidate file resolves on its own."""
+    try:
+        resolved_global(candidate, {})
+    except ConfigError as error:
+        raise ConfigError(str(error).replace(str(candidate), label)) from None
+
+
+def read_bytes(path):
+    """The file's bytes, None when it is missing."""
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(MAX_FILE_BYTES + 1)
+    except FileNotFoundError:
+        return None
+    if len(data) > MAX_FILE_BYTES:
+        raise ConfigError(f"{path}: too large to edit (over {MAX_FILE_BYTES} bytes)")
+    return data
+
+
+def write_value(path, setting, value):
+    """Atomically sets one setting in the file (through a symlink, keeping its mode); starts over when another writer changed the file."""
+    write_config(
+        path,
+        lambda label, text, _: changed_text(label, text, setting, value),
+    )
+
+
+def write_config(path, change, check=None, create=False):
+    label = os.fspath(path)
+    target = Path(os.path.realpath(path))
+    for _ in range(WRITE_ATTEMPTS):
+        original = read_bytes(target)
+        if original is None and not create:
+            raise ConfigError(f"{label}: cannot read: no such file")
+        source = original if original is not None else EXAMPLE_FILE.read_bytes()
+        try:
+            text = source.decode()
+        except UnicodeDecodeError as error:
+            raise ConfigError(f"{label}: cannot read: {error}") from None
+        new = change(label, text, original is not None).encode()
+        if len(new) > MAX_FILE_BYTES:
+            raise ConfigError(
+                f"{label}: too large to edit (over {MAX_FILE_BYTES} bytes)"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(new)
+            if original is not None:
+                os.chmod(name, target.stat().st_mode & 0o7777)
+            if check:
+                check(name, label)
+            if read_bytes(target) == original:
+                os.replace(name, target)
+                return
+        finally:
+            Path(name).unlink(missing_ok=True)
+    raise ConfigError(f"{label}: the file keeps changing; nothing written")
+
+
+def edit_settings(path, pending, environ, create=False):
+    """Writes staged values together after checking their original values."""
+    for setting, (_, value) in pending.items():
+        validate_edit(path, setting, value, environ)
+
+    def change(label, text, exists):
+        current = validate(parse(text, label), label, "global") if exists else {}
+        for setting, (original, value) in pending.items():
+            if current.get(setting, setting.default) != original:
+                raise ConfigError(f"{label}: {setting.key} changed in the file")
+            text = changed_text(label, text, setting, value)
+        return text
+
+    write_config(path, change, check=check_resolves, create=create)
+
+
+def value_problem(setting, value):
+    """Why value is out of the setting's range or holds a control character, else None."""
+    if setting.kind in ("int", "number"):
+        if isinstance(value, float) and not math.isfinite(value):
+            return "must be a finite number"
+        if setting.above is not None and not value > setting.above:
+            return f"must be more than {setting.above}"
+        if value < setting.minimum:
+            return f"must be at least {setting.minimum}"
+        if setting.maximum is not None and value > setting.maximum:
+            return f"must be at most {setting.maximum}"
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, str) and CONTROL.search(item):
+            return "contains a control character"
+    return None
+
+
+def validate_edit(path, setting, value, environ):
+    if setting.env in environ:
+        raise ConfigError(f"{setting.key}: env {setting.env} wins; nothing written")
+    if not check_type(setting, value):
+        raise ConfigError(f"{setting.key}: must be {TYPE_NAMES[setting.kind]}")
+    problem = value_problem(setting, value)
+    if problem:
+        raise ConfigError(f"{setting.key}: {problem}")
+    validate({setting.table: {setting.name: value}}, os.fspath(path), "global")
+
+
+def set_key(path, env, text):
+    """Sets one global setting in the file from its ORCH_* string form, keeping every other line."""
+    setting = BY_ENV[env]
+    value = from_env(setting, text)
+    write_value(path, setting, [] if value is None else value)
 
 
 def drop_removed_keys(path):
@@ -1979,7 +2455,6 @@ def drop_keys(path):
         f"{path}: cannot drop {' '.join(present)} in place; edit it by hand"
     )
     lines, kept, removed, table, skip = text.splitlines(), [], [], None, 0
-    header = re.compile(r'^\s*\[\s*(["\']?)([A-Za-z0-9_-]+)\1\s*\]\s*(#.*)?$')
     key = re.compile(
         r'^\s*(?:(["\']?)([A-Za-z0-9_-]+)\1\s*\.\s*)?(["\']?)([A-Za-z0-9_-]+)\3\s*=(.*)$'
     )
@@ -1987,7 +2462,7 @@ def drop_keys(path):
         if skip > 0:
             skip += bracket_depth(line)
             continue
-        if match := header.match(line):
+        if match := TABLE_HEADER.match(line):
             table = match[2]
         elif (
             match := key.match(line)
@@ -2030,16 +2505,26 @@ def main(argv):
             check_resolved_env(os.environ)
             sys.stdout.write(shell_lines(load_global(argv[2])))
         elif command == "print":
-            sys.stdout.write(
-                print_lines(
-                    printed(
-                        resolved_global(print_path(argv[2:], os.environ), os.environ)
-                    )
+            path = print_path(argv[2:], os.environ)
+            values = resolved_global(path, os.environ)
+            finalize = BY_KEY[FINALIZE_SETTING]
+            if finalize.env in os.environ:
+                warn_old_finalize(
+                    os.environ[finalize.env].split(finalize.sep), finalize.env
                 )
+            elif any(k.key == FINALIZE_SETTING for k in shared_values(path)):
+                warn_old_finalize(values[finalize.env].split(finalize.sep), path)
+            shown = printed(values)
+            avoidances = sorted(worker_avoidances(os.environ).items())
+            shown["ORCH_WORKER_AVOID"] = ",".join(family for family, _ in avoidances)
+            shown["ORCH_WORKER_AVOID_UNTIL"] = ",".join(
+                datetime.fromtimestamp(until, timezone.utc).isoformat()
+                for _, until in avoidances
             )
+            sys.stdout.write(print_lines(shown))
         elif command == "repo" and len(argv) == 3:
             selected = {k: v for k, v in os.environ.items() if k == "ORCH_CONFIG"}
-            sys.stdout.write(shell_lines(load_repo(argv[2], selected)))
+            sys.stdout.write(shell_lines(load_repo(argv[2], selected, os.environ)))
         elif command == "migrate" and len(argv) == 5:
             print("\n".join(migrate(*argv[2:])))
         elif command == "upgrade" and len(argv) >= 3:
@@ -2090,13 +2575,16 @@ def main(argv):
             )
         elif command == "check" and len(argv) == 2:
             check_resolved_env(os.environ)
+        elif command == "default" and len(argv) == 3 and argv[2] in BY_ENV:
+            setting = BY_ENV[argv[2]]
+            print(env_value(setting, setting.default))
         elif command == "names" and len(argv) == 2:
             print(" ".join(env_names()))
         else:
             print(
                 "usage: orch_settings.py global <file> | print [<file>] | repo <dir> | migrate <env> <toml> <snippet-dir> "
                 "| upgrade [--watched <global-file>] <repo-file>... [--clones <dir>...] | set <file> <ORCH_NAME> <value>... | drop <file> | keys <file> | providers [<file>] | fill-models [<file>] "
-                "| example global|repo | table global|repo | check | names",
+                "| example global|repo | table global|repo | check | default <ORCH_NAME> | names",
                 file=sys.stderr,
             )
             return 2

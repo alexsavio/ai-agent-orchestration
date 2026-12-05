@@ -42,6 +42,27 @@ die() {
   exit 1
 }
 
+# With ORCH_INSTALL_PROGRESS=1 each step change prints "@step <plan|running|done|failed> <name>".
+STEP=""
+progress() {
+  [ "${ORCH_INSTALL_PROGRESS:-0}" != 1 ] || printf '@step %s %s\n' "$1" "$2"
+}
+# step_end <done|failed>: closes the running step, if any.
+step_end() {
+  [ -z "$STEP" ] || progress "$1" "$STEP"
+  STEP=""
+}
+# step <name>: the running step is done and <name> starts.
+step() {
+  step_end 'done'
+  STEP=$1
+  progress running "$STEP"
+}
+on_exit() {
+  [ "$1" = 0 ] || step_end failed
+  release_lock
+}
+
 # backup_name <path>: a free path under $BACKUP_DIR mirroring <path>; its parent exists.
 backup_name() {
   local base name n=0
@@ -81,7 +102,7 @@ take_lock() {
       sleep 1
     fi
   done
-  trap release_lock EXIT
+  trap 'on_exit $?' EXIT
 }
 
 release_lock() {
@@ -373,13 +394,36 @@ remove_stale_links() {
   done <"$MANIFEST"
 }
 
+remove_unmanaged_coordinator_links() {
+  local link target managed=$'\n'$MANAGED
+  [ -f "$MANIFEST" ] || return 0
+  while IFS= read -r link; do
+    case "$link" in "$CLAUDE_DIR"/coordinator/*) ;; *) continue ;; esac
+    [ -L "$link" ] || continue
+    target=$(readlink "$link") || continue
+    [ "$target" = "$ORCH_REPO/${link#"$CLAUDE_DIR"/}" ] || continue
+    case "$managed" in *$'\n'"$link"$'\n'*) continue ;; esac
+    rm "$link"
+    say "removed stale" "$link"
+  done <"$MANIFEST"
+}
+
 write_manifest() {
   printf '%s' "$MANAGED" >"$MANIFEST.tmp"
   mv "$MANIFEST.tmp" "$MANIFEST"
 }
 
+list_coordinator_files() {
+  local kind path
+  local -a paths=()
+  while read -r kind path; do
+    [ "$kind" != coordinator ] || paths+=("$path")
+  done <"$ORCH_REPO/install-paths" || return 1
+  git -C "$ORCH_REPO" ls-files -z -- "${paths[@]}"
+}
+
 link_shared_files() {
-  local d f name backup agents owned real claude_real
+  local coordinator_files=$1 d f name backup agents owned real claude_real kind path
   for d in heavy-slots context-usage; do
     if [ ! -d "$CLAUDE_DIR/$d" ]; then
       mkdir -p "$CLAUDE_DIR/$d"
@@ -415,10 +459,20 @@ link_shared_files() {
       n_backup=$((n_backup + 1))
     fi
   done
+  while read -r kind path; do
+    case "$kind" in
+      claude) link_entry "$ORCH_REPO/$path" "$CLAUDE_DIR/$path" ;;
+      bin) link_entry "$ORCH_REPO/$path" "$HOME/.local/bin/$path" ;;
+      agy/*) link_entry "$ORCH_REPO/$path" "$AGY_PLUGIN/${kind#agy/}" ;;
+    esac
+  done <"$ORCH_REPO/install-paths"
   # Real directories, linked files: the watchers write state next to themselves.
-  while IFS= read -r f; do
+  while IFS= read -r -d '' f; do
+    if [ ! -f "$ORCH_REPO/$f" ] || [ -L "$ORCH_REPO/$f" ]; then
+      continue
+    fi
     link_entry "$ORCH_REPO/$f" "$CLAUDE_DIR/$f"
-  done < <(cd "$ORCH_REPO" && find coordinator -type f ! -name '*.pyc' | LC_ALL=C sort)
+  done <"$coordinator_files"
   for d in $RUNTIME_DIRS; do
     [ -d "$ORCH_REPO/$(dirname "$d")" ] || continue
     real_parents "$CLAUDE_DIR/$d/."
@@ -430,20 +484,102 @@ link_shared_files() {
     [ -e "$f" ] || continue
     link_entry "$f" "$CLAUDE_DIR/rules/$(basename "$f")"
   done
-  link_entry "$ORCH_REPO/statusline-command.sh" "$CLAUDE_DIR/statusline-command.sh"
-  link_entry "$ORCH_REPO/heavy-slot" "$HOME/.local/bin/heavy-slot"
-  link_entry "$ORCH_REPO/orch-signal" "$HOME/.local/bin/orch-signal"
-  link_entry "$ORCH_REPO/ask-user-question" "$HOME/.local/bin/ask-user-question"
-  link_entry "$ORCH_REPO/orch-agents" "$HOME/.local/bin/orch-agents"
-  link_entry "$ORCH_REPO/orch-settings" "$HOME/.local/bin/orch-settings"
-  link_entry "$ORCH_REPO/orch-usage" "$HOME/.local/bin/orch-usage"
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
     *) say "PATH setup" "Add export PATH=\"\$HOME/.local/bin:\$PATH\" to your shell startup file (e.g. $(platform_shell_profile)); then open a new shell for heavy-slot commands." ;;
   esac
-  link_entry "$ORCH_REPO/worker-reports/machine-rules.md" "$CLAUDE_DIR/worker-reports/machine-rules.md"
-  link_entry "$ORCH_REPO/hooks/orch-update-check.sh" "$CLAUDE_DIR/hooks/orch-update-check.sh"
-  link_entry "$ORCH_REPO/hooks/guard-bash.py" "$CLAUDE_DIR/hooks/guard-bash.py"
+  link_agy_plugin
+}
+
+# agy reads global skills and rules only from plugins under ~/.gemini/config; its limits are 24,000 bytes per rule file and 20,000 tokens of always-on rules.
+AGY_PLUGIN="$HOME/.gemini/config/plugins/ai-agent-orchestration"
+AGY_RULE_CAP=24000
+AGY_RULES_TOKENS=20000
+
+# agy_size_check <file> <bytes>: warns when agy would cut the rule file.
+agy_size_check() {
+  [ "$2" -le "$AGY_RULE_CAP" ] || say "warning" "$1 is $2 bytes; agy cuts a rule file at $AGY_RULE_CAP bytes, so gemini workers miss its end"
+}
+
+# rule_has_paths <rule file>: the top-level mapping of its closed frontmatter has a paths key.
+rule_has_paths() {
+  LC_ALL=C awk '
+    { sub(/\r$/, "") }
+    NR == 1 { if ($0 != "---") exit; next }
+    /^---$/ { closed = 1; exit }
+    /^[ \t]*(#|$)/ { next }
+    {
+      match($0, /^ */)
+      if (!seen++) top = RLENGTH
+      if (RLENGTH == top && substr($0, top + 1) ~ /^paths[ \t]*:/) found = 1
+    }
+    END { exit !(closed && found) }
+  ' "$1"
+}
+
+# write_file <dest> <text> <note>: writes text to dest, backing up a different file.
+write_file() {
+  local backup
+  if [ -f "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1")" = "$2" ]; then
+    say "already set" "$1"
+    n_ok=$((n_ok + 1))
+    return
+  fi
+  if [ -L "$1" ] || [ -e "$1" ]; then
+    backup=$(backup_name "$1")
+    mv "$1" "$backup"
+    say "backed up" "$1 -> $backup"
+    n_backup=$((n_backup + 1))
+  fi
+  mkdir -p "$(dirname "$1")"
+  printf '%s\n' "$2" >"$1"
+  say "wrote" "$1$3"
+  n_linked=$((n_linked + 1))
+}
+
+write_agy_hooks() {
+  local cmd
+  cmd="ORCH_CONFIG=$(printf '%q' "$(placeholder_value ORCH_CONFIG)") python3 ~/.claude/hooks/guard-bash-agy.py"
+  write_file "$AGY_PLUGIN/hooks.json" "$(jq -n --arg cmd "$cmd" '{"ai-agent-orchestration-guard-bash": {PreToolUse: [{matcher: "run_command|manage_task", hooks: [{type: "command", command: $cmd, timeout: 10}]}]}}')" ""
+}
+
+link_agy_plugin() {
+  local d name src dest text bytes total=0
+  for d in "$ORCH_REPO"/skills/*/; do
+    [ -d "$d" ] || continue
+    link_entry "$ORCH_REPO/skills/$(basename "$d")" "$AGY_PLUGIN/skills/$(basename "$d")"
+  done
+  link_entry "$CLAUDE_DIR/CLAUDE.md" "$AGY_PLUGIN/rules/AGENTS.md"
+  if [ -f "$CLAUDE_DIR/CLAUDE.md" ]; then
+    bytes=$(wc -c <"$CLAUDE_DIR/CLAUDE.md" | tr -d ' ')
+    agy_size_check "$CLAUDE_DIR/CLAUDE.md" "$bytes"
+    total=$bytes
+  fi
+  for dest in "$AGY_PLUGIN"/rules/claude-*.md; do
+    if [ ! -f "$dest" ] || [ -L "$dest" ]; then continue; fi
+    name=${dest##*/rules/claude-}
+    [ ! -f "$CLAUDE_DIR/rules/$name" ] || continue
+    rm "$dest"
+    say "removed stale" "$dest"
+  done
+  for src in "$CLAUDE_DIR"/rules/*.md; do
+    [ -f "$src" ] || continue
+    name=${src##*/}
+    dest="$AGY_PLUGIN/rules/claude-$name"
+    if rule_has_paths "$src"; then
+      skip "$src for agy (paths: scopes it in Claude; agy would load it always)"
+      [ ! -f "$dest" ] || rm "$dest"
+      continue
+    fi
+    bytes=$(wc -c <"$src" | tr -d ' ')
+    agy_size_check "$src" "$bytes"
+    total=$((total + bytes))
+    text=$(printf -- '---\ntrigger: always_on\n---\n@[%s](%s)\n' "$name" "$src")
+    write_file "$dest" "$text" " (includes $src)"
+  done
+  write_agy_hooks
+  # About four bytes per token.
+  [ $((total / 4)) -le "$AGY_RULES_TOKENS" ] || say "warning" "the rules for agy total $total bytes (about $((total / 4)) tokens); over agy's $AGY_RULES_TOKENS-token budget it gives workers file paths instead of the text"
 }
 
 # Backups an earlier installer left beside the skills move under $BACKUP_DIR.
@@ -545,6 +681,13 @@ ask_config_keys() {
         *) families=$families,cursor; break ;;
       esac
     done
+    for key in ORCH_GEMINI_WORKER_MODEL ORCH_GEMINI_SMART_MODEL; do
+      value=$(unset ORCH_GEMINI_WORKER_MODEL ORCH_GEMINI_SMART_MODEL && config_value "$key")
+      case "$value" in
+        "" | "<"*">") ;;
+        *) families=$families,gemini; break ;;
+      esac
+    done
     write_config_key ORCH_PROVIDERS "$families"
     printf -v ORCH_PROVIDERS '%s' "$families"
   fi
@@ -631,6 +774,15 @@ personal_config() {
   drop_removed_keys
   have=$(settings_cli keys "$CONFIG" 2>&1) || die "${have#ERROR: }"
   have=" $have "
+  case "$have" in
+    *" ORCH_STATUSLINE_BLOCKS "*) ;;
+    *)
+      local default_blocks
+      default_blocks=$(settings_cli default ORCH_STATUSLINE_BLOCKS) || die "cannot read default ORCH_STATUSLINE_BLOCKS"
+      write_config_key ORCH_STATUSLINE_BLOCKS "$default_blocks"
+      have="$have ORCH_STATUSLINE_BLOCKS "
+      ;;
+  esac
   load_config_cache
   local missing_project_keys=""
   for k in ORCH_PR_TABS_ORG ORCH_PR_TABS_DEFAULT_REPO ORCH_PR_TABS_OPEN_ALL; do
@@ -711,18 +863,24 @@ merge_settings() {
   [ -n "$current" ] || say "added" "$settings: statusLine ($STATUSLINE_CMD)"
 }
 
-# Lets sessions run bind-self.py themselves in auto mode. Appends the missing rules to permissions.allow and keeps every entry you have.
+merge_agy_settings() {
+  local slots
+  slots=$(config_value ORCH_HEAVY_SLOTS_DIR)
+  "$INSTALL_PYTHON" -I "$ORCH_REPO/lib/agy_settings.py" allow -- "$ORCH_REPO" "$CONFIG" "${slots:-"$CLAUDE_DIR/heavy-slots"}"
+}
+
+# Lets sessions run bind-self.py and heavy-slot stop themselves in auto mode. Appends the missing rules to permissions.allow and keeps every entry you have.
 allow_bind_self() {
   local settings="$CLAUDE_DIR/settings.json" script="coordinator/watchers/bind-self.py" bindings="coordinator/watchers/bindings" rules missing tmp backup target mode
   [ "$settings_saved" != -1 ] || return 0
-  rules=$(jq -nc --arg tilde "Bash(python3 ~/.claude/$script --output ~/.claude/$bindings/*)" --arg abs "Bash(python3 $CLAUDE_DIR/$script --output $CLAUDE_DIR/$bindings/*)" '[$tilde, $abs]')
+  rules=$(jq -nc --arg tilde "Bash(python3 ~/.claude/$script --output ~/.claude/$bindings/*)" --arg abs "Bash(python3 $CLAUDE_DIR/$script --output $CLAUDE_DIR/$bindings/*)" '[$tilde, $abs, "Bash(heavy-slot stop *)"]')
   if ! jq -e 'type == "object" and ((.permissions? // {}) | type == "object") and ((.permissions.allow? // []) | type == "array")' "$settings" >/dev/null 2>&1; then
-    skip "$settings has no supported permissions.allow list; add the bind-self.py allow rules by hand"
+    skip "$settings has no supported permissions.allow list; add the bind-self.py and heavy-slot stop allow rules by hand"
     return
   fi
   missing=$(jq -c --argjson rules "$rules" '(.permissions.allow // []) as $have | $rules | map(select(. as $r | $have | index($r) | not))' "$settings")
   if [ "$missing" = "[]" ]; then
-    say "already set" "$settings: bind-self.py allow rules"
+    say "already set" "$settings: bind-self.py and heavy-slot stop allow rules"
     return
   fi
   if [ "$settings_saved" != 1 ]; then
@@ -736,12 +894,12 @@ allow_bind_self() {
   tmp=$(mktemp "$target.tmp.XXXXXX") || die "cannot write beside $target; settings.json is unchanged"
   if ! jq --argjson add "$missing" '.permissions.allow = ((.permissions.allow // []) + $add)' "$settings" >"$tmp" || ! jq -e type "$tmp" >/dev/null 2>&1 || ! chmod "$mode" "$tmp" || ! mv "$tmp" "$target"; then
     rm -f "$tmp"
-    die "could not write the bind-self.py allow rules; $settings is unchanged (backup: ${backup:-none})"
+    die "could not write the bind-self.py and heavy-slot stop allow rules; $settings is unchanged (backup: ${backup:-none})"
   fi
-  say "added" "$settings: bind-self.py allow rules ($(jq -r 'join(", ")' <<<"$missing"))"
+  say "added" "$settings: bind-self.py and heavy-slot stop allow rules ($(jq -r 'join(", ")' <<<"$missing"))"
 }
 
-# The linked guard must deny a forbidden command with exit 2 and the attribution reason on stderr.
+# The linked guard must deny a forbidden command with exit 2 and the attribution reason on stderr; the agy adapter must print a deny decision with that reason.
 verify_guard() {
   local status=0 reason
   reason=$(printf '%s' '{"tool_name":"Bash","cwd":"/","tool_input":{"command":"git commit -m \"Co-Authored-By: Claude\""}}' |
@@ -749,6 +907,12 @@ verify_guard() {
   case "$status:$reason" in
     "2:No AI attribution"*) say "verified" "$CLAUDE_DIR/hooks/guard-bash.py denies a forbidden command" ;;
     *) die "$CLAUDE_DIR/hooks/guard-bash.py did not deny a forbidden command (exit $status: ${reason:-no reason}); Bash is unguarded" ;;
+  esac
+  reason=$(printf '%s' '{"toolCall":{"name":"run_command","args":{"CommandLine":"git commit -m \"Co-Authored-By: Claude\""}},"cwd":"/"}' |
+    python3 "$CLAUDE_DIR/hooks/guard-bash-agy.py" | jq -r 'select(.decision == "deny") | .reason' 2>/dev/null) || true
+  case "$reason" in
+    "No AI attribution"*) say "verified" "$CLAUDE_DIR/hooks/guard-bash-agy.py denies a forbidden command" ;;
+    *) die "$CLAUDE_DIR/hooks/guard-bash-agy.py did not deny a forbidden command (${reason:-no deny}); agy workers are unguarded" ;;
   esac
 }
 
@@ -850,6 +1014,13 @@ render_services() {
         if [ -z "$(config_file_value ORCH_PR_AUTHOR)" ]; then
           label=$(basename "$t" .template)
           skip "${label%.*} watcher (set ORCH_PR_AUTHOR in $CONFIG)"
+          continue
+        fi
+        ;;
+      *coord-watcher-usage.*)
+        if [ "$(config_file_value ORCH_HERDR_USAGE_AUTO_REFRESH)" = 0 ]; then
+          label=$(basename "$t" .template)
+          skip "${label%.*} watcher (herdr.usage_auto_refresh is false)"
           continue
         fi
         ;;
@@ -1109,6 +1280,20 @@ append_claude_md_block() (
   tmp=""
 )
 
+# block_markers <file> <start> <end>: "absent", "invalid" or "managed:<start line>:<end line>".
+block_markers() {
+  LC_ALL=C awk -v start="$2" -v end="$3" '
+    { line = $0; sub(/\r$/, "", line) }
+    line == start { starts++; if (!start_line) start_line = NR }
+    line == end { ends++; if (!start_line) end_before = 1; else if (!end_line) end_line = NR }
+    END {
+      if (!starts && !ends) print "absent"
+      else if (starts != 1 || ends != 1 || end_before || !end_line) print "invalid"
+      else print "managed:" start_line ":" end_line
+    }
+  ' "$1" 2>/dev/null || printf '%s' absent
+}
+
 claude_md_hint() {
   local claude_md snippet marker_info marker_state start_line end_line backup mode
   local start='<!-- orchestration:start (managed by ai-agent-orchestration install.sh; edits inside are replaced) -->'
@@ -1119,16 +1304,7 @@ claude_md_hint() {
     return
   fi
 
-  marker_info=$(LC_ALL=C awk -v start="$start" -v end="$end" '
-    { line = $0; sub(/\r$/, "", line) }
-    line == start { starts++; if (!start_line) start_line = NR }
-    line == end { ends++; if (!start_line) end_before = 1; else if (!end_line) end_line = NR }
-    END {
-      if (!starts && !ends) print "absent"
-      else if (starts != 1 || ends != 1 || end_before || !end_line) print "invalid"
-      else print "managed:" start_line ":" end_line
-    }
-  ' "$claude_md" 2>/dev/null || printf '%s' absent)
+  marker_info=$(block_markers "$claude_md" "$start" "$end")
   marker_state=${marker_info%%:*}
 
   if [ "$marker_state" = managed ]; then
@@ -1166,6 +1342,118 @@ claude_md_hint() {
   fi
 }
 
+# real_path <path>: the path with its links and parent folder resolved; the file may be missing.
+real_path() {
+  local path dir
+  path=$(resolve_link_path "$1") || return
+  dir=$(cd -P "$(dirname "$path")" 2>/dev/null && pwd) || dir=$(dirname "$path")
+  printf '%s/%s\n' "$dir" "${path##*/}"
+}
+
+# same_file <a> <b>: one file now, or one destination for a write through either path.
+same_file() {
+  local a b
+  [ "$1" -ef "$2" ] && return 0
+  a=$(real_path "$1") && b=$(real_path "$2") && [ "$a" = "$b" ]
+}
+
+# codex_rules_block <start> <end>: the managed block holding your global Claude rules; Codex has no include syntax.
+codex_rules_block() {
+  local src
+  printf '%s\n' "$1"
+  printf 'Copied from your Claude global rules. Edit those files, then run install.sh.\n'
+  for src in "$CLAUDE_DIR/CLAUDE.md" "$CLAUDE_DIR"/rules/*.md; do
+    [ -f "$src" ] || continue
+    if [ "$src" != "$CLAUDE_DIR/CLAUDE.md" ] && rule_has_paths "$src"; then
+      skip "$src for Codex (paths: scopes it in Claude; Codex would load it always)" >&2
+      continue
+    fi
+    printf '\n<!-- from %s -->\n\n' "$src"
+    tr -d '\r' <"$src"
+    [ -z "$(tail -c 1 "$src")" ] || printf '\n'
+  done
+  printf '%s\n' "$2"
+}
+
+# Keeps one managed block in Codex's global AGENTS.md; every line outside it stays.
+codex_rules() {
+  local dir="${CODEX_HOME:-$HOME/.codex}" src target snippet info range start_line end_line="" backup="" mode=""
+  local start='<!-- orchestration-rules:start (managed by ai-agent-orchestration install.sh; edits inside are replaced) -->'
+  local end='<!-- orchestration-rules:end -->'
+  if ! target=$(resolve_link_path "$dir/AGENTS.md"); then
+    skip "$dir/AGENTS.md: cannot resolve symlink; leaving it unchanged"
+    return
+  fi
+  if [ -f "$dir/AGENTS.override.md" ] && grep -q '[^[:space:]]' "$dir/AGENTS.override.md"; then
+    say "warning" "$dir/AGENTS.override.md makes Codex ignore AGENTS.md, so it misses your Claude rules; empty or remove the override"
+  fi
+  if same_file "$target" "$CLAUDE_DIR/CLAUDE.md"; then
+    skip "$dir/AGENTS.md is your CLAUDE.md; Codex gets no copy of ~/.claude/rules"
+    return
+  fi
+  for src in "$CLAUDE_DIR"/rules/*.md; do
+    [ -e "$src" ] || [ -L "$src" ] || continue
+    if same_file "$target" "$src"; then
+      skip "$dir/AGENTS.md is the same file as $src; Codex gets no copy of your rules until they are two files"
+      return
+    fi
+  done
+  info=absent
+  [ ! -f "$target" ] || info=$(block_markers "$target" "$start" "$end")
+  # With no whole marker line, marker text anywhere (as in a CR-only file) is ambiguous.
+  if [ "$info" = absent ] && [ -f "$target" ] && grep -qF -e "$start" -e "$end" "$target"; then
+    info=invalid
+  fi
+  if [ "$info" = invalid ]; then
+    skip "$target: orchestration-rules markers are incomplete or ambiguous; fix the start and end markers, then rerun install.sh"
+    return
+  fi
+  snippet=$(mktemp)
+  codex_rules_block "$start" "$end" >"$snippet"
+  case "$(block_markers "$snippet" "$start" "$end")" in
+    managed:*) ;;
+    *)
+      for src in "$CLAUDE_DIR/CLAUDE.md" "$CLAUDE_DIR"/rules/*.md; do
+        [ -f "$src" ] || continue
+        if [ "$src" != "$CLAUDE_DIR/CLAUDE.md" ] && rule_has_paths "$src"; then continue; fi
+        if tr -d '\r' <"$src" | grep -qxF -e "$start" -e "$end"; then
+          skip "$src holds an orchestration-rules marker line; $target is unchanged until you remove it"
+        fi
+      done
+      rm -f "$snippet"
+      return
+      ;;
+  esac
+  if [ "$info" != absent ]; then
+    range=${info#managed:}
+    start_line=${range%:*}
+    end_line=${range#*:}
+    if sed -n "${start_line},${end_line}p" "$target" | tr -d '\r' | cmp -s - "$snippet"; then
+      rm -f "$snippet"
+      say "already set" "$target: Claude rules for Codex"
+      n_ok=$((n_ok + 1))
+      return
+    fi
+  fi
+  if [ -e "$target" ]; then
+    backup=$(backup_name "$target")
+    cp -p "$target" "$backup"
+    say "backed up" "$target -> $backup"
+    n_backup=$((n_backup + 1))
+    mode=$(claude_md_mode "$target") || die "cannot determine mode for $target"
+  else
+    mkdir -p "$(dirname "$target")"
+  fi
+  if [ -n "$end_line" ]; then
+    replace_claude_md_block "$target" "$start_line" "$end_line" "$snippet" "$mode"
+  else
+    append_claude_md_block "$target" "$snippet" "$mode"
+  fi
+  rm -f "$snippet"
+  say "wrote" "$target: Claude rules for Codex"
+  n_linked=$((n_linked + 1))
+}
+
 run_env() {
   local envs="" d
   if [ "$ENV_GIVEN" = 0 ]; then
@@ -1189,12 +1477,32 @@ run_env() {
   )
 }
 
+STEP_LINKS="Link shared files"
+STEP_SETTINGS="Update settings"
+STEP_ENV="Set up the environment"
+STEP_SERVICES="Set up background services"
+STEP_RULES="Update agent rules"
+# shellcheck disable=SC2031
+if [ "$LINKS_ONLY" != 1 ]; then
+  for name in "$STEP_LINKS" "$STEP_SETTINGS" "$STEP_ENV" "$STEP_SERVICES" "$STEP_RULES"; do
+    progress plan "$name"
+  done
+  step "$STEP_LINKS"
+fi
+coordinator_files=$(mktemp) || die "cannot create the coordinator file list"
+if ! list_coordinator_files >"$coordinator_files"; then
+  rm -f "$coordinator_files"
+  die "cannot list coordinator files"
+fi
 remove_stale_links
 move_skill_backups
-link_shared_files
+link_shared_files "$coordinator_files"
+rm -f "$coordinator_files"
+remove_unmanaged_coordinator_links
 write_manifest
 # shellcheck disable=SC2031
 if [ "$LINKS_ONLY" = 1 ]; then
+  codex_rules
   if [ "${ORCH_LINKS_ONLY_UPDATED:-0}" = 1 ]; then
     echo "Run install.sh without --links-only to apply settings and service changes."
   fi
@@ -1202,11 +1510,15 @@ if [ "$LINKS_ONLY" = 1 ]; then
   echo "Done: $n_linked linked, $n_ok already linked, $n_backup backed up, $n_skipped skipped; settings and services were not touched."
   exit 0
 fi
+step "$STEP_SETTINGS"
 personal_config
 merge_settings
+merge_agy_settings
 allow_bind_self
 verify_guard
+step "$STEP_ENV"
 run_env
+step "$STEP_SERVICES"
 ask_config_keys
 load_config_cache
 SERVICE_PYTHON=""
@@ -1216,7 +1528,13 @@ render_legacy_map_service
 register_chrome_host
 platform_migrate_legacy_watchers
 register_services
+# shellcheck disable=SC2031
+[ "$SERVICES_FAILED" != 1 ] || step_end failed
+step "$STEP_RULES"
 claude_md_hint
+# After claude_md_hint, which edits CLAUDE.md.
+codex_rules
+step_end 'done'
 
 echo
 # shellcheck disable=SC2031

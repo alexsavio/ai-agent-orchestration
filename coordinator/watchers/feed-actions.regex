@@ -7,6 +7,10 @@
 ^[^ ]+ todo: TODO [0-9]+ new: .* \(start\)$
 ^[^ ]+ todo: TODO READFAIL .* \(start\)$
 ^[^ ]+ answers: ANSWER [^:]+: .* \(start\)$
+^[^ ]+ settings: SETTINGS APPLY [a-z0-9_]+\.[a-z0-9_]+(, [a-z0-9_]+\.[a-z0-9_]+)* \(start\)$
 ^[^ ]+ answers: DISMISSED [^ ]+ \(start\)$
 ^[^ ]+ answers: REMIND [^ ]+ [0-9-]+ [0-9:]+ \(start\)$
 ^[^ ]+ balance: SLOT (KILLED|RUNLONG) .*\(start\)$
+^[^ ]+ bindings: BINDING STALE [^ ]+ [^ ]+ \(start\)$
+^[^ ]+ hog: (HOG|GITBIG|GITLONG) [0-9]+/.* \(start\)$
+^[^ ]+ balance: BALANCE LOAD5 [0-9.]+ \(start\)$

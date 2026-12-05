@@ -1,37 +1,23 @@
 #!/usr/bin/env bash
 # Shared fixture: tests never reach host service managers. Compatible with macOS bash 3.2.
 
-setup_fixture() {
-  FIXTURE_TMP=
+setup_file() {
+  local fixture_home="$BATS_FILE_TMPDIR/home"
+  HOME="$fixture_home" XDG_CONFIG_HOME="$fixture_home/.config" seed_installer_repos
+}
+
+seed_installer_repos() (
+  set -e -o pipefail
+  local ROOT TMP SRC ORIGIN RADAR_ORIGIN RADAR_PIN
   ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
-  TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-bats.XXXXXX") || return
-  FIXTURE_TMP=$TMP
-  HOME="$TMP/home"
-  export HOME XDG_CONFIG_HOME="$HOME/.config"
-  BIN="$TMP/bin"
+  TMP="$BATS_FILE_TMPDIR/installer-repos"
   SRC="$TMP/source"
   ORIGIN="$TMP/origin.git"
   RADAR_ORIGIN="$TMP/radar.git"
-  mkdir -p "$HOME" "$BIN" "$SRC"
-  export LAUNCHCTL_CALLS="$TMP/launchctl.calls" SYSTEMCTL_CALLS="$TMP/systemctl.calls"
-  export ORCH_ENV=none
-  export ORCH_LAUNCHD_WAIT_TRIES=2 ORCH_LAUNCHD_WAIT_SLEEP=0
-  # Each test runs on its own copy of the service stubs, which tests rename.
-  cp -R "$BATS_SERVICE_STUB_SOURCE" "$TMP/service-stubs"
-  PATH=":$PATH:"
-  PATH=${PATH//":$BATS_SERVICE_STUB_SOURCE:"/:}
-  PATH=${PATH#:}
-  PATH=${PATH%:}
-  BATS_SERVICE_STUB_BIN="$TMP/service-stubs" BATS_SERVICE_STUB_SOURCE="$TMP/service-stubs"
-  export BATS_SERVICE_STUB_BIN BATS_SERVICE_STUB_SOURCE
-  export PATH="$BATS_SERVICE_STUB_BIN:$BIN:$PATH"
-  # Apply only inside this fixture, including repositories product code creates later.
-  export GIT_CONFIG_COUNT=3
-  export GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0
-  export GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false
-  export GIT_CONFIG_KEY_2=core.fsmonitor GIT_CONFIG_VALUE_2=false
+  mkdir -p "$HOME" "$SRC"
+  configure_fixture_git
 
-  (cd "$ROOT" && tar --exclude=.git -cf - .) | (cd "$SRC" && tar -xf -)
+  (cd "$ROOT" && tar --exclude=.git --exclude=node_modules --exclude=__pycache__ --exclude='*.pyc' -cf - .) | (cd "$SRC" && tar -xf -)
   git -C "$SRC" init -q
   git -C "$SRC" add -A
   git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm fixture
@@ -48,6 +34,9 @@ setup_fixture() {
   printf 'radar fixture\n' >"$TMP/radar-source/README.md"
   cp "$ROOT/tests/fixtures/radar-plugin.toml" "$TMP/radar-source/herdr-plugin.toml"
   git -C "$TMP/radar-source" add README.md herdr-plugin.toml
+  git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm old-radar
+  printf 'pinned radar fixture\n' >>"$TMP/radar-source/README.md"
+  git -C "$TMP/radar-source" add README.md
   git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm radar
   RADAR_PIN=$(git -C "$TMP/radar-source" rev-parse HEAD)
   printf 'newer radar fixture\n' >>"$TMP/radar-source/README.md"
@@ -61,15 +50,61 @@ setup_fixture() {
   git -C "$SRC" add env/herdr/radar.pin
   git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm local-radar-pin
   git -C "$ORIGIN" fetch -q "$SRC" main:main
+  git -C "$SRC" repack -adq
+)
 
-  cat >"$BIN/gh" <<'EOF'
-#!/usr/bin/env bash
-case "$1 ${2:-}" in
-  'auth status') [ ! -e "${GH_LOGGED_OUT:-}" ] ;;
-  'api user') echo "${GH_LOGIN:-octo-login}" ;;
-  *) exit 0 ;;
-esac
-EOF
+configure_fixture_git() {
+  # Apply only inside this fixture, including repositories product code creates later.
+  export GIT_CONFIG_COUNT=3
+  export GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0
+  export GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false
+  export GIT_CONFIG_KEY_2=core.fsmonitor GIT_CONFIG_VALUE_2=false
+}
+
+copy_installer_repos() {
+  local dest=$1 seed="$BATS_FILE_TMPDIR/installer-repos"
+  mkdir -p "$dest" || return
+  if [ "$AO_TEST_SANDBOX" = macos ]; then
+    cp -ac "$seed"/* "$dest/" || return
+  else
+    cp -a --reflink=auto "$seed"/* "$dest/" || return
+  fi
+  git -C "$dest/source" remote set-url origin "$dest/origin.git" &&
+    git -C "$dest/radar-source" remote set-url origin "$dest/radar.git"
+}
+
+setup_fixture() {
+  FIXTURE_TMP=
+  ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-bats.XXXXXX") || return
+  FIXTURE_TMP=$TMP
+  HOME="$TMP/home"
+  export HOME XDG_CONFIG_HOME="$HOME/.config"
+  unset CODEX_HOME
+  BIN="$TMP/bin"
+  SRC="$TMP/source"
+  ORIGIN="$TMP/origin.git"
+  RADAR_ORIGIN="$TMP/radar.git"
+  mkdir -p "$HOME" "$BIN"
+  export LAUNCHCTL_CALLS="$TMP/launchctl.calls" SYSTEMCTL_CALLS="$TMP/systemctl.calls"
+  export ORCH_ENV=none
+  export ORCH_LAUNCHD_WAIT_TRIES=2 ORCH_LAUNCHD_WAIT_SLEEP=0
+  # Each test runs on its own copy of the service stubs, which tests rename.
+  cp -R "$BATS_SERVICE_STUB_SOURCE" "$TMP/service-stubs"
+  PATH=":$PATH:"
+  PATH=${PATH//":$BATS_SERVICE_STUB_SOURCE:"/:}
+  PATH=${PATH#:}
+  PATH=${PATH%:}
+  BATS_SERVICE_STUB_BIN="$TMP/service-stubs" BATS_SERVICE_STUB_SOURCE="$TMP/service-stubs"
+  export BATS_SERVICE_STUB_BIN BATS_SERVICE_STUB_SOURCE
+  export PATH="$BATS_SERVICE_STUB_BIN:$BIN:$PATH"
+  configure_fixture_git
+  export RADAR_OLD
+  copy_installer_repos "$TMP" || return
+  IFS= read -r RADAR_PIN <"$SRC/env/herdr/radar.pin" || return
+  RADAR_OLD=$(git -C "$TMP/radar-source" rev-parse HEAD~2) || return
+
+  stub_gh "$BIN"
   cat >"$BIN/herdr" <<'EOF'
 #!/usr/bin/env bash
 printf 'herdr %s\n' "$*" >>"$HERDR_CALLS"
@@ -82,12 +117,25 @@ case "$1 ${2:-}" in
   '--version ') case "$0" in */.local/bin/*) echo "herdr ${HERDR_INSTALLED_VERSION:-0.9.1}" ;; *) echo "herdr ${HERDR_VERSION:-0.9.1}" ;; esac ;;
   'plugin list')
     [ ! -f "$HERDR_TODO_PLUGIN" ] || printf -- '- combinaut.todo (To-do popup) enabled [local:%s]\n' "$(cat "$HERDR_TODO_PLUGIN")"
+    [ ! -f "$HERDR_SETTINGS_PLUGIN" ] || printf -- '- combinaut.settings (Settings popup) enabled [local:%s]\n' "$(cat "$HERDR_SETTINGS_PLUGIN")"
+    [ ! -f "$HERDR_USAGE_PLUGIN" ] || printf -- '- combinaut.usage (AI usage) enabled [local:%s]\n' "$(cat "$HERDR_USAGE_PLUGIN")"
+    [ ! -f "$HERDR_UPDATE_PLUGIN" ] || printf -- '- combinaut.update (Update popup) enabled [local:%s]\n' "$(cat "$HERDR_UPDATE_PLUGIN")"
+    [ ! -f "$HERDR_QUOTA_PLUGIN" ] || printf -- '- combinaut.quota (Quota alert) enabled [local:%s]\n' "$(cat "$HERDR_QUOTA_PLUGIN")"
     [ ! -f "$HERDR_PLUGIN" ] || printf -- '- hhdebb.herdr-radar (Radar) enabled [local:%s%s]\n' "$(cat "$HERDR_PLUGIN")" "${HERDR_PLUGIN_DIAGNOSTIC:-}"
     exit 0
     ;;
   'plugin uninstall') rm -f "$HERDR_PLUGIN" ;;
-  'plugin unlink') [ "$3" != combinaut.todo ] || rm -f "$HERDR_TODO_PLUGIN" ;;
-  'plugin link') case "$3" in */todo-plugin) printf '%s' "$3" >"$HERDR_TODO_PLUGIN" ;; *) printf '%s' "$3" >"$HERDR_PLUGIN" ;; esac ;;
+  'plugin unlink')
+    [ "$3" != combinaut.todo ] || rm -f "$HERDR_TODO_PLUGIN"
+    [ "$3" != combinaut.settings ] || rm -f "$HERDR_SETTINGS_PLUGIN"
+    [ "$3" != combinaut.usage ] || rm -f "$HERDR_USAGE_PLUGIN"
+    [ "$3" != combinaut.update ] || rm -f "$HERDR_UPDATE_PLUGIN"
+    [ "$3" != combinaut.quota ] || rm -f "$HERDR_QUOTA_PLUGIN"
+    ;;
+  'plugin link')
+    case "$3" in *"/${HERDR_LINK_FAIL:-none}") echo "link failed: $3" >&2; exit 1 ;; esac
+    case "$3" in */todo-plugin) printf '%s' "$3" >"$HERDR_TODO_PLUGIN" ;; */settings-plugin) printf '%s' "$3" >"$HERDR_SETTINGS_PLUGIN" ;; */usage-plugin) printf '%s' "$3" >"$HERDR_USAGE_PLUGIN" ;; */update-plugin) printf '%s' "$3" >"$HERDR_UPDATE_PLUGIN" ;; */quota-plugin) printf '%s' "$3" >"$HERDR_QUOTA_PLUGIN" ;; *) printf '%s' "$3" >"$HERDR_PLUGIN" ;; esac
+    ;;
   'plugin action')
     case "$*" in
       *state-start*)
@@ -131,6 +179,9 @@ EOF
 #!/usr/bin/env bash
 if [ "${1:-}" = -e ]; then
   # Stands in for Radar's control endpoint: the pid of this session's daemon.
+  # Like Radar's lib/paths.js, the endpoint lives in the state directory the plugin variables name.
+  state=${HERDR_PLUGIN_STATE_DIR:-plugins/${HERDR_PLUGIN_ID:-hhdebb.herdr-radar}}
+  case "$state" in */hhdebb.herdr-radar) ;; *) exit 0 ;; esac
   { [ -f "$TMP/daemon.pid" ] && kill -0 "$(cat "$TMP/daemon.pid")" 2>/dev/null && cat "$TMP/daemon.pid"; } || true
   exit 0
 fi
@@ -175,7 +226,7 @@ printf 'mkdir -p "$HOME/.local/bin"\ncp "$BIN/%s.off" "$HOME/.local/bin/%s"\n' "
 EOF
   cat >"$BIN/mktemp" <<'EOF'
 #!/usr/bin/env bash
-case "$*" in *orch-todo-key*) [ -z "${MKTEMP_FAIL_TODO:-}" ] || exit 1 ;; esac
+case "$*" in *orch-popup-key*) [ -z "${MKTEMP_FAIL_TODO:-}" ] || exit 1 ;; esac
 exec "$REAL_MKTEMP" "$@"
 EOF
   REAL_MKTEMP=$(command -v mktemp)
@@ -234,7 +285,9 @@ EOF
   export TMP BIN ORIGIN RADAR_ORIGIN
   export MISE_CWDS="$TMP/mise.cwds" MISE_CALLS="$TMP/mise.calls" CURL_CALLS="$TMP/curl.calls"
   export INSTALL_SOURCE="$SRC" ORCH_REPO_URL="file://$ORIGIN"
-  export HERDR_CALLS="$TMP/herdr.calls" HERDR_PLUGIN="$TMP/herdr.plugin" HERDR_TODO_PLUGIN="$TMP/herdr.todo-plugin"
+  export HERDR_CALLS="$TMP/herdr.calls" HERDR_PLUGIN="$TMP/herdr.plugin" HERDR_TODO_PLUGIN="$TMP/herdr.todo-plugin" HERDR_SETTINGS_PLUGIN="$TMP/herdr.settings-plugin" HERDR_UPDATE_PLUGIN="$TMP/herdr.update-plugin"
+  export HERDR_QUOTA_PLUGIN="$TMP/herdr.quota-plugin"
+  export HERDR_USAGE_PLUGIN="$TMP/herdr.usage-plugin"
   # shellcheck disable=SC2016 # Expansions belong to the downloaded script.
   export ONE_LINER='s=$(curl -fsSL https://raw.githubusercontent.com/combinaut/ai-agent-orchestration/main/install.sh) && bash -c "${s:?empty download}" _ "$@"'
 }
@@ -286,7 +339,32 @@ show_herdr() {
   mv "$BATS_SERVICE_STUB_SOURCE/herdr.off" "$BATS_SERVICE_STUB_SOURCE/herdr"
 }
 
-contains() { printf '%s' "$1" | grep -F "$2" >/dev/null; }
+# stub_gh <bin-dir>: installs a fake gh executable so tests never call the host GitHub CLI.
+stub_gh() {
+  cat >"$1/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in
+  'auth status') [ ! -e "${GH_LOGGED_OUT:-}" ] ;;
+  'api user') echo "${GH_LOGIN:-octo-login}" ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$1/gh"
+}
+
+# extract_install_fns <fn...>: prints definitions of named top-level functions from $ROOT/install.sh.
+extract_install_fns() {
+  python3 - "$ROOT/install.sh" "$@" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+for name in sys.argv[2:]:
+    m = re.search(rf"(?m)^{re.escape(name)}\(\)\s*[\{{(].*?^[\}})]\s*$", text, re.S)
+    assert m, f"missing function {name}"
+    print(m.group(0))
+PY
+}
+
+contains() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
 
 not_contains() {
   if printf '%s' "$1" | grep -F "$2" >/dev/null; then

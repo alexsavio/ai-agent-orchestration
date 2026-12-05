@@ -4,13 +4,23 @@
 # Repo settings ([guard], [legacy] scan, [focus] pattern, ...) live in each repo: .orchestration.toml
 # (committed) and .orchestration.local.toml (personal, git-ignored). See docs/settings.md.
 
+[doctor]
+# Enable Ask AI in the Doctor tab and orch-doctor --ai
+ai = true
+# Maximum seconds for the Claude advice request
+timeout_s = 60
+
+[statusline]
+# Status line blocks to show, in display order (model, context, repo, worktree, branch, style, usage)
+blocks = ["model", "context", "repo", "worktree", "branch", "style", "usage"]
+
 [pr]
 # GitHub login whose open PRs the audit watches in the repos of the open workspaces ("@me" works); required by the audit watcher
 author = ""
 # Only PRs updated on or after this date (YYYY-MM-DD); empty means no date filter
 since = ""
-# Bot whose "Needs a closer look" review raises a COPILOT line
-bot_reviewer_login = "copilot-pull-request-reviewer"
+# Optional bot whose "Needs a closer look" review raises a COPILOT line; empty disables bot-review events
+bot_reviewer_login = ""
 
 [audit]
 # Pack files in a clone of the open work before a PACKS line
@@ -41,7 +51,7 @@ kill_grace = 10
 long_run = 1800
 
 [providers]
-# Worker families this machine uses (claude, codex, pi, cursor); claude is required, the Coordinator and the architects run on it. Empty means claude and codex, plus pi or cursor when a model of that family is set. A family left out is never started or asked for, and its model settings may stay empty
+# Worker families this machine uses (claude, codex, pi, cursor, gemini); claude is required, the Coordinator and the architects run on it. Empty means claude and codex, plus pi, cursor or gemini when a model of that family is set. A family left out is never started or asked for, and its model settings may stay empty
 enabled = []
 # Claude worker tiers the architects may pick (haiku, sonnet, opus, fable); at least one. The Coordinator and architect models are their own settings
 claude = ["haiku", "sonnet", "opus", "fable"]
@@ -63,8 +73,12 @@ reviewer_effort = ""
 codex_worker = "<codex-worker-model>"
 # Codex model for hard work; empty or a placeholder means codex_worker serves it too. With codex on, set at least one of the two
 codex_smart = "<codex-smart-model>"
-# Reasoning effort for Codex smart starts and resumes: one lowercase word (such as low, medium or high), passed as -c model_reasoning_effort=<value>; the routine worker tier keeps Codex's default
+# Reasoning effort for smart Codex worker starts and resumes: one lowercase word (such as low, medium or high), passed as -c model_reasoning_effort=<value>
 codex_smart_reasoning_effort = "medium"
+# Reasoning effort for routine Codex workers, passed as -c model_reasoning_effort=<value>
+codex_worker_reasoning_effort = "medium"
+# Reasoning effort for Codex reviewers, passed as -c model_reasoning_effort=<value>
+codex_review_reasoning_effort = "high"
 # pi model for routine work as provider/model-id; empty means pi is not used on this machine
 pi_worker = ""
 # pi model for hard work as provider/model-id; empty means pi is not used on this machine
@@ -75,6 +89,10 @@ pi_models = []
 cursor_worker = ""
 # Cursor CLI model for hard work (for example grok-4.7-high); empty or a placeholder means cursor_worker serves it too. With cursor on, set at least one of the two
 cursor_smart = ""
+# Gemini model for routine work through the agy CLI (for example gemini-4-neon-medium); empty or a placeholder means gemini_smart serves it too. With gemini on, set at least one of the two
+gemini_worker = ""
+# Gemini model for hard work through the agy CLI (for example gemini-4-neon-high); empty or a placeholder means gemini_worker serves it too. With gemini on, set at least one of the two
+gemini_smart = ""
 
 [remote_control]
 # Give architect sessions Remote Control on start and recycle
@@ -133,6 +151,18 @@ bin = ""
 socket = ""
 # install.sh links a Herdr plugin that opens the to-do view in a popup titled "Your to-do" on prefix+t, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env
 todo_popup = true
+# The Coordinator opens a to-do pane beside its own at start and after a recycle; `false` makes `todo-pane.sh` open none and close every pane labelled To-do. The to-do popup is separate
+todo_pane = true
+# install.sh links a Herdr plugin that opens a settings editor for this file in a popup on prefix+shift+s, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env
+settings_popup = true
+# install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin
+usage_popup = true
+# Automatically refresh AI usage in the background watcher and while the popup is open. With `false`, the usage watcher skips collection and the popup refreshes only on open and r. `herdr.quota_popup` probes independently. Disable both settings to stop automatic provider probes
+usage_auto_refresh = true
+# install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env
+update_popup = true
+# Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset
+quota_popup = true
 
 [user_todo]
 # To-do status directory; empty means ~/.claude/coordinator/status
@@ -168,7 +198,7 @@ quiet_s = 1800
 
 [hog]
 # Hog watcher: process size in GB
-gb = 6
+gb = 3
 # Hog watcher: git process size in GB
 git_gb = 2
 # Hog watcher: git process age in seconds
@@ -179,7 +209,7 @@ git_age_s = 180
 ask_timeout_s = 1800
 # Seconds idle or done before WORKER WAITING
 wait_s = 600
-# Seconds between waiting alerts (minimum 60)
+# Seconds between repeated waiting alerts and to-do answer failure alerts (minimum 60)
 wait_repeat_s = 1800
 # Seconds idle or done before WORKER IDLE (no open PR)
 idle_s = 7200
@@ -197,7 +227,7 @@ open_all = ""
 terminal_app = ""
 
 [review]
-# Slash commands workers run before calling a PR done or ready; empty skips this step. The global file sets it for every repo; a repo file overrides it
-finalize_commands = ["/finalize-change-footprint", "/finalize-code-comments"]
+# Slash commands workers run before calling a PR done or ready, and again after every merge or rebase of the base; empty skips this step. The global file sets it for every repo; a repo file overrides it
+finalize_commands = ["/finalize-sweep"]
 # After the approved findings are applied and pushed, the worker posts one PR comment with every finding. The global file sets it for every repo; a repo file overrides it
 finalize_comment = true

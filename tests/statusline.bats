@@ -191,18 +191,19 @@ setup() {
   [[ "$linked_raw" == *"$OSC"* ]] || return 1
 }
 
-@test "non-ASCII branch name is encoded byte by byte (bash 3.2 safe)" {
+# bats test_tags=macos
+@test "non-ASCII branch name is encoded byte by byte under C, inherited, and UTF-8 locales" {
   make_repo "$REPO" 'café' git@github.com:acme/proj.git
   track "$REPO" origin 'café'
+  utf8_locale=$(locale -a | grep -iE '^(C\.UTF-8|en_US\.UTF-8|nl_NL\.UTF-8)$' | head -n 1)
+  [ -n "$utf8_locale" ] || utf8_locale=$(locale -a | grep -iE 'utf-?8' | head -n 1)
+  [ -n "$utf8_locale" ]
   run_line "$REPO"
   [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
-}
-
-@test "non-ASCII branch name is encoded the same under a UTF-8 locale" {
-  make_repo "$REPO" 'café' git@github.com:acme/proj.git
-  track "$REPO" origin 'café'
-  LC_ALL=nl_NL.UTF-8 run_line "$REPO"
-  [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
+  for loc in C "$utf8_locale"; do
+    LC_ALL="$loc" run_line "$REPO"
+    [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/caf%C3%A9${BEL}"* ]] || return 1
+  done
 }
 
 @test "a semicolon in the branch name is encoded" {
@@ -337,12 +338,12 @@ plain_remotes() {
 # Usage sensor: <session-id>.usage holds only the fields the input has.
 usage_file() { printf '%s' "$HOME/.claude/context-usage/$1.usage"; }
 
-@test "usage file holds model id, cost and the 7-day limit when present" {
+@test "usage file holds model id, cost and each reported limit" {
   run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
-{"session_id":"s1","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"workspace":{"current_dir":"/tmp"},"cost":{"total_cost_usd":1.25},"rate_limits":{"seven_day":{"used_percentage":42.5,"resets_at":1893456000}}}
+{"session_id":"s1","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"workspace":{"current_dir":"/tmp"},"cost":{"total_cost_usd":1.25},"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1893452400},"seven_day":{"used_percentage":42.5,"resets_at":1893456000},"spend_limit":{"used_percentage":33}}}
 JSON
   [ "$status" -eq 0 ]
-  [ "$(jq -c . "$(usage_file s1)")" = '{"model":"claude-opus-5-5","cost_usd":1.25,"seven_day_pct":42.5,"seven_day_resets_at":1893456000}' ]
+  [ "$(jq -c . "$(usage_file s1)")" = '{"model":"claude-opus-5-5","cost_usd":1.25,"seven_day_pct":42.5,"seven_day_resets_at":1893456000,"five_hour_pct":12,"five_hour_resets_at":1893452400,"spend_limit_pct":33}' ]
   [ "$(find "$HOME/.claude/context-usage" -name ".*usage*" | wc -l | tr -d " ")" = 0 ]
 }
 
@@ -408,4 +409,442 @@ JSON
   [[ "$output" == *"statusline: cannot write $HOME/.claude/context-usage/s9.usage"* ]] || return 1
   [ ! -e "$(usage_file s9)" ]
   [ "$(find "$HOME/.claude/context-usage" -name ".s9.usage.*" | wc -l | tr -d " ")" = 0 ]
+}
+
+write_usage_cache() {
+  mkdir -p "$HOME/.claude/coordinator"
+  python3 - "$HOME/.claude/coordinator/usage-cache.json" "$1" "$2" "$3" <<'PY'
+import json, sys, time
+now = time.time()
+week = 7 * 86400
+claude, codex, gemini = (int(x) for x in sys.argv[2:5])
+payload = {
+    "gemini_probed_at": now,
+    "limits": {
+        "claude": [{"label": "Weekly", "used": claude, "reset": now + week / 2, "duration": week, "observed": now, "bucket_id": None, "quota_group": None}],
+        "codex": [{"label": "Weekly", "used": codex, "reset": now + week / 2, "duration": week, "observed": now, "bucket_id": None, "quota_group": None}],
+        "gemini": [{"label": "Weekly", "used": gemini, "reset": now + week / 2, "duration": week, "observed": now, "bucket_id": None, "quota_group": None}],
+    },
+}
+with open(sys.argv[1], "w") as handle:
+    json.dump(payload, handle)
+PY
+}
+
+@test "usage summary segment uses popup colors and honours NO_COLOR" {
+  mkdir -p "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-usage" "$HOME/.local/bin/orch-usage"
+  write_usage_cache 96 58 24
+  run env -u NO_COLOR /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  plain=$(strip_all "$output")
+  [ "$plain" = "Claude | tmp | ELI5 | C 96%↑ · X 58%↑ · G 24%" ]
+  expected_usage=$(python3 - "$BATS_TEST_DIRNAME/../coordinator/watchers" "$BATS_TEST_DIRNAME/../lib" <<'PY'
+import sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+import usage_data
+from reminder_picker import RESET
+p = usage_data.PALETTE
+print(
+    f"{p['claude']}C{RESET} {p['short']}96%{RESET}{p['short']}↑{RESET}"
+    f" · {p['codex']}X{RESET} {p['short']}58%{RESET}{p['short']}↑{RESET}"
+    f" · {p['gemini']}G{RESET} {p['good']}24%{RESET}",
+    end="",
+)
+PY
+)
+  [[ "$output" == *$'\033[2m|\033[0m '"$expected_usage" ]] || return 1
+
+  run env NO_COLOR=1 /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\033[2m|\033[0m C 96%↑ · X 58%↑ · G 24%' ]] || return 1
+}
+
+@test "usage summary segment is skipped when cache is missing, tool fails, or tool hangs" {
+  mkdir -p "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-usage" "$HOME/.local/bin/orch-usage"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | tmp | ELI5" ]
+
+  rm -f "$HOME/.local/bin/orch-usage"
+  printf '#!/bin/sh\nprintf "failed-usage-sentinel\\n"\nexit 1\n' >"$HOME/.local/bin/orch-usage"
+  chmod +x "$HOME/.local/bin/orch-usage"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | tmp | ELI5" ]
+
+  printf '#!/bin/sh\nsleep 10\n' >"$HOME/.local/bin/orch-usage"
+  started=$(python3 -c 'import time; print(int(time.monotonic()))')
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"/tmp"},"output_style":{"name":"ELI5"}}
+JSON
+  elapsed=$(( $(python3 -c 'import time; print(int(time.monotonic()))') - started ))
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | tmp | ELI5" ]
+  [ "$elapsed" -lt 4 ]
+}
+
+@test "usage timeout discards partial output and kills the leader and child" {
+  mkdir -p "$HOME/.local/bin"
+  mkfifo "$HOME/usage-pipe"
+  cat >"$HOME/.local/bin/orch-usage" <<'PY'
+#!/usr/bin/env python3
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+writer = os.open(Path.home() / "usage-pipe", os.O_RDWR | os.O_NONBLOCK)
+child = os.fork()
+if child:
+    if os.environ["USAGE_TERM"] == "exit":
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    Path.home().joinpath("usage-ready").touch()
+    print("partial-usage-sentinel", flush=True)
+release = Path.home() / "usage-release"
+end = time.monotonic() + 10
+while not release.exists() and time.monotonic() < end:
+    time.sleep(0.02)
+PY
+  chmod +x "$HOME/.local/bin/orch-usage"
+
+  for mode in exit ignore; do
+    export USAGE_TERM="$mode"
+    run_line /tmp
+    if [ ! -f "$HOME/usage-ready" ] ||
+      ! python3 -c 'import os; from pathlib import Path; os.read(os.open(Path.home() / "usage-pipe", os.O_RDONLY | os.O_NONBLOCK), 1)'; then
+      touch "$HOME/usage-release"
+      return 1
+    fi
+    [ "$status" -eq 0 ]
+    [ "$(strip_all "$output")" = "Claude | tmp" ]
+    rm "$HOME/usage-ready"
+  done
+}
+
+@test "statusline.blocks reorders and filters blocks from orchestration.toml" {
+  make_repo "$REPO" feat/order git@github.com:acme/proj.git
+  track "$REPO" origin feat/order
+  mkdir -p "$HOME/.claude" "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-usage" "$HOME/.local/bin/orch-usage"
+  write_usage_cache 24 12 8
+  printf '[statusline]\nblocks = ["usage", "branch", "model"]\n' >"$HOME/.claude/orchestration.toml"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<JSON
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"$REPO"},"output_style":{"name":"ELI5"},"context_window":{"remaining_percentage":81,"current_usage":{"input_tokens":191000}}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "C 24% · X 12% · G 8% | "$'\xee\x9c\xa5'" feat/order | Claude" ]
+  [[ "$output" == *"${OSC}https://github.com/acme/proj/tree/feat/order${BEL}"* ]] || return 1
+}
+
+@test "non-default ORCH_CONFIG reads that file without reading or polluting the default cache" {
+  make_repo "$REPO" main
+  mkdir -p "$HOME/.claude" "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-settings" "$HOME/.local/bin/orch-settings"
+  default_cfg="$HOME/.claude/orchestration.toml"
+  cache="$HOME/.claude/coordinator/statusline-blocks"
+  custom_cfg="$BATS_TEST_TMPDIR/custom.toml"
+
+  printf '[statusline]\nblocks = ["model"]\n' >"$default_cfg"
+  run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude" ]
+  before_cache=$(cat "$cache")
+  [ "$(tail -n +2 "$cache")" = "model" ]
+
+  printf '[statusline]\nblocks = ["style"]\n' >"$custom_cfg"
+  python3 - "$default_cfg" "$custom_cfg" <<'PY'
+import os, sys
+st = os.stat(sys.argv[1])
+os.utime(sys.argv[2], ns=(st.st_atime_ns, st.st_mtime_ns))
+PY
+  ORCH_CONFIG="$custom_cfg" run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<JSON
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"$REPO"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "ELI5" ]
+  [ "$(cat "$cache")" = "$before_cache" ]
+}
+
+@test "empty statusline.blocks emits empty line while still writing session sensors" {
+  mkdir -p "$HOME/.claude"
+  printf '[statusline]\nblocks = []\n' >"$HOME/.claude/orchestration.toml"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"session_id":"empty1","model":{"id":"claude-opus-5-5","display_name":"Opus"},"workspace":{"current_dir":"/tmp"},"context_window":{"context_window_size":200000,"remaining_percentage":75,"current_usage":{"input_tokens":50000}}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+  [ "$(cat "$HOME/.claude/context-usage/empty1")" = "75" ]
+  [ "$(cat "$HOME/.claude/context-usage/empty1.tokens")" = "50000" ]
+  [ "$(cat "$HOME/.claude/context-usage/empty1.window")" = "200000" ]
+  [ "$(cat "$HOME/.claude/context-usage/empty1.model")" = "claude-opus-5-5" ]
+}
+
+@test "ORCH_STATUSLINE_BLOCKS overrides orchestration.toml and disabling usage skips orch-usage" {
+  mkdir -p "$HOME/.claude" "$HOME/.local/bin"
+  marker="$BATS_TEST_TMPDIR/usage-ran"
+  printf '#!/bin/sh\ntouch "%s"\necho "C 10%%"\n' "$marker" >"$HOME/.local/bin/orch-usage"
+  chmod +x "$HOME/.local/bin/orch-usage"
+  printf '[statusline]\nblocks = ["model", "usage"]\n' >"$HOME/.claude/orchestration.toml"
+  ORCH_STATUSLINE_BLOCKS="repo,model" run_line /tmp
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "tmp | Claude" ]
+  [ ! -e "$marker" ]
+
+  ORCH_STATUSLINE_BLOCKS="" run_line /tmp
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+  [ ! -e "$marker" ]
+}
+
+@test "reordered blocks keep hide rules for branch in a worktree and default output style" {
+  make_repo "$REPO" main git@github.com:acme/proj.git
+  git -C "$REPO" worktree add -q -b feat/wt "$BATS_TEST_TMPDIR/wt"
+  mkdir -p "$HOME/.claude"
+  printf '[statusline]\nblocks = ["branch", "style", "worktree", "repo"]\n' >"$HOME/.claude/orchestration.toml"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<JSON
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"$BATS_TEST_TMPDIR/wt"},"output_style":{"name":"default"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = $'\xef\x90\x82'" wt | proj" ]
+}
+
+@test "unset statusline.blocks is byte-identical to the full default order" {
+  make_repo "$REPO" feat/same git@github.com:acme/proj.git
+  track "$REPO" origin feat/same
+  payload='{"model":{"display_name":"Claude"},"workspace":{"current_dir":"'"$REPO"'"},"output_style":{"name":"ELI5"},"context_window":{"remaining_percentage":81,"current_usage":{"input_tokens":191000}}}'
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<<"$payload"
+  [ "$status" -eq 0 ]
+  unset_out=$output
+  mkdir -p "$HOME/.claude"
+  printf '[statusline]\nblocks = ["model", "context", "repo", "worktree", "branch", "style", "usage"]\n' >"$HOME/.claude/orchestration.toml"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<<"$payload"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$unset_out" ]
+}
+
+@test "ORCH_STATUSLINE_BLOCKS deduplicates repeated names and ignores unknown names" {
+  make_repo "$REPO" main
+  ORCH_STATUSLINE_BLOCKS="model,model,unknown,repo" run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | proj" ]
+
+  ORCH_STATUSLINE_BLOCKS="unknown model,model" run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude" ]
+}
+
+@test "derived cache is regenerated after a toml edit and read without orch-settings otherwise" {
+  make_repo "$REPO" main
+  mkdir -p "$HOME/.claude" "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-settings" "$HOME/.local/bin/orch-settings"
+  cfg="$HOME/.claude/orchestration.toml"
+  cache="$HOME/.claude/coordinator/statusline-blocks"
+
+  printf '[statusline]\nblocks = ["repo", "model"]\n' >"$cfg"
+  run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "proj | Claude" ]
+  [ -f "$cache" ]
+  [[ "$(head -n 1 "$cache")" == "# "* ]]
+  [ "$(tail -n +2 "$cache")" = $'repo\nmodel' ]
+
+  # Warm cache: replace orch-settings with a failing marker to prove no settings reader runs.
+  marker="$BATS_TEST_TMPDIR/settings-ran"
+  rm -f "$HOME/.local/bin/orch-settings"
+  printf '#!/bin/sh\ntouch "%s"\nexit 99\n' "$marker" >"$HOME/.local/bin/orch-settings"
+  chmod +x "$HOME/.local/bin/orch-settings"
+  run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "proj | Claude" ]
+  [ ! -e "$marker" ]
+
+  rm -f "$HOME/.local/bin/orch-settings"
+  ln -s "$BATS_TEST_DIRNAME/../orch-settings" "$HOME/.local/bin/orch-settings"
+  printf '[statusline]\nblocks = ["branch", "model"]\n' >"$cfg"
+  run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = $'\xee\x9c\xa5'" main | Claude" ]
+  [ "$(tail -n +2 "$cache")" = $'branch\nmodel' ]
+}
+
+@test "broken orchestration.toml falls back to the default block order" {
+  make_repo "$REPO" main
+  mkdir -p "$HOME/.claude" "$HOME/.claude/coordinator" "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-settings" "$HOME/.local/bin/orch-settings"
+  cfg="$HOME/.claude/orchestration.toml"
+  cache="$HOME/.claude/coordinator/statusline-blocks"
+
+  printf 'model\n' >"$cache"
+  printf '[statusline\n' >"$cfg"
+  run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | proj | "$'\xee\x9c\xa5'" main" ]
+  [ "$(cat "$cache")" = "model" ]
+
+  rm -f "$cache"
+  printf '[statusline]\nblocks = ["bogus"]\n' >"$cfg"
+  run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | proj | "$'\xee\x9c\xa5'" main" ]
+  [ ! -e "$cache" ]
+}
+
+@test "failed cache write does not replace statusline-blocks with an empty file" {
+  make_repo "$REPO" main
+  mkdir -p "$HOME/.claude" "$HOME/.claude/coordinator" "$HOME/.local/bin" "$BATS_TEST_TMPDIR/shim"
+  ln -s "$BATS_TEST_DIRNAME/../orch-settings" "$HOME/.local/bin/orch-settings"
+  cfg="$HOME/.claude/orchestration.toml"
+  cache="$HOME/.claude/coordinator/statusline-blocks"
+  printf 'model\n' >"$cache"
+  printf '[statusline]\nblocks = ["repo", "model"]\n' >"$cfg"
+
+  real_mktemp=$(PATH=/usr/bin:/bin command -v mktemp)
+  cat >"$BATS_TEST_TMPDIR/shim/mktemp" <<SH
+#!/bin/sh
+out=\$("$real_mktemp" "\$@") || exit \$?
+case "\$out" in
+  *.statusline-blocks.*) chmod 444 "\$out" ;;
+esac
+printf '%s\n' "\$out"
+SH
+  chmod +x "$BATS_TEST_TMPDIR/shim/mktemp"
+
+  PATH="$BATS_TEST_TMPDIR/shim:$PATH" run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "proj | Claude" ]
+  [ "$(cat "$cache")" = "model" ]
+  [ "$(find "$HOME/.claude/coordinator" -name ".statusline-blocks.*" | wc -l | tr -d " ")" = 0 ]
+}
+
+@test "unreadable warm cache falls back cleanly instead of emitting a blank line" {
+  make_repo "$REPO" main
+  mkdir -p "$HOME/.claude" "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-settings" "$HOME/.local/bin/orch-settings"
+  cfg="$HOME/.claude/orchestration.toml"
+  cache="$HOME/.claude/coordinator/statusline-blocks"
+  printf '[statusline]\nblocks = ["model"]\n' >"$cfg"
+  run_line "$REPO"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude" ]
+  chmod 000 "$cache"
+
+  rm -f "$HOME/.local/bin/orch-settings"
+  printf '#!/bin/sh\nexit 1\n' >"$HOME/.local/bin/orch-settings"
+  chmod +x "$HOME/.local/bin/orch-settings"
+  run_line "$REPO"
+  chmod 600 "$cache"
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude | proj | "$'\xee\x9c\xa5'" main" ]
+}
+
+@test "same-second edit to orchestration.toml invalidates the statusline cache" {
+  make_repo "$REPO" main
+  mkdir -p "$HOME/.claude" "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-settings" "$HOME/.local/bin/orch-settings"
+  cfg="$HOME/.claude/orchestration.toml"
+  cache="$HOME/.claude/coordinator/statusline-blocks"
+
+  printf '[statusline]\nblocks = ["model"]\n' >"$cfg"
+  python3 - "$cfg" <<'PY'
+import os, sys, time
+sec = int(time.time()) - 5
+os.utime(sys.argv[1], ns=(sec * 10**9 + 100_000_000, sec * 10**9 + 100_000_000))
+PY
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<JSON
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"$REPO"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude" ]
+
+  printf '[statusline]\nblocks = ["style"]\n' >"$cfg"
+  python3 - "$cfg" "$cache" <<'PY'
+import os, sys, time
+sec = int(time.time()) - 5
+os.utime(sys.argv[2], ns=(sec * 10**9 + 100_000_000, sec * 10**9 + 100_000_000))
+os.utime(sys.argv[1], ns=(sec * 10**9 + 800_000_000, sec * 10**9 + 800_000_000))
+PY
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<JSON
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"$REPO"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "ELI5" ]
+}
+
+@test "superseded concurrent cache publish is caught on the next render" {
+  make_repo "$REPO" main
+  mkdir -p "$HOME/.claude" "$HOME/.local/bin"
+  ln -s "$BATS_TEST_DIRNAME/../orch-settings" "$HOME/.local/bin/orch-settings"
+  cfg="$HOME/.claude/orchestration.toml"
+  cache="$HOME/.claude/coordinator/statusline-blocks"
+
+  printf '[statusline]\nblocks = ["model"]\n' >"$cfg"
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<JSON
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"$REPO"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "Claude" ]
+
+  printf '[statusline]\nblocks = ["style"]\n' >"$cfg"
+  python3 - "$cfg" "$cache" <<'PY'
+import os, sys, time
+now = time.time()
+os.utime(sys.argv[1], (now - 10, now - 10))
+os.utime(sys.argv[2], (now, now))
+PY
+  run /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<JSON
+{"model":{"display_name":"Claude"},"workspace":{"current_dir":"$REPO"},"output_style":{"name":"ELI5"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ "$(strip_all "$output")" = "ELI5" ]
+}
+
+@test "stalled orch-settings times out cleanly and falls back to default block order" {
+  make_repo "$REPO" main
+  mkdir -p "$HOME/.claude" "$HOME/.local/bin"
+  printf '[statusline]\nblocks = ["model"]\n' >"$HOME/.claude/orchestration.toml"
+  mkfifo "$HOME/settings-pipe"
+  cat >"$HOME/.local/bin/orch-settings" <<'PY'
+#!/usr/bin/env python3
+import os
+import signal
+import time
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+os.open(Path.home() / "settings-pipe", os.O_RDWR | os.O_NONBLOCK)
+child = os.fork()
+if child:
+    Path.home().joinpath("settings-ready").touch()
+    print("ORCH_STATUSLINE_BLOCKS=repo", flush=True)
+release = Path.home() / "settings-release"
+end = time.monotonic() + 5
+while not release.exists() and time.monotonic() < end:
+    time.sleep(0.02)
+PY
+  chmod +x "$HOME/.local/bin/orch-settings"
+
+  started=$(python3 -c 'import time; print(int(time.monotonic()))')
+  run_line "$REPO"
+  elapsed=$(( $(python3 -c 'import time; print(int(time.monotonic()))') - started ))
+  if [ ! -f "$HOME/settings-ready" ] ||
+    ! python3 -c 'import os; from pathlib import Path; os.read(os.open(Path.home() / "settings-pipe", os.O_RDONLY | os.O_NONBLOCK), 1)'; then
+    touch "$HOME/settings-release"
+    return 1
+  fi
+  [ "$status" -eq 0 ]
+  [ "$elapsed" -lt 4 ]
+  [ "$(strip_all "$output")" = "Claude | proj | "$'\xee\x9c\xa5'" main" ]
+  [ ! -e "$HOME/.claude/coordinator/statusline-blocks" ]
 }

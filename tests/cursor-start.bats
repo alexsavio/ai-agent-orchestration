@@ -101,3 +101,27 @@ teardown() {
   [ "$status" -eq 0 ]
   [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind cursor --pane pane1 -- --model grok-4.7-medium --trust" ]
 }
+
+@test "an architect name is refused in any case" {
+  for bad in architect Architect-x my-architect; do
+    run "$SCRIPT" "$bad" pane1 worker
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"cannot contain 'architect'"* ]] || false
+  done
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a bad agent name is refused" {
+  for bad in -s W1; do
+    run "$SCRIPT" "$bad" pane1 worker
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"bad agent name"* ]] || false
+  done
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a normal job name starts" {
+  run "$SCRIPT" fix-login-bug pane1 worker
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind cursor --pane pane1 -- --model grok-4.7-medium --trust" ]
+}

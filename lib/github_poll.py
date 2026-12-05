@@ -11,13 +11,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 SPACING = 3
 WAIT = 15
 MAX_DELAY = 3600
+DEADLINE_TICK = 0.25
 
 
 class Busy(OSError):
@@ -126,9 +126,9 @@ def retry_delay(headers, now):
     return None
 
 
-def holder_message(directory):
+def holder_message(directory, name="holder.json"):
     try:
-        holder = json.loads((directory / "holder.json").read_text())
+        holder = json.loads((directory / name).read_text())
         age = max(0, time.time() - holder["since"])
         return f"holder pid={holder['pid']} age={age:.1f}s" + (
             " stuck" if age > 60 else ""
@@ -153,59 +153,140 @@ class _Expired(BaseException):
     """Deadline delivery bypasses recoverable read-error handlers."""
 
 
-@contextmanager
-def call_deadline(seconds):
-    previous_handler = signal.getsignal(signal.SIGALRM)
-    previous_timer = signal.getitimer(signal.ITIMER_REAL)
-    started = time.monotonic()
-    inherited = 0 < previous_timer[0] <= seconds
-    inherited_fired = False
+def _late_tick(_signum, _frame):
+    """macOS can deliver one SIGALRM after the interval timer is disarmed."""
 
-    def expired(signum, frame):
-        nonlocal inherited_fired
-        if inherited and callable(previous_handler):
-            inherited_fired = True
-            try:
-                previous_handler(signum, frame)
-            except TimeoutError as error:
-                raise _Expired from error
-        raise _Expired
 
-    signal.signal(signal.SIGALRM, expired)
-    signal.setitimer(
-        signal.ITIMER_REAL, max(0.001, previous_timer[0] if inherited else seconds)
-    )
+def _after_timer(handler):
+    return _late_tick if handler == signal.SIG_DFL else handler
 
-    def restore():
-        if inherited_fired:
-            if signal.getsignal(signal.SIGALRM) is expired:
-                signal.signal(signal.SIGALRM, previous_handler)
-        else:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous_handler)
-            if previous_timer[0]:
-                signal.setitimer(
-                    signal.ITIMER_REAL,
-                    max(0.001, previous_timer[0] - (time.monotonic() - started)),
-                    previous_timer[1],
-                )
 
-    try:
-        yield
-    finally:
+class call_deadline:
+    """Restores the alarm state on exit, even when the deadline fires in enter or exit."""
+
+    def __init__(self, seconds, *, expired_error=_Expired):
+        self.seconds = seconds
+        self.expired_error = expired_error
+
+    def __enter__(self):
+        seconds = self.seconds
+        expired_error = self.expired_error
+        previous_handler = signal.getsignal(signal.SIGALRM)
+        previous_timer = signal.getitimer(signal.ITIMER_REAL)
+        restored_handler = (
+            previous_handler if previous_timer[0] else _after_timer(previous_handler)
+        )
+        started = time.time()
+        monotonic_started = time.monotonic()
+        previous_remaining = previous_timer[0]
+        if endpoints := getattr(previous_handler, "_poll_deadline", None):
+            # A poller's periodic alarm is a clock-check tick, not its deadline.
+            previous_remaining = max(
+                0.001, min(endpoints[0] - started, endpoints[1] - monotonic_started)
+            )
+        inherited = 0 < previous_remaining <= seconds
+        inherited_fired = False
+        duration = previous_remaining if inherited else seconds
+        expires = started + duration
+        monotonic_expires = monotonic_started + duration
+
+        def expired(signum, frame):
+            nonlocal inherited_fired
+            if time.time() < expires and time.monotonic() < monotonic_expires:
+                return
+            expired._fired = True
+            exiting = bool(frame) and frame.f_code is _EXIT_CODE
+            exiting = exiting and frame.f_locals["self"] is self
+            if exiting:
+                # The body is done, but __exit__ has not reached its restore.
+                restore()
+                if inherited and callable(previous_handler):
+                    # Keeps the restored timer from firing during the direct call below.
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+            else:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            if inherited and callable(previous_handler):
+                inherited_fired = True
+                try:
+                    previous_handler(signum, frame)
+                except TimeoutError as error:
+                    raise _Expired from error
+                inherited_fired = False
+                if exiting:
+                    # The handler returned, so its alarm stays armed.
+                    restore()
+            raise expired_error
+
+        def restore():
+            if inherited_fired:
+                if signal.getsignal(signal.SIGALRM) is expired:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                    signal.signal(signal.SIGALRM, previous_handler)
+            else:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, restored_handler)
+                if previous_timer[0] and not getattr(previous_handler, "_fired", False):
+                    signal.setitimer(
+                        signal.ITIMER_REAL,
+                        max(
+                            0.001,
+                            previous_timer[0]
+                            - max(
+                                time.time() - started,
+                                time.monotonic() - monotonic_started,
+                            ),
+                        ),
+                        previous_timer[1],
+                    )
+
+        def check():
+            if time.time() >= expires or time.monotonic() >= monotonic_expires:
+                expired(signal.SIGALRM, None)
+
+        self._restore = restore
+        self._check = check
+        expired._poll_deadline = (expires, monotonic_expires)
         try:
-            restore()
-        except _Expired:
+            signal.signal(signal.SIGALRM, expired)
+            signal.setitimer(
+                signal.ITIMER_REAL,
+                max(0.001, min(DEADLINE_TICK, expires - started)),
+                DEADLINE_TICK,
+            )
+        except BaseException:
             restore()
             raise
 
+    def __exit__(self, exc_type, _exc, _traceback):
+        try:
+            if exc_type is None:
+                self._check()
+        finally:
+            try:
+                self._restore()
+            except BaseException:
+                self._restore()
+                raise
 
-def run(argv, invoke, timeout=45):
+
+_EXIT_CODE = call_deadline.__exit__.__code__
+
+
+def run(argv, invoke, timeout=45, retry_base=60, retry_jitter=(1, 5)):
     """Main-thread captured text invocation with one deadline and no retries."""
-    started = time.monotonic()
+    started = time.time()
+    monotonic_deadline = time.monotonic() + timeout
     try:
         with call_deadline(timeout):
-            return _run(argv, invoke, timeout, started)
+            return _run(
+                argv,
+                invoke,
+                timeout,
+                started,
+                retry_base,
+                retry_jitter,
+                monotonic_deadline=monotonic_deadline,
+            )
     except _Expired as error:
         if isinstance(error.__cause__, TimeoutError):
             raise error.__cause__
@@ -214,7 +295,24 @@ def run(argv, invoke, timeout=45):
         ) from None
 
 
-def _run(argv, invoke, timeout, started):
+def _run(
+    argv,
+    invoke,
+    timeout,
+    started,
+    retry_base=60,
+    retry_jitter=(1, 5),
+    *,
+    monotonic_deadline=None,
+):
+    if monotonic_deadline is None:
+        monotonic_deadline = time.monotonic() + timeout
+
+    def remaining():
+        return min(
+            started + timeout - time.time(), monotonic_deadline - time.monotonic()
+        )
+
     directory = state_directory()
     path = directory / "github.json"
     try:
@@ -223,7 +321,9 @@ def _run(argv, invoke, timeout, started):
     except OSError as error:
         raise OSError(f"GitHub poll state {directory}: {error}") from error
     with os.fdopen(lock, "r+") as stream:
-        end = started + min(WAIT, max(0, timeout - 0.25))
+        wait = min(WAIT, max(0, timeout - 0.25))
+        end = started + wait
+        monotonic_end = monotonic_deadline - timeout + wait
         while True:
             if active_cooldown(path):
                 raise Cooldown(
@@ -233,11 +333,16 @@ def _run(argv, invoke, timeout, started):
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if time.monotonic() >= end:
+                if time.time() >= end or time.monotonic() >= monotonic_end:
                     raise Busy(
                         f"GitHub poll busy; {holder_message(directory)}; read not attempted"
                     ) from None
-                time.sleep(max(0, min(0.05, end - time.monotonic())))
+                time.sleep(
+                    max(
+                        0,
+                        min(0.05, end - time.time(), monotonic_end - time.monotonic()),
+                    )
+                )
         holder = directory / "holder.json"
         try:
             write_state(holder, {"pid": os.getpid(), "since": time.time()})
@@ -294,7 +399,7 @@ def _run(argv, invoke, timeout, started):
             ) from None
         elapsed = time.monotonic() - previous
         spacing = max(0, SPACING - elapsed) if elapsed >= 0 else SPACING
-        if time.monotonic() + spacing >= started + timeout:
+        if spacing >= remaining():
             raise Busy(
                 f"GitHub poll busy; {holder_message(directory)}; admission deadline exhausted"
             )
@@ -306,8 +411,7 @@ def _run(argv, invoke, timeout, started):
             write_state(path, state)
         except OSError as error:
             raise OSError(f"GitHub poll state {path}: {error}") from error
-        remaining = timeout - (time.monotonic() - started)
-        if remaining < 2:
+        if remaining() < 2:
             raise Busy(
                 f"GitHub poll busy; {holder_message(directory)}; admission deadline exhausted"
             )
@@ -316,6 +420,7 @@ def _run(argv, invoke, timeout, started):
                 os.environ,
                 GH_DEBUG="api",
                 GITHUB_POLL_DEADLINE=str(started + timeout),
+                GITHUB_POLL_MONOTONIC_DEADLINE=str(monotonic_deadline),
                 GITHUB_POLL_HOLDER=str(holder),
                 GITHUB_POLL_STATE=str(path),
             ),
@@ -343,14 +448,15 @@ def _run(argv, invoke, timeout, started):
             failures = min(failures + 1, 7)
             delay = retry_delay(headers, time.time())
             if delay is None:
-                delay = min(MAX_DELAY, 60 * 2 ** (failures - 1))
-            state["until"] = time.time() + delay + random.uniform(1, 5)
+                delay = min(MAX_DELAY, retry_base * 2 ** (failures - 1))
+            state["until"] = time.time() + delay + random.uniform(*retry_jitter)
             state["failures"] = failures
             counter["limited"] += 1
             if result.returncode == 0:
                 result.returncode = 1
         elif result.returncode == 0:
             state["until"], state["failures"] = 0, 0
+        result.github_limited = limited
         try:
             write_state(path, state)
         except OSError as error:
@@ -374,6 +480,7 @@ def _run(argv, invoke, timeout, started):
 def supervised(argv, env):
     return [
         sys.executable,
+        "-I",
         str(Path(__file__).resolve()),
         "--supervise",
         env.get("GITHUB_POLL_DEADLINE", str(time.monotonic() + 45)),
@@ -381,7 +488,14 @@ def supervised(argv, env):
     ]
 
 
-def supervise(deadline, argv):
+def supervise(deadline, argv, *, capture_group=False):
+    owns_group = capture_group and os.getpgrp() == os.getpid()
+    monotonic_deadline = float(
+        os.environ.get(
+            "GITHUB_POLL_MONOTONIC_DEADLINE",
+            time.monotonic() + max(0, deadline - time.time()),
+        )
+    )
     process = None
     pending = set()
 
@@ -391,7 +505,12 @@ def supervise(deadline, argv):
     holder = os.environ.get("GITHUB_POLL_HOLDER")
 
     def expired(_signal, _frame):
-        raise subprocess.TimeoutExpired(argv, 0)
+        if (
+            time.time() >= deadline - 0.1
+            or time.monotonic() >= monotonic_deadline - 0.1
+        ):
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            raise subprocess.TimeoutExpired(argv, 0)
 
     def stopped(_signal, _frame):
         raise SystemExit(1)
@@ -399,10 +518,21 @@ def supervise(deadline, argv):
     previous_alarm = signal.signal(signal.SIGALRM, defer)
     previous_term = signal.signal(signal.SIGTERM, defer)
     previous_int = signal.signal(signal.SIGINT, defer)
-    signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic() - 0.1))
+    signal.setitimer(
+        signal.ITIMER_REAL,
+        max(
+            0.001,
+            min(
+                DEADLINE_TICK,
+                deadline - time.time() - 0.1,
+                monotonic_deadline - time.monotonic() - 0.1,
+            ),
+        ),
+        DEADLINE_TICK,
+    )
     try:
         try:
-            process = subprocess.Popen(argv)
+            process = subprocess.Popen(argv, start_new_session=not owns_group)
         finally:
             signal.signal(signal.SIGALRM, expired)
             signal.signal(signal.SIGTERM, stopped)
@@ -436,18 +566,35 @@ def supervise(deadline, argv):
         return 1
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
-        if process is not None and process.poll() is None:
-            process.kill()
+        if process is not None and process.returncode is None:
+            try:
+                os.killpg(os.getpid() if owns_group else process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             try:
                 process.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 pass
-        signal.signal(signal.SIGALRM, previous_alarm)
+        signal.signal(signal.SIGALRM, _after_timer(previous_alarm))
         signal.signal(signal.SIGTERM, previous_term)
         signal.signal(signal.SIGINT, previous_int)
 
 
-def capture(argv, *, env, pass_fds, timeout):
+def kill_capture(process):
+    """Kill the private capture group, including a dead supervisor's CLI tree."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError as error:
+        # SIGKILL can precede the child becoming waitable on macOS.
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            raise error from None
+
+
+def capture(argv, *, env, pass_fds, timeout, input=None):
     process = None
     pending = []
 
@@ -456,7 +603,7 @@ def capture(argv, *, env, pass_fds, timeout):
 
     handlers = {
         number: signal.signal(number, defer)
-        for number in (signal.SIGINT, signal.SIGALRM)
+        for number in (signal.SIGINT, signal.SIGALRM, signal.SIGTERM, signal.SIGHUP)
     }
     try:
         try:
@@ -465,6 +612,7 @@ def capture(argv, *, env, pass_fds, timeout):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                stdin=subprocess.PIPE if input is not None else None,
                 start_new_session=True,
                 env=env,
                 pass_fds=pass_fds,
@@ -474,14 +622,11 @@ def capture(argv, *, env, pass_fds, timeout):
                 signal.signal(number, handler)
             for number in pending:
                 signal.raise_signal(number)
-        stdout, stderr = process.communicate(timeout=timeout)
+        stdout, stderr = process.communicate(input=input, timeout=timeout)
         return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
     except BaseException:
         if process is not None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_capture(process)
             process.wait(timeout=1)
         raise
     finally:
@@ -513,5 +658,13 @@ def main():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--supervise":
-        sys.exit(supervise(float(sys.argv[2]), sys.argv[3:]))
+        value = sys.argv[2]
+        if "GITHUB_POLL_MONOTONIC_DEADLINE" in os.environ:
+            deadline = float(value)
+        else:
+            # Pre-wall-clock callers remain loaded in long-running watchers.
+            monotonic_deadline = float(value)
+            os.environ["GITHUB_POLL_MONOTONIC_DEADLINE"] = value
+            deadline = time.time() + max(0, monotonic_deadline - time.monotonic())
+        sys.exit(supervise(deadline, sys.argv[3:], capture_group=True))
     sys.exit(main())

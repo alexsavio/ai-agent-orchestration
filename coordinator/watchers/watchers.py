@@ -22,10 +22,12 @@ import audit
 import discovery
 import question_remind
 import todo_answers
+import update_popup
 import watcher_runtime as runtime
 import worker_recycle as recycle_policy
 import worker_signals
 from question_lock import HELD, answers_lock, questions_directory
+from watch_timing import WATCH_TIMING
 from watcher_platform import (
     MissingMetric,
     balance_metrics,
@@ -49,18 +51,6 @@ MODES = (
     "answers",
 )
 
-WATCH_TIMING = {
-    "context": {"soft_budget": 120, "interval": 300, "heartbeat_grace": 900},
-    "workers": {"soft_budget": 120, "interval": 60, "heartbeat_grace": 900},
-    "hog": {"soft_budget": 120, "interval": 5, "heartbeat_grace": 900},
-    "balance": {"soft_budget": 300, "interval": 60, "heartbeat_grace": 900},
-    "host": {"soft_budget": 120, "interval": 60, "heartbeat_grace": 900},
-    "prs": {"soft_budget": 600, "interval": 60, "heartbeat_grace": 900},
-    "audit": {"soft_budget": 1800, "interval": 1800, "heartbeat_grace": 4500},
-    "pulls": {"soft_budget": 600, "interval": 150, "heartbeat_grace": 900},
-    "todo": {"soft_budget": 120, "interval": 60, "heartbeat_grace": 900},
-    "answers": {"soft_budget": 120, "interval": 60, "heartbeat_grace": 900},
-}
 YOUNG_PANE_SECONDS = 120
 HISTORY_BATCHES = 100
 CAPPED_HISTORY = ("audit", "pulls")
@@ -277,7 +267,7 @@ def conditions(mode, raw):
             rss, age = float(proc["rss"]), int(proc["age"])
             kind = (
                 "HOG"
-                if rss >= float(os.environ.get("ORCH_HOG_GB", 6)) * 1048576
+                if rss >= float(os.environ.get("ORCH_HOG_GB", 3)) * 1048576
                 else None
             )
             if Path(proc["comm"]).name == "git":
@@ -790,6 +780,72 @@ def waiting_line(key, entry, now, suffix=""):
     return f"WORKER WAITING {name}" + tail
 
 
+def review_line(entry, cleared=False):
+    return f"WORKER REVIEW {entry['pane']} owner={entry['owner']} waiting on review" + (
+        " cleared" if cleared else ""
+    )
+
+
+def review_identity(row, previous):
+    if not (row.get("agent_session") or {}).get("value"):
+        saved = [
+            key for key, entry in previous.items() if entry["pane"] == row["pane_id"]
+        ]
+        if len(saved) == 1:
+            return saved[0]
+    return identity(row)
+
+
+def reduce_review_waiting(previous, raw):
+    owners = waiting_owners(raw)
+    old = previous.get("review_waiting", {})
+    current, events = {}, []
+    for row in agents(raw):
+        key = review_identity(row, old)
+        entry = old.get(key)
+        owner = (
+            owners.get(row.get("workspace_id"))
+            if owners is not None
+            else (entry or {}).get("owner")
+        )
+        if not owner or architect_like(row):
+            continue
+        if row.get("agent_status") not in WORKER_STATUSES:
+            if entry and entry["owner"] == owner:
+                current[key] = entry
+            continue
+        if row.get("agent_status") not in IDLE_STATUSES:
+            continue
+        check = (
+            raw.get("review_wait", {}).get(row["pane_id"])
+            if owners is not None
+            else None
+        )
+        seq = row.get("state_change_seq")
+        old_seq = (entry or {}).get("seq")
+        same = (
+            entry
+            and entry["owner"] == owner
+            and (seq is None or old_seq is None or old_seq == seq)
+        )
+        if check is True or (check is None and same):
+            current[key] = dict(
+                pane=row["pane_id"],
+                owner=owner,
+                seq=seq if seq is not None else old_seq,
+            )
+    for key in sorted(set(old) | set(current)):
+        before_line = review_line(old[key]) if key in old else None
+        after_line = review_line(current[key]) if key in current else None
+        if before_line == after_line:
+            continue
+        if before_line:
+            events.append(review_line(old[key], cleared=True))
+        if after_line:
+            events.append(after_line)
+    return current, events
+
+
 def reduce_waiting(previous, raw):
     """Timers use session IDs, falling back to panes. Unreadable metadata freezes existing state."""
     old = previous.get("waiting", {})
@@ -809,10 +865,11 @@ def reduce_waiting(previous, raw):
             rows[key] = row
             gaps[key] = True
     owners = waiting_owners(raw)
+    review_panes = {entry["pane"] for entry in raw.get("review_waiting", {}).values()}
     current, events = {}, []
     for key, row in rows.items():
         entry = old.get(key)
-        if worker_signals.suppressed(row, raw):
+        if row["pane_id"] in review_panes or worker_signals.suppressed(row, raw):
             continue
         if architect_like(row):
             continue
@@ -943,18 +1000,21 @@ def reduce_workers(before, raw):
             elif row.get("agent_status") == "working" and record.get("id") in idle_done:
                 resumed.add(record.get("id"))
     raw = dict(raw, resumed_done_ids=list(resumed))
+    review_waiting, review_events = reduce_review_waiting(previous, raw)
+    raw = dict(raw, review_waiting=review_waiting)
+    events += review_events
     waiting, waiting_events = reduce_waiting(previous, raw)
     events += waiting_events
     signal_events = raw.get("signal_events", [])
     signal_ids = (
-        [record["id"] for record in signal_events]
+        [worker_signals.event_key(record) for record in signal_events]
         if "signal_events" in raw
         else previous.get("signal_ids", [])
     )
     events += [
         worker_signals.event_line(record)
         for record in signal_events
-        if record["id"] not in previous.get("signal_ids", [])
+        if worker_signals.event_key(record) not in previous.get("signal_ids", [])
     ]
     result = dict(
         bad={key: value for key, value in bad.items() if key in present},
@@ -962,6 +1022,8 @@ def reduce_workers(before, raw):
         unreadable=unreadable,
         seen=seen,
         waiting=waiting,
+        review_waiting=review_waiting,
+        review_checked=raw.get("review_checked", previous.get("review_checked", {})),
         waiting_read_failures=raw.get(
             "waiting_read_failures", previous.get("waiting_read_failures", [])
         ),
@@ -1177,22 +1239,18 @@ def collect_pulls(command, before, clock=time.monotonic):
         try:
             # The 100-review connection is metadata for dedupe; bodies/classification keep the six-review window.
             display_pr = dict(pr, reviews=pr.get("recentReviews", pr["reviews"]))
+            bot = os.environ.get("ORCH_BOT_REVIEWER_LOGIN", "")
             visible_bot_reviews = [
                 review["id"]
                 for review in pr["reviews"]["nodes"]
-                if (review.get("author") or {}).get("login")
-                == os.environ.get(
-                    "ORCH_BOT_REVIEWER_LOGIN", "copilot-pull-request-reviewer"
-                )
+                if (review.get("author") or {}).get("login") == bot
             ]
             # Every qualifying human review is remembered, so a later edit cannot resurface an older one.
             visible_bot_reviews += [
                 review["id"]
                 for review in audit.commented_reviews(
                     display_pr,
-                    os.environ.get(
-                        "ORCH_BOT_REVIEWER_LOGIN", "copilot-pull-request-reviewer"
-                    ),
+                    bot,
                 )
             ]
             visible_approvals = [
@@ -1335,7 +1393,7 @@ def pull_identities(pr, lines):
             for review in pr["latestOpinionatedReviews"]["nodes"]
             if review["state"] == "APPROVED"
         ]
-    bot = os.environ.get("ORCH_BOT_REVIEWER_LOGIN", "copilot-pull-request-reviewer")
+    bot = os.environ.get("ORCH_BOT_REVIEWER_LOGIN", "")
     reviews = [
         row
         for row in pr["reviews"]["nodes"]
@@ -1516,30 +1574,61 @@ def todo_module():
     return _TODO_MODULE
 
 
+def github_link_state(url, timeout=None):
+    """merged, closed or open for a GitHub PR or issue URL."""
+    owner, repo, kind, number = url.split("/")[3:7]
+    row = json.loads(
+        command(
+            "gh",
+            "api",
+            f"repos/{owner}/{repo}/{'pulls' if kind == 'pull' else 'issues'}/{number}",
+            timeout=timeout,
+        )
+    )
+    if row.get("merged") or row.get("merged_at"):
+        return "merged"
+    return "closed" if row["state"] == "closed" else "open"
+
+
+def todo_paths():
+    coordinator = Path.home() / ".claude/coordinator"
+    return (
+        Path(
+            os.environ.get("ORCH_USER_TODO_STATUS_DIR")
+            or Path.home() / ".claude/coordinator/status"
+        ),
+        Path(os.environ.get("ORCH_USER_TODO_OUTPUT") or coordinator / "user-todo.md"),
+        Path(
+            os.environ.get("ORCH_USER_TODO_STATE")
+            or coordinator / "user-todo.state.json"
+        ),
+    )
+
+
+def commit_todo_closures(raw):
+    """Dismisses the auto-closed items after their events are published; a failure repeats the events next cycle."""
+    _, output, state = todo_paths()
+    try:
+        todo_module().commit_auto_closed(raw.get("auto_closed", []), state, output)
+    except OSError:
+        pass
+
+
 def collect_todo(before):
     module = todo_module()
-    directory = Path(
-        os.environ.get("ORCH_USER_TODO_STATUS_DIR")
-        or Path.home() / ".claude/coordinator/status"
-    )
-    coordinator = Path.home() / ".claude/coordinator"
-    output = Path(
-        os.environ.get("ORCH_USER_TODO_OUTPUT") or coordinator / "user-todo.md"
-    )
-    state = Path(
-        os.environ.get("ORCH_USER_TODO_STATE") or coordinator / "user-todo.state.json"
-    )
-    raw = module.merge(directory, output, state)
-    records, failed = todo_answers.collect(command)
+    directory, output, state = todo_paths()
+    try:
+        with short_commands():
+            links = module.resolve_links(directory, state, github_link_state)
+    except Exception:
+        links = {}
+    raw = module.merge(directory, output, state, links=links)
+    records, notices, failures = todo_answers.collect(command)
     if todo_answers.directory().exists():
         raw["todo_answers"] = records
         raw["todo_pending_ids"] = list(todo_answers.pending_ids())
-        raw["todo_answer_notices"] = [
-            notice for notice in failed if notice.startswith("answer discarded:")
-        ]
-        raw["unreadable"] += [
-            notice for notice in failed if not notice.startswith("answer discarded:")
-        ]
+        raw["todo_answer_notices"] = notices
+        raw["todo_answer_failures"] = failures
     return raw
 
 
@@ -1605,14 +1694,49 @@ def reduce_todo_status(before, raw):
     }, events
 
 
+def answer_failure_events(before, failures, now):
+    """One READFAIL line per undelivered architect, repeated every ORCH_WAIT_REPEAT_S with its own count, and a RECOVERED line when it ends. A changed reason shows in the next repeat line."""
+    repeat = max(60, float(os.environ.get("ORCH_WAIT_REPEAT_S", 1800)))
+    state, events = {}, []
+    for failure in failures:
+        name, reason = failure["architect"], failure["reason"]
+        old = before.get(name)
+        if old:
+            entry = dict(old, reason=reason)
+            if now - old["sent_at"] >= repeat:
+                entry.update(n=old["n"] + 1, sent_at=now)
+                events.append(
+                    f"TODO READFAIL answer:{name}: {reason} (repeat {entry['n']})"
+                )
+        else:
+            entry = dict(reason=reason, n=0, sent_at=now)
+            events.append(f"TODO READFAIL answer:{name}: {reason}")
+        state[name] = entry
+    for name in sorted(set(before) - set(state)):
+        events.append(f"TODO READ RECOVERED answer:{name}: {before[name]['reason']}")
+    return state, events
+
+
 def reduce_todo(before, raw):
     after, events = reduce_todo_status(before, raw)
     events += [
         "TODO READFAIL " + notice for notice in raw.get("todo_answer_notices", [])
     ]
+    events += [
+        f"TODO AUTO-CLOSED {'_'.join(item['source'].removesuffix('.md').split())}: {item['text']} ({item['url']} {item['resolution']})"
+        for item in raw.get("auto_closed", [])
+    ]
     records = raw.get("todo_answers", [])
     previous = set((before or {}).get("todo_answer_ids", []))
     now = raw.get("observed_at", time.time())
+    fail_state, fail_events = answer_failure_events(
+        (before or {}).get("todo_answer_fail", {}),
+        raw.get("todo_answer_failures", []),
+        now,
+    )
+    events += fail_events
+    if fail_state:
+        after["todo_answer_fail"] = fail_state
     retries = (before or {}).get("todo_answer_retry_at", {})
     emitted = {
         record["id"]
@@ -1761,18 +1885,13 @@ def reduce_answers(before, raw):
 
 
 def acknowledge_answers(raw):
-    notices = []
     for slug, text, path, _ in raw.get("answers", []):
         if not path:
             continue
-        notice = worker_signals.bridge_user_answer(slug, text)
-        if notice:
-            notices.append(notice)
         processing = Path(path)
         processing.replace(
             processing.with_name(processing.name.removesuffix(".processing") + ".seen")
         )
-    return notices
 
 
 def reduce(mode, before, raw):
@@ -2058,7 +2177,14 @@ def cycle_pass(base, mode, collector, failures, budget):
                     line
                     for line in reduced_events
                     if line.startswith(
-                        ("WORKER DONE ", "WORKER QUESTION ", "TODO ANSWER ", "SLOT ")
+                        (
+                            "WORKER DONE ",
+                            "WORKER QUESTION ",
+                            "WORKER ANSWER ",
+                            "TODO ANSWER ",
+                            "TODO AUTO-CLOSED ",
+                            "SLOT ",
+                        )
                     )
                 ]
             if mode == "hog":
@@ -2087,10 +2213,10 @@ def cycle_pass(base, mode, collector, failures, budget):
         ) as error:
             events += failed_read(state, mode, failures, type(error).__name__)
         line = publish_events(base, mode, state, events)
+        if mode == "todo" and reduced:
+            commit_todo_closures(raw)
         if mode == "answers" and reduced:
-            notices = acknowledge_answers(raw)
-            if notices:
-                line = publish_events(base, mode, state, notices)
+            acknowledge_answers(raw)
         if mode == "hog":
             log_events = log_hog_hits(base, state, hog_hits)
             if log_events:
@@ -2276,7 +2402,7 @@ def github_remotes(cwd):
     return found
 
 
-def open_pr(row):
+def open_pr(row, review_requested=False):
     """Whether the worker's branch has an open PR on any GitHub remote of its checkout (a PR from a fork is on
     `upstream`) whose head is in the repository of the checkout's `origin`. A plain detached HEAD, a checkout that is
     not a git repository and a checkout without a GitHub remote cannot have one: False. None when a git or gh call
@@ -2318,14 +2444,34 @@ def open_pr(row):
                             "--state",
                             "open",
                             "--json",
-                            "number,headRepositoryOwner",
+                            "number,headRepositoryOwner,reviewRequests,isDraft,reviewDecision"
+                            if review_requested
+                            else "number,headRepositoryOwner",
                         )
                     ):
                         owner = (
                             (pr.get("headRepositoryOwner") or {}).get("login") or ""
                         ).lower()
                         if owner == head_owner:
-                            return True
+                            if not review_requested:
+                                return True
+                            if (
+                                "reviewRequests" not in pr
+                                or "isDraft" not in pr
+                                or "reviewDecision" not in pr
+                            ):
+                                unknown = True
+                            elif (
+                                any(
+                                    reviewer.get("__typename") != "Bot"
+                                    and not reviewer.get("login", "").endswith("[bot]")
+                                    and reviewer.get("login", "").lower() != "copilot"
+                                    for reviewer in (pr["reviewRequests"] or [])
+                                )
+                                and not pr["isDraft"]
+                                and pr["reviewDecision"] != "CHANGES_REQUESTED"
+                            ):
+                                return True
                         unknown = unknown or not owner
                 except TimeoutError:
                     raise
@@ -2336,6 +2482,53 @@ def open_pr(row):
         raise
     except (*discovery.READ_ERRORS, subprocess.CalledProcessError):
         return None
+
+
+def collect_review_waiting(raw, before, started):
+    if waiting_owners(raw) is None:
+        return
+    previous = before or {}
+    now = raw["observed_at"]
+    keys = {
+        row["pane_id"]: review_identity(row, previous.get("review_waiting", {}))
+        for row in agents(raw)
+    }
+    live = {
+        keys[row["pane_id"]]
+        for row in agents(raw)
+        if row.get("agent_status") in IDLE_STATUSES
+    }
+    checked = {
+        key: at for key, at in previous.get("review_checked", {}).items() if key in live
+    }
+    candidates = []
+    owners = waiting_owners(raw)
+    for row in agents(raw):
+        record = raw.get("worker_signals", {}).get(row["pane_id"], {})
+        completed = row.get("agent_status") == "done" or (
+            row.get("agent_status") == "idle"
+            and record.get("kind") == "done"
+            and worker_signals.suppressed(
+                row, dict(raw, resumed_done_ids=previous.get("resumed_done_ids", []))
+            )
+        )
+        if (
+            completed
+            and not architect_like(row)
+            and owners.get(row.get("workspace_id"))
+            and now - checked.get(keys[row["pane_id"]], -600) >= 600
+        ):
+            candidates.append(row)
+    checks = {}
+    for row in sorted(
+        candidates, key=lambda row: checked.get(keys[row["pane_id"]], -600)
+    )[:OPEN_PR_CHECKS_MAX]:
+        if _monotonic() - started >= IDLE_CHECK_SECONDS:
+            break
+        checks[row["pane_id"]] = open_pr(row, review_requested=True)
+        checked[keys[row["pane_id"]]] = now
+    raw.update(review_wait=checks, review_checked=checked)
+    raw["review_waiting"], _ = reduce_review_waiting(previous, raw)
 
 
 def collect_idle(raw, before, started):
@@ -2406,6 +2599,7 @@ def collect(mode, before, scope="", base=None):
                 raw["worker_signals"] = signals
                 raw["signal_events"] = events
                 raw["observed_at"] = time.time()
+            collect_review_waiting(raw, before, started)
             collect_waiting_jobs(raw, before)
             if base is not None:
                 raw["closed"] = closed_panes(
@@ -2571,6 +2765,25 @@ def main():
             if line:
                 with runtime.deadline(runtime.ITERATION_TIMEOUT, f"{mode} output"):
                     print(line, flush=True)
+            if mode == "answers" and not args.fixture and not args.preview_answers:
+                import quota_popup
+
+                for popup, name in (
+                    (update_popup.watch_pass, "update"),
+                    (quota_popup.watch_pass, "quota"),
+                ):
+                    with (
+                        runtime.deadline(
+                            2 * WATCH_TIMING["answers"]["soft_budget"], f"{name} popup"
+                        ),
+                        contextlib.suppress(
+                            OSError,
+                            ValueError,
+                            RuntimeError,
+                            subprocess.SubprocessError,
+                        ),
+                    ):
+                        popup()
 
 
 if __name__ == "__main__":

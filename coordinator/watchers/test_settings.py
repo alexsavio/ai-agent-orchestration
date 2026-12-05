@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from unittest.mock import patch
 
@@ -197,6 +198,224 @@ class SetKeyTest(SettingsTest):
                 self.assertTrue(path.read_text().startswith("# mine\n"))
 
 
+class WriteSettingTest(SettingsTest):
+    def edit(self, text, key, value):
+        path = self.write("c.toml", "")
+        path.write_bytes(text.encode())
+        self.write_edit(path, text, key, value)
+        return path.read_bytes().decode()
+
+    def write_edit(self, path, text, key, value):
+        setting = s.BY_KEY[key]
+        table = s.parse(text, str(path)).get(setting.table, {})
+        original = table.get(setting.name, setting.default)
+        s.edit_settings(path, {setting: (original, value)}, {})
+
+    def test_a_trailing_comment_on_the_changed_line_stays(self):
+        self.assertEqual(
+            self.edit('[pr]\nauthor = "a#b"  # me\n', "pr.author", "c#d"),
+            '[pr]\nauthor = "c#d"  # me\n',
+        )
+
+    def test_a_comment_after_a_string_ending_in_extra_quotes_stays(self):
+        for quotes in ('"' * 4, '"' * 5, "'" * 4, "'" * 5):
+            with self.subTest(quotes=quotes):
+                opening = quotes[0] * 3
+                self.assertEqual(
+                    self.edit(
+                        f"[pr]\nauthor = {opening}a{quotes}  # me\n", "pr.author", "b"
+                    ),
+                    '[pr]\nauthor = "b"  # me\n',
+                )
+
+    def test_a_key_added_to_a_crlf_file_without_a_final_newline(self):
+        self.assertEqual(
+            self.edit('[pr]\r\nauthor = "a"', "hog.gb", 4),
+            '[pr]\r\nauthor = "a"\r\n\r\n[hog]\r\ngb = 4',
+        )
+
+    def test_crlf_line_endings_stay(self):
+        self.assertEqual(
+            self.edit('[pr]\r\nauthor = "a"\r\n# x\r\n', "pr.author", "b"),
+            '[pr]\r\nauthor = "b"\r\n# x\r\n',
+        )
+
+    def test_a_missing_final_newline_stays_missing(self):
+        self.assertEqual(
+            self.edit('[pr]\nauthor = "a"', "pr.author", "b"), '[pr]\nauthor = "b"'
+        )
+
+    def test_a_multi_line_list_is_replaced_and_its_comments_move_above_the_key(self):
+        text = '[watchers]\n# top\npath = [\n  "/a", # first ]\n  # second\n  "/b#c",\n] # end\nservice = false\n'
+        self.assertEqual(
+            self.edit(text, "watchers.path", ["/z"]),
+            '[watchers]\n# top\n# first ]\n# second\npath = ["/z"] # end\nservice = false\n',
+        )
+
+    def test_a_long_list_is_written_over_several_lines_with_the_file_line_ending(self):
+        entries = [f"/directory/number/{n:03}" for n in range(8)]
+        text = self.edit("[watchers]\r\npath = []\r\n", "watchers.path", entries)
+        self.assertNotIn("\n", text.replace("\r\n", ""))
+        self.assertIn('path = [\r\n  "/directory/number/000",\r\n', text)
+        self.assertEqual(s.parse(text, "t")["watchers"]["path"], entries)
+
+    def test_key_looking_lines_inside_a_multi_line_value_are_not_edited(self):
+        text = '[pr]\nsince = """\nauthor = "inside"\n"""\nauthor = "a"\n'
+        self.assertEqual(
+            self.edit(text, "pr.author", "b"),
+            '[pr]\nsince = """\nauthor = "inside"\n"""\nauthor = "b"\n',
+        )
+
+    def test_a_commented_example_line_is_left_as_it_is(self):
+        self.assertEqual(
+            self.edit('[pr]\n# author = "old"\n', "pr.author", "b"),
+            '[pr]\nauthor = "b"\n# author = "old"\n',
+        )
+
+    def test_a_new_table_is_added_with_the_file_line_ending(self):
+        self.assertEqual(
+            self.edit('[pr]\r\nauthor = "a"\r\n', "hog.gb", 4),
+            '[pr]\r\nauthor = "a"\r\n\r\n[hog]\r\ngb = 4\r\n',
+        )
+
+    def test_a_new_table_leaves_a_missing_final_newline_missing(self):
+        self.assertEqual(
+            self.edit('[pr]\nauthor = "a"', "hog.gb", 4),
+            '[pr]\nauthor = "a"\n\n[hog]\ngb = 4',
+        )
+
+    def test_a_symlinked_file_stays_a_link_and_keeps_its_mode(self):
+        real = self.write("real.toml", '[pr]\nauthor = "a"\n')
+        real.chmod(0o640)
+        link = real.with_name("link.toml")
+        link.symlink_to(real)
+        s.edit_settings(link, {s.BY_KEY["pr.author"]: ("a", "b")}, {})
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.read_text(), '[pr]\nauthor = "b"\n')
+        self.assertEqual(real.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(
+            sorted(p.name for p in real.parent.glob("*.toml*")),
+            ["link.toml", "real.toml"],
+        )
+
+    def test_a_change_by_another_writer_is_kept(self):
+        path = self.write("c.toml", '[pr]\nauthor = "a"\n')
+        real_check, calls = s.check_resolves, []
+
+        def check(candidate, label):
+            calls.append(label)
+            if len(calls) == 1:
+                path.write_text('[pr]\nauthor = "a"\nsince = "other"\n')
+            real_check(candidate, label)
+
+        with patch.object(s, "check_resolves", check):
+            s.edit_settings(path, {s.BY_KEY["pr.author"]: ("a", "b")}, {})
+        self.assertEqual(path.read_text(), '[pr]\nauthor = "b"\nsince = "other"\n')
+
+    def test_a_file_that_keeps_changing_is_left_to_the_other_writer(self):
+        path = self.write("c.toml", '[pr]\nauthor = "a"\n')
+        real_check, calls = s.check_resolves, []
+
+        def check(candidate, label):
+            calls.append(label)
+            path.write_text(f'[pr]\nauthor = "a"\nsince = "{len(calls)}"\n')
+            real_check(candidate, label)
+
+        with patch.object(s, "check_resolves", check):
+            with self.assertRaisesRegex(s.ConfigError, "keeps changing"):
+                s.edit_settings(path, {s.BY_KEY["pr.author"]: ("a", "b")}, {})
+        self.assertEqual(
+            (len(calls), path.read_text()), (3, '[pr]\nauthor = "a"\nsince = "3"\n')
+        )
+
+    def refuses(self, key, value, pattern, text="[pr]\n"):
+        path = self.write("c.toml", text)
+        with self.assertRaisesRegex(s.ConfigError, pattern):
+            self.write_edit(path, text, key, value)
+        self.assertEqual(path.read_text(), text)
+
+    def test_a_value_the_schema_rejects_writes_nothing(self):
+        for key, value, pattern in (
+            ("models.worker_effort", "huge", "unknown value"),
+            ("models.codex_smart_reasoning_effort", "Very High", "lowercase"),
+            ("providers.enabled", ["codex"], "claude"),
+            ("providers.claude", [], "at least|must name"),
+            ("pr_tabs.repos", ["a,b"], "separates entries"),
+            ("recycle.tokens", "5", "must be an integer"),
+        ):
+            with self.subTest(key=key):
+                self.refuses(key, value, pattern)
+
+    def test_numbers_outside_their_range_write_nothing(self):
+        for key, value in (
+            ("recycle.tokens", -1),
+            ("host.load_max", float("nan")),
+            ("host.load_max", float("inf")),
+            ("audit.page_prs", 0),
+            ("audit.page_prs", 101),
+            ("audit.page_nodes", 101),
+            ("alerts.escalate_ratio", 1),
+            ("workers.wait_repeat_s", 59),
+            ("host.pressure_min_pct", 101),
+            ("recycle.pct", 101),
+            ("heavy_slots.max", 0),
+            ("audit.packs_max", 0),
+            ("audit.worktrees_max", 0),
+            ("legacy.scans_max", 0),
+            ("legacy.reads_max", 0),
+            ("workers.ask_timeout_s", 0),
+        ):
+            with self.subTest(key=key, value=value):
+                self.refuses(key, value, "must be")
+
+    def test_a_huge_whole_number_is_refused_by_its_range(self):
+        self.refuses("audit.page_prs", 10**400, "at most 100")
+
+    def test_a_control_character_writes_nothing(self):
+        for key, value in (("pr.author", "a\nb"), ("pr_tabs.repos", ["a\x1bb"])):
+            with self.subTest(key=key):
+                self.refuses(key, value, "control character")
+
+    def test_a_file_that_already_fails_to_load_is_not_written(self):
+        self.refuses("pr.author", "b", "unknown key", "[pr]\nnope = 1\n")
+
+    def test_an_exported_variable_blocks_the_write(self):
+        path = self.write("c.toml", "[pr]\n")
+        with self.assertRaisesRegex(s.ConfigError, "ORCH_PR_AUTHOR wins"):
+            s.edit_settings(
+                path, {s.BY_KEY["pr.author"]: ("", "b")}, {"ORCH_PR_AUTHOR": ""}
+            )
+        self.assertEqual(path.read_text(), "[pr]\n")
+
+    def test_a_value_that_cannot_be_set_in_place_writes_nothing(self):
+        self.refuses("pr.author", "b", "by hand", 'pr = { author = "a" }\n')
+
+    def test_an_oversized_file_is_refused(self):
+        self.refuses("pr.author", "b", "too large", "#" * (1 << 20) + "\n")
+
+    def test_a_missing_file_starts_from_the_example_when_asked(self):
+        path = self.write("c.toml", "")
+        path.unlink()
+        s.edit_settings(
+            path, {s.BY_KEY["herdr.todo_pane"]: (True, False)}, {}, create=True
+        )
+        self.assertEqual(
+            path.read_text(),
+            (REPO / "config/orchestration.toml.example")
+            .read_text()
+            .replace("todo_pane = true", "todo_pane = false"),
+        )
+
+    def test_one_edit_of_the_example_changes_one_line(self):
+        before = (REPO / "config/orchestration.toml.example").read_text()
+        after = self.edit(before, "recycle.park_idle", True)
+        self.assertEqual(
+            [(a, b) for a, b in zip(before.split("\n"), after.split("\n")) if a != b],
+            [("park_idle = false", "park_idle = true")],
+        )
+        self.assertEqual(len(before.split("\n")), len(after.split("\n")))
+
+
 class DropKeysTest(SettingsTest):
     def test_drop_removes_every_form_and_its_comment_and_keeps_the_rest(self):
         text = (
@@ -267,14 +486,14 @@ class RepoFileTest(SettingsTest):
         )
         self.assertEqual(s.load_repo(self.base, {})["ORCH_BIG_REPO"], "0")
 
-    def test_finalize_commands_default_to_both_skills_and_a_repo_file_overrides(self):
-        both = "/finalize-change-footprint|/finalize-code-comments"
+    def test_finalize_commands_default_to_the_sweep_and_a_repo_file_overrides(self):
+        default = "/finalize-sweep"
         root = self.repo()
         self.assertEqual(
             s.load_repo(root, {"ORCH_CONFIG": str(self.write("empty.toml", ""))})[
                 "ORCH_REVIEW_FINALIZE_COMMANDS"
             ],
-            both,
+            default,
         )
         (root / s.REPO_FILE).write_text(
             '[review]\nfinalize_commands = ["/finalize-code-comments --fix"]\n'
@@ -971,7 +1190,7 @@ class ProvidersTest(SettingsTest):
         path = self.write("g.toml", text)
         return s.resolved_global(path, environ)
 
-    def test_the_default_is_claude_and_codex_plus_pi_or_cursor_where_a_model_is_set(
+    def test_the_default_is_claude_and_codex_plus_pi_cursor_or_gemini_where_a_model_is_set(
         self,
     ):
         self.assertEqual(self.resolve()["ORCH_PROVIDERS"], "claude,codex")
@@ -984,6 +1203,12 @@ class ProvidersTest(SettingsTest):
                 "ORCH_PROVIDERS"
             ],
             "claude,codex,cursor",
+        )
+        self.assertEqual(
+            self.resolve('[models]\ngemini_worker = "gemini-4-neon-medium"\n')[
+                "ORCH_PROVIDERS"
+            ],
+            "claude,codex,gemini",
         )
         self.assertEqual(
             s.required_models(self.resolve()),
@@ -1038,8 +1263,8 @@ class ProvidersTest(SettingsTest):
 
     def test_an_unknown_provider_is_an_error(self):
         self.assertIn(
-            'providers.enabled: unknown entry "gemini"; known: claude, codex, pi, cursor',
-            self.error('[providers]\nenabled = ["claude", "gemini"]\n'),
+            'providers.enabled: unknown entry "grok"; known: claude, codex, pi, cursor, gemini',
+            self.error('[providers]\nenabled = ["claude", "grok"]\n'),
         )
         with self.assertRaisesRegex(s.ConfigError, 'unknown entry ""'):
             self.resolve(ORCH_PROVIDERS="claude,")
@@ -1154,13 +1379,54 @@ class ProvidersTest(SettingsTest):
             ],
         )
 
+    def test_one_gemini_model_is_enough_and_serves_both_tiers(self):
+        for worker, smart in (
+            ("gemini-w", ""),
+            ("", "gemini-s"),
+        ):
+            values = self.resolve(
+                '[providers]\nenabled = ["claude", "gemini"]\n'
+                f'[models]\ngemini_worker = "{worker}"\ngemini_smart = "{smart}"\n'
+                'codex_worker = ""\ncodex_smart = ""\n'
+            )
+            model = worker if s.filled(worker) else smart
+            kept = (
+                "ORCH_GEMINI_WORKER_MODEL"
+                if s.filled(worker)
+                else "ORCH_GEMINI_SMART_MODEL"
+            )
+            self.assertEqual(values["ORCH_PROVIDERS"], "claude,gemini")
+            self.assertEqual(
+                s.required_models(values),
+                ["ORCH_COORDINATOR_MODEL", "ORCH_ARCHITECT_MODEL", kept],
+            )
+            self.assertEqual(s.tier_model(values, "ORCH_GEMINI_WORKER_MODEL"), model)
+            self.assertEqual(s.tier_model(values, "ORCH_GEMINI_SMART_MODEL"), model)
+
+    def test_gemini_listed_without_models_requires_both(self):
+        values = self.resolve(
+            '[providers]\nenabled = ["claude", "gemini"]\n'
+            '[models]\ngemini_worker = ""\ngemini_smart = ""\n'
+            'codex_worker = ""\ncodex_smart = ""\n'
+        )
+        self.assertEqual(values["ORCH_PROVIDERS"], "claude,gemini")
+        self.assertEqual(
+            s.required_models(values),
+            [
+                "ORCH_COORDINATOR_MODEL",
+                "ORCH_ARCHITECT_MODEL",
+                "ORCH_GEMINI_WORKER_MODEL",
+                "ORCH_GEMINI_SMART_MODEL",
+            ],
+        )
+
     def test_print_shows_the_shared_review_settings_from_default_file_and_environment(
         self,
     ):
         defaults = self.resolve()
         self.assertEqual(
             defaults["ORCH_REVIEW_FINALIZE_COMMANDS"],
-            "/finalize-change-footprint|/finalize-code-comments",
+            "/finalize-sweep",
         )
         self.assertEqual(defaults["ORCH_REVIEW_FINALIZE_COMMENT"], "1")
         text = "[review]\nfinalize_commands = []\nfinalize_comment = false\n"
@@ -1296,6 +1562,120 @@ class ClaudeTiersTest(SettingsTest):
             self.resolve(ORCH_CLAUDE_TIERS="")
 
 
+class StatuslineBlocksTest(SettingsTest):
+    resolve = ProvidersTest.resolve
+
+    def test_default_enables_all_blocks_in_display_order(self):
+        expected = [
+            "model",
+            "context",
+            "repo",
+            "worktree",
+            "branch",
+            "style",
+            "usage",
+        ]
+        self.assertEqual(s.BY_KEY["statusline.blocks"].default, expected)
+        self.assertEqual(
+            self.resolve()["ORCH_STATUSLINE_BLOCKS"],
+            ",".join(expected),
+        )
+
+    def test_custom_order_empty_list_and_env_override_are_preserved(self):
+        self.assertEqual(
+            self.resolve('[statusline]\nblocks = ["usage", "repo", "model"]\n')[
+                "ORCH_STATUSLINE_BLOCKS"
+            ],
+            "usage,repo,model",
+        )
+        self.assertEqual(
+            self.resolve("[statusline]\nblocks = []\n")["ORCH_STATUSLINE_BLOCKS"],
+            "",
+        )
+        self.assertEqual(
+            self.resolve(
+                '[statusline]\nblocks = ["model"]\n',
+                ORCH_STATUSLINE_BLOCKS="repo,branch",
+            )["ORCH_STATUSLINE_BLOCKS"],
+            "repo,branch",
+        )
+        self.assertEqual(
+            self.resolve(ORCH_STATUSLINE_BLOCKS="")["ORCH_STATUSLINE_BLOCKS"], ""
+        )
+
+    def test_unknown_and_duplicate_blocks_are_rejected_in_file_and_sanitized_in_env(
+        self,
+    ):
+        self.assertIn(
+            'statusline.blocks: unknown entry "clock"; known: model, context, repo, worktree, branch, style, usage',
+            self.error('[statusline]\nblocks = ["model", "clock"]\n'),
+        )
+        self.assertIn(
+            'statusline.blocks: duplicate entry "model"',
+            self.error('[statusline]\nblocks = ["model", "repo", "model"]\n'),
+        )
+        cfg = self.write("orchestration.toml", '[pr]\nauthor = "me"\n')
+        for override, expected, warned in (
+            ("model,model,unknown,repo", "model,repo", "unknown"),
+            ("unknown model,model", "model", "unknown model"),
+            ("model,", "model", '""'),
+        ):
+            with self.subTest(override=override):
+                env = {
+                    **os.environ,
+                    "ORCH_CONFIG": str(cfg),
+                    "ORCH_STATUSLINE_BLOCKS": override,
+                }
+                for cmd in ("print", "providers", "fill-models"):
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            str(REPO / "lib/orch_settings.py"),
+                            cmd,
+                            str(cfg),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertIn("WARNING:", proc.stderr)
+                    self.assertIn(warned, proc.stderr)
+                    if cmd == "print":
+                        self.assertIn(
+                            f"ORCH_STATUSLINE_BLOCKS={expected}\n", proc.stdout
+                        )
+
+    def test_statusline_cache_and_default_cli(self):
+        home = self.base / "cache-home"
+        env = {"HOME": str(home)}
+        default_cfg = home / ".claude/orchestration.toml"
+        default_cfg.parent.mkdir(parents=True, exist_ok=True)
+        default_cfg.write_text('[statusline]\nblocks = ["repo", "model"]\n')
+        stamp = s.statusline_config_stamp(default_cfg)
+        s.write_statusline_cache(["repo", "model"], env, source=default_cfg)
+        cache = s.statusline_cache_path(env)
+        self.assertEqual(cache.read_text(), f"# {stamp}\nrepo\nmodel\n")
+        alt_cfg = self.base / "alt.toml"
+        alt_cfg.write_text("[statusline]\nblocks = []\n")
+        s.write_statusline_cache([], env, source=alt_cfg)
+        self.assertEqual(cache.read_text(), f"# {stamp}\nrepo\nmodel\n")
+        s.write_statusline_cache([], env, source=default_cfg)
+        self.assertEqual(cache.read_text(), f"# {stamp}\n")
+        out = subprocess.run(
+            [
+                sys.executable,
+                str(REPO / "lib/orch_settings.py"),
+                "default",
+                "ORCH_STATUSLINE_BLOCKS",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(out, ",".join(s.STATUSLINE_BLOCKS))
+
+
 class DriftTest(SettingsTest):
     def test_coord_lib_keeps_every_schema_setting(self):
         text = (REPO / "coordinator/watchers/coord-lib.sh").read_text()
@@ -1336,6 +1716,35 @@ class DriftTest(SettingsTest):
             + "\n",
             doc,
         )
+
+    def test_usage_auto_refresh_help_mentions_independent_quota_probes(self):
+        row = next(
+            line
+            for line in s.markdown_table("global").splitlines()
+            if line.startswith("| `herdr.usage_auto_refresh` |")
+        )
+        self.assertIn("`herdr.quota_popup` probes independently", row)
+
+    def test_links_to_the_settings_doc_reach_a_heading(self):
+        def anchor(heading):
+            kept = "".join(
+                c
+                for c in heading.lower()
+                if c in " -_" or unicodedata.category(c)[0] in "LMN"
+            )
+            return kept.replace(" ", "-")
+
+        doc = (REPO / "docs/settings.md").read_text()
+        anchors = {anchor(h) for h in re.findall(r"^#+ (.*)$", doc, re.M)}
+        links = [
+            (path.name, link)
+            for path in (REPO / "README.md", *(REPO / "docs").glob("*.md"))
+            for link in re.findall(r"settings\.md#([^)\s]+)", path.read_text())
+        ]
+        self.assertTrue(links)
+        for name, link in links:
+            with self.subTest(name=name, link=link):
+                self.assertIn(link, anchors)
 
     def test_every_setting_has_one_scope_a_unique_name_and_a_valid_default(self):
         self.assertEqual(len(s.BY_KEY), len(s.SETTINGS))

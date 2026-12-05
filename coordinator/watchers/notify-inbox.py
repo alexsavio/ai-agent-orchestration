@@ -5,13 +5,13 @@ to their owning architect and action lines while no feed Monitor is attached. To
 """
 
 import argparse
+import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
 import re
-import socket
-import stat
 import sys
 import time
 from pathlib import Path
@@ -34,6 +34,7 @@ from feed_attach import (
     read_record,
     will_read,
 )
+from peer_binding import binding, binding_data, owns_session, send_to_socket
 
 POLICY_KEY = "delivery"
 PR_MODES = ("audit", "pulls")
@@ -60,50 +61,51 @@ reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
 
 
-def send_to_socket(path, token, message):
-    info = path.lstat()
-    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-        raise ValueError("socket is not an owned socket")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-        stream.settimeout(5)
-        stream.connect(str(path))
-        frames = [
-            {"type": "auth", "token": token},
-            {"type": "user", "message": {"role": "user", "content": message}},
-        ]
-        stream.sendall(
-            ("\n".join(json.dumps(frame) for frame in frames) + "\n").encode()
-        )
-        stream.shutdown(socket.SHUT_WR)
-
-
-def binding(path):
-    info = path.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.getuid()
-        or stat.S_IMODE(info.st_mode) != 0o600
-    ):
-        raise ValueError("binding must be an owned regular mode-0600 file")
-    value = json.loads(path.read_text())
-    pid = int(value["pid"])
-    if not value["session_id"] or not value["token"]:
-        raise ValueError("missing identity/auth")
-    socket_path = Path(value["socket"])
-    if socket_path.name != f"{pid}.sock" or socket_path.parent not in (
-        Path("/tmp/cc-socks"),
-        Path(f"/tmp/cc-socks-{os.getuid()}"),
-    ):
-        raise ValueError("not a native peer address")
-    os.kill(pid, 0)
-    session = json.loads((Path.home() / ".claude/sessions" / f"{pid}.json").read_text())
-    if (
-        value["session_id"] != session.get("sessionId")
-        or value["proc_start"] != session.get("procStart")
-        or value["socket"] != session.get("messagingSocketPath")
-    ):
-        raise ValueError("session binding changed; owner must rebind")
-    return socket_path, value["token"]
+def stale_binding_alerts(args, cursor):
+    if not args.bindings_dir:
+        return [], False
+    old = cursor.get("stale_bindings", {})
+    try:
+        paths = sorted(args.bindings_dir.iterdir())
+    except OSError:
+        return [], False
+    current, events = {}, []
+    for path in paths:
+        match = re.fullmatch(r"architect-([A-Za-z0-9_-]+)\.json", path.name)
+        if not match:
+            continue
+        try:
+            value = binding_data(path)
+            try:
+                os.kill(int(value["pid"]), 0)
+                owns_session(value)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                raise
+            except (ProcessLookupError, ValueError, FileNotFoundError):
+                fingerprint = hashlib.sha256(
+                    json.dumps(value, sort_keys=True).encode()
+                ).hexdigest()
+                current[path.name] = fingerprint
+                if old.get(path.name) != fingerprint:
+                    architect = "_".join(str(value["session_id"]).split())
+                    events.append(
+                        f"bindings: BINDING STALE {architect} {match[1]} (start)"
+                    )
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            OverflowError,
+            RecursionError,
+        ):
+            if path.name in old:
+                current[path.name] = old[path.name]
+    if current:
+        cursor["stale_bindings"] = current
+    else:
+        cursor.pop("stale_bindings", None)
+    return events, current != old
 
 
 def stamp(now, line):
@@ -201,17 +203,20 @@ def batch_written(path, inode, offset, data):
 
 
 def send_line(binding_path, text):
+    answers = "TODO ANSWER " in text
     try:
-        if "TODO ANSWER " in text:
-            text = w.todo_answers.filter_canceled(text)
-            if not text:
-                return True
-        path, token = binding(binding_path)
-        send_to_socket(path, token, text)
-        if binding_path.name.startswith("architect-"):
-            w.todo_answers.mark_delivered(
-                text, binding_path.stem.removeprefix("architect-")
-            )
+        # A cancel takes the same lock, so it cannot land between the filter and the delivery mark.
+        with w.todo_answers.queue_lock() if answers else contextlib.nullcontext():
+            if answers:
+                text = w.todo_answers.filter_canceled(text)
+                if not text:
+                    return True
+            path, token = binding(binding_path)
+            send_to_socket(path, token, text)
+            if answers and binding_path.name.startswith("architect-"):
+                w.todo_answers.mark_delivered_locked(
+                    text, binding_path.stem.removeprefix("architect-")
+                )
         return True
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(
@@ -251,15 +256,17 @@ def native_messages(args, stamped, fallback, patterns):
                 or " WORKER IDLE " in line
                 or " WORKER DONE " in line
                 or " WORKER QUESTION " in line
+                or " WORKER ANSWER " in line
                 or " TODO ANSWER " in line
                 or (args.bindings_dir / f"architect-{owner.group(1)}.json").exists()
             )
         ):
+            question_id = re.search(r" id=(\S+)", body)
             by_owner.setdefault(owner.group(1), []).append(
                 native(line.split(" ", 1)[1])
                 + (
-                    ". Answer with orch-signal answer <id> <text>."
-                    if body.startswith("workers: WORKER QUESTION ")
+                    f". Answer with orch-signal answer {question_id[1]} <text>."
+                    if body.startswith("workers: WORKER QUESTION ") and question_id
                     else ". No reply needed."
                 )
             )
@@ -560,6 +567,9 @@ def snapshot_lines(mode, before):
             for suffix in ("", "REPEAT", "ESCALATE")[: entry["stage"]]
         ]
         lines += [
+            w.review_line(entry) for entry in before.get("review_waiting", {}).values()
+        ]
+        lines += [
             w.idle_line(pane, entry["owner"])
             for pane, entry in sorted(before.get("idle", {}).items())
             if entry.get("state") == "fired"
@@ -719,7 +729,12 @@ def history(base, cursor, modes, now, late=None):
                 ).update(seq=0, reset=state["reset"])
                 seen = 0
         if mode in ("workers", "todo") and late is not None:
-            prefixes = ("WORKER DONE ", "WORKER QUESTION ", "TODO ANSWER ")
+            prefixes = (
+                "WORKER DONE ",
+                "WORKER QUESTION ",
+                "WORKER ANSWER ",
+                "TODO ANSWER ",
+            )
             unread = [
                 event for event in events if event["seq"] > (0 if fresh else seen)
             ]
@@ -761,7 +776,12 @@ def history(base, cursor, modes, now, late=None):
                         line
                         for line in alert.get("events", [])
                         if not line.startswith(
-                            ("WORKER DONE ", "WORKER QUESTION ", "TODO ANSWER ")
+                            (
+                                "WORKER DONE ",
+                                "WORKER QUESTION ",
+                                "WORKER ANSWER ",
+                                "TODO ANSWER ",
+                            )
                         )
                     ]
                 if unseen_reset and any(
@@ -851,9 +871,11 @@ def main():
                 else [],
                 now,
             )
+            stale, binding_changed = stale_binding_alerts(args, cursor)
+            messages += stale
             if messages:
                 deliver(args, cursor, messages, now, patterns)
-            elif line or started or started_modes:
+            elif line or started or started_modes or binding_changed:
                 commit(args, cursor)
             if cursor.get(OUTBOX_KEY) and flush_outbox(args, cursor, now):
                 commit(args, cursor)

@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""Live view of the user to-do list with Dismiss and Reminder buttons under every item."""
+"""Live view of the user to-do list with Dismiss, Reminder and Answer buttons under every item."""
 
-import codecs
 import fcntl
 import importlib.util
 import json
 import os
 import re
-import select
-import shutil
-import signal
 import sys
 import tempfile
-import termios
 import time
-import tty
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "watchers"))
 import feed_attach  # noqa: E402
+import popup_terminal  # noqa: E402
 import todo_answers  # noqa: E402
 import todo_popup  # noqa: E402
+from popup_terminal import (  # noqa: E402
+    ESCAPES,
+    TOKEN,
+    fit,
+    split_input,
+)
 from reminder_picker import (  # noqa: E402
     PICK_KEYS,
     RESET,
-    SGR,
     TYPE_HINT,
     button_rows,
     cells,
@@ -58,7 +58,6 @@ TODO = Path(configured_output() or COORDINATOR / "user-todo.md")
 HIDDEN = TODO.with_name("user-todo-state.json")
 FEED = feed_attach.FEED
 HIDE_AFTER = 30
-WRITE_TIMEOUT = 3
 TARGET = re.compile(r"->\s*(\S.*?)\s*$")
 AGE_PREFIX = re.compile(r"\[(?:now|\d+[mhd])\] ")
 MOUSE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
@@ -67,6 +66,7 @@ BUTTONS = (
     ("r", "remind", "Reminder"),
 )
 CANCEL = ("r", "cancel", "Cancel reminder")
+UNQUEUE = (("c", "unqueue", "Cancel answer"),)
 GUTTER = 2
 FOOTER = "↑↓ or 1-9 select · d dismiss · r reminder · s show reminders"
 SHOW_HINT = "s show reminders"
@@ -84,6 +84,15 @@ DEMO = [
         "## Architect::Setup.md",
         "- [now] Audit done: 12 fixes ranked; say which to start",
     ),
+]
+DEMO_QUEUED = [
+    {
+        "id": "todo-demo",
+        "architect": "Architect::Billing",
+        "text": "Ship the invoice fix now or after the audit?",
+        "answer": "after the audit",
+        "failure": "cannot reach Herdr",
+    }
 ]
 
 
@@ -118,7 +127,7 @@ def atomic_write(path, data):
 
 
 def feed_line(owner, text, now):
-    clean = " ".join("".join(c for c in text if c.isprintable() or c == " ").split())
+    clean = todo_answers.printable(text)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))
     return f"{stamp} todo: TODO DISMISSED {'_'.join(owner.split())}: {clean} (start)\n"
 
@@ -248,22 +257,8 @@ class Hidden:
         )
 
 
-def fit(line, width):
-    """The line cut to width terminal cells; colour codes cost none."""
-    out, used = [], 0
-    for part in SGR.split(line):
-        if SGR.fullmatch(part):
-            out.append(part)
-            continue
-        for char in part:
-            used += cells(char)
-            if used > width:
-                return "".join(out) + RESET
-            out.append(char)
-    return "".join(out)
-
-
 def label(text, flagged, note=""):
+    text = todo_answers.printable(text)
     m = TARGET.search(text)
     body = TARGET.sub("", text).rstrip()
     tag = ""
@@ -276,6 +271,15 @@ def label(text, flagged, note=""):
         tag = f"  [{short}]"
     mark = "reminder: " if flagged else ""
     return f"{mark}{body}{tag}" + (f"  ({note})" if note else "")
+
+
+def queued_label(record):
+    stamp = time.strftime("%H:%M", time.localtime(record["at"]))
+    reason = todo_answers.printable(record.get("failure") or "")
+    return (
+        f"{label(record['text'], False)}  → answer: {todo_answers.printable(record['answer'])}"
+        f"  (not delivered yet, queued {stamp}" + (f": {reason})" if reason else ")")
+    )
 
 
 def shorten(body, rows, width):
@@ -306,7 +310,8 @@ def answer_lines(editor, width):
         rows = wrap(editor.prompt(), width)
         return rows[-4:], []
     entries = tuple(
-        (key, "answer-" + key, value) for key, value in editor.options.items()
+        (key, "answer-" + key, todo_answers.printable(value))
+        for key, value in editor.options.items()
     ) + (("t", "answer-t", "Type answer"),)
     rows, spans = button_rows(width, False, True, entries, "answer")
     return ["Answer:"] + rows, [
@@ -325,9 +330,11 @@ def layout(
     height=None,
     popup=False,
 ):
-    """Screen lines (none wider than width) and mouse hits for the item rows (owner, text, flagged, note);
-    hits are (line, first, last, action, index) with 1-based lines and columns. With a height, the selected item's
-    owner line, buttons and picker stay whole and its message is cut to what is left."""
+    """Screen lines (none wider than width) and mouse hits for the item rows
+    (owner, text, flagged, note); an undelivered answer adds a fifth item, its
+    queue record. Hits are (line, first, last, action, index) with 1-based lines
+    and columns. With a height, the selected item's owner line, buttons and
+    picker stay whole and its message is cut to what is left."""
     open_count = len(rows) if open_count is None else open_count
     width = max(1, width)
     lines, hits = (
@@ -335,22 +342,37 @@ def layout(
         [],
     )
     room = max(1, width - GUTTER)
-    for index, (owner, text, flagged, note) in enumerate(rows):
+    for index, (owner, text, flagged, note, *queued) in enumerate(rows):
         picked = index == selected
         gutter = f"\033[38;5;141m▌{RESET} " if picked else "  "
         head = [
             f"\033[38;5;141m{row}{RESET}"
-            for row in wrap(f"{index + 1}. {owner}", room, indent=0)
+            for row in wrap(
+                f"{index + 1}. {todo_answers.printable(owner)}", room, indent=0
+            )
         ]
-        body = wrap(label(text, flagged, note), room - 1, indent=0)
-        entries = (
-            tuple(entry for entry in BUTTONS if entry[1] != "remind") + (CANCEL,)
-            if note
-            else BUTTONS
+        body = wrap(
+            queued_label(queued[0]) if queued else label(text, flagged, note),
+            room - 1,
+            indent=0,
         )
-        if todo_answers.choices(text):
-            entries += (("a", "answer", "Answer"),)
-        button_lines, spans = button_rows(room, picked, picked, entries)
+        entries = (
+            UNQUEUE
+            if queued
+            else (
+                tuple(entry for entry in BUTTONS if entry[1] != "remind") + (CANCEL,)
+                if note
+                else BUTTONS
+            )
+            + (
+                ()
+                if picker and picker["index"] == index
+                else (("a", "answer", "Answer"),)
+            )
+        )
+        button_lines, spans = button_rows(
+            room, picked, picked, entries, "cancel" if queued else None
+        )
         extra, extra_spans = (
             (
                 answer_lines(picker["answer"], room)
@@ -392,8 +414,10 @@ def layout(
             "Everything is snoozed." if hidden_count else "Nothing waits on you."
         )
     footer = footer_rows(width - 1, popup, hidden_count > 0)
-    if any(todo_answers.choices(text) for _, text, *_ in rows):
+    if any(len(row) == 4 for row in rows):
         footer += ["a answer selected item"]
+    if any(len(row) > 4 for row in rows):
+        footer += ["c cancel an answer not delivered yet"]
     if hidden_count:
         shown = f"[s] {'hide' if showing else 'show'} reminders ({hidden_count})"
         lines += [paint("show", shown, False), ""]
@@ -454,6 +478,16 @@ def answer_item(owner, text, answer, generation):
     return generator().answer_from_view(owner, text, answer, TODO, generation)
 
 
+def cancel_answer(record_id):
+    return todo_answers.cancel(record_id)
+
+
+def load_queued(demo):
+    if demo:
+        return [dict(record, at=time.time() - 300) for record in DEMO_QUEUED]
+    return todo_answers.undelivered()
+
+
 def report_count(pane, count):
     generator().report_metadata(pane, count)
 
@@ -490,25 +524,12 @@ def act(hidden, rows, items, action, index, run_jump=jump, until=None):
 
 KEYS = {hotkey: action for hotkey, action, _ in BUTTONS} | {
     "a": "answer",
+    "c": "unqueue",
     "s": "show",
     "q": "quit",
     "\r": "focus",
     "\n": "focus",
 }
-TOKEN = re.compile(
-    r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b[\[O]([AB])|\x1b[\[O][0-9;<]*[A-Za-z~]|(.)",
-    re.S,
-)
-PENDING = re.compile(r"\x1b(?:[\[O][<0-9;]*)?\Z")
-
-
-def split_input(buffer):
-    """The complete tokens (one key, arrow or mouse report each) and the unfinished escape tail."""
-    partial = PENDING.search(buffer)
-    pending = partial.group() if partial else ""
-    return [
-        found.group(0) for found in TOKEN.finditer(buffer[: len(buffer) - len(pending)])
-    ], pending
 
 
 def input_events(buffer, hits, picking=None):
@@ -560,8 +581,9 @@ class App:
         report=report_count,
         popup=False,
         run_answer=answer_item,
+        run_cancel=cancel_answer,
     ):
-        self.run_answer = run_answer
+        self.run_answer, self.run_cancel, self.cancelled = run_answer, run_cancel, set()
         self.hidden, self.demo, self.out, self.size, self.run_jump = (
             hidden,
             demo,
@@ -590,7 +612,11 @@ class App:
         self.hidden.reload()
         self.items = load_items(self.demo)
         self.show = self.show and self.hidden.hidden_count(self.items) > 0
-        self.rows = self.hidden.visible(self.items, self.show)
+        self.rows = self.hidden.visible(self.items, self.show) + [
+            (record["architect"], record["text"], False, "", record)
+            for record in load_queued(self.demo)
+            if record["id"] not in self.cancelled
+        ]
         found = self.find(self.selected_key) if self.selected_key else None
         self.selected = (
             found
@@ -682,6 +708,8 @@ class App:
                 owner, text = self.picker["key"]
                 if self.find((owner, text)) is None:
                     self.status = "that item is gone"
+                elif self.demo:
+                    self.status, self.picker = "demo: the answer is not sent", None
                 else:
                     try:
                         self.status = self.run_answer(
@@ -693,20 +721,32 @@ class App:
             elif result == "cancel":
                 self.picker = None
             return
+        if action in ("dismiss", "remind", "cancel", "answer", "focus", "unqueue"):
+            chosen = self.selected if index is None else index
+            queued = 0 <= chosen < len(self.rows) and len(self.rows[chosen]) > 4
+            if action == "unqueue" or queued:
+                self.selected, self.picker = chosen, None
+                self.remember()
+                self.status = (
+                    self.cancel_queued(self.rows[chosen][4])
+                    if queued and action == "unqueue"
+                    else "this answer is not delivered yet; c cancels it"
+                    if queued
+                    else "select an answer that is not delivered yet"
+                )
+                return
         if action == "answer":
             self.selected = self.selected if index is None else index
             if 0 <= self.selected < len(self.rows):
                 self.remember()
-                options = todo_answers.choices(self.rows[self.selected][1])
-                if options:
-                    self.picker = {
-                        "key": self.selected_key,
-                        "mode": "answer",
-                        "generation": generator().answer_generation(*self.selected_key),
-                        "answer": todo_answers.AnswerInput(options),
-                    }
-                else:
-                    return
+                self.picker = {
+                    "key": self.selected_key,
+                    "mode": "answer",
+                    "generation": generator().answer_generation(*self.selected_key),
+                    "answer": todo_answers.AnswerInput(
+                        todo_answers.choices(self.rows[self.selected][1])
+                    ),
+                }
                 self.typed = ""
             return
         if action == "digit":
@@ -773,6 +813,17 @@ class App:
                 and self.rows[self.selected][3] != ""
             )
 
+    def cancel_queued(self, record):
+        if self.demo:
+            self.cancelled.add(record["id"])
+            return "demo: answer cancelled; the item returns"
+        try:
+            return self.run_cancel(record["id"])
+        except TimeoutError:
+            return "answer queue busy (a delivery is in progress); press c again"
+        except (ValueError, OSError) as error:
+            return str(error)
+
     def escape(self):
         if self.picker and "answer" in self.picker:
             self.status = "answer cancelled"
@@ -785,7 +836,7 @@ class App:
         self.last_input = self.clock()
         tokens, self.buf = split_input(self.buf + data)
         for token in tokens:
-            if token in ("\x1b", "\x1b[27u", "\x1b[27;1u", "\x1b[27;1;27~"):
+            if token in ESCAPES:
                 self.escape()
                 if self.closing:
                     return
@@ -806,31 +857,6 @@ class App:
             self.escape()
 
 
-ENTER = "\033[?1000h\033[?1006h\033[?25l"
-LEAVE = "\033[?1000l\033[?1006l\033[?25h"
-
-
-class BoundedOut:
-    """Terminal output that raises TimeoutError when the terminal stops draining."""
-
-    def __init__(self, fd, timeout=WRITE_TIMEOUT):
-        self.fd, self.timeout = fd, timeout
-
-    def write(self, text):
-        data = text.encode()
-        deadline = time.monotonic() + self.timeout
-        while data:
-            try:
-                data = data[os.write(self.fd, data) :]
-            except BlockingIOError:
-                left = deadline - time.monotonic()
-                if left <= 0 or not select.select([], [self.fd], [], left)[1]:
-                    raise TimeoutError("terminal output is not draining")
-
-    def flush(self):
-        pass
-
-
 def stop(*_):
     sys.exit(143)
 
@@ -846,60 +872,12 @@ def main():
         if demo
         else Hidden(HIDDEN, FEED)
     )
-    fd = sys.stdin.fileno()
-    out = BoundedOut(sys.__stdout__.fileno())
-    blocking = os.get_blocking(out.fd)
-    parent = os.getppid()
-    previous = {
-        number: signal.signal(number, stop)
-        for number in (signal.SIGTERM, signal.SIGHUP)
-    }
-    old = None
-    try:
-        if popup:
-            todo_popup.register()
-        old = termios.tcgetattr(fd)
-        tty.setcbreak(fd)
-        os.set_blocking(out.fd, False)
-        try:
-            out.write(ENTER)
-            app = App(hidden, demo, out, os.get_terminal_size, popup=popup)
-            decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
-            next_pane_check = 0
-            pane = os.environ.get("HERDR_PANE_ID") if popup else None
-            while not app.closing and os.getppid() == parent:
-                if pane and mono() >= next_pane_check:
-                    if not todo_popup.pane_exists(pane):
-                        break
-                    next_pane_check = mono() + 3
-                app.tick()
-                ready, _, _ = select.select(
-                    [fd], [], [], 0.3 if app.buf == "\x1b" else 1
-                )
-                if not ready:
-                    app.lone_escape()
-                    continue
-                data = os.read(fd, 64)
-                if not data:
-                    break
-                app.feed(decoder.decode(data))
-        except OSError:
-            pass
-    finally:
-        if old is not None:
-            for restore in (
-                lambda: out.write(LEAVE),
-                lambda: termios.tcsetattr(fd, termios.TCSANOW, old),
-            ):
-                try:
-                    restore()
-                except (OSError, ValueError):
-                    pass
-            os.set_blocking(out.fd, blocking)
-        for number, handler in previous.items():
-            signal.signal(number, handler)
-        if scratch:
-            shutil.rmtree(scratch, ignore_errors=True)
+    popup_terminal.serve(
+        lambda out: App(hidden, demo, out, os.get_terminal_size, popup=popup),
+        popup,
+        stop,
+        scratch=scratch,
+    )
 
 
 if __name__ == "__main__":

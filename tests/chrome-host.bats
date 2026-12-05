@@ -43,6 +43,7 @@ ask_host() {
     "$1" | python3 -c 'import struct, sys; data = sys.stdin.buffer.read(); size = struct.unpack("=I", data[:4])[0]; assert len(data) == 4 + size; print(data[4:].decode())'
 }
 
+# bats test_tags=macos
 @test "install registers the PR tabs host for the extension in the Chrome profile" {
   mkdir -p "$CHROME_DIR"
   fresh_install
@@ -64,6 +65,7 @@ ask_host() {
   printf '%s' "$output" | jq -e '.ok and .org == "acme" and .defaultRepo == "webapp"' >/dev/null
 }
 
+# bats test_tags=macos
 @test "a second install leaves the host registration as it is" {
   mkdir -p "$CHROME_DIR"
   fresh_install
@@ -111,6 +113,7 @@ done_count() {
   [ -z "$(find "$CHROME_DIR/NativeMessagingHosts" -name '*.bak.*')" ]
 }
 
+# bats test_tags=macos
 @test "install without a Chrome profile registers nothing" {
   fresh_install
   [ ! -e "$CHROME_DIR" ]
@@ -126,6 +129,7 @@ prefs() {
   jq -n --arg id "$2" '{extensions: {settings: {($id): {location: 4}}}}' >"$1"
 }
 
+# bats test_tags=macos
 @test "a profile without the extension gets the load steps once, the path on the clipboard and chrome://extensions open" {
   prefs "$CHROME_DIR/Default/Preferences" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   fresh_install
@@ -145,6 +149,7 @@ prefs() {
   [ ! -e "$GUI_CALLS" ]
 }
 
+# bats test_tags=macos
 @test "a stale profile without a Chrome to open stays quiet" {
   mkdir -p "$CHROME_DIR"
   printf '#!/bin/sh\nexit 1\n' >"$BIN/open"

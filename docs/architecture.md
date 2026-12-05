@@ -14,6 +14,7 @@ flowchart TD
     A1 -.-> R["reviewer (short-lived)"]
     A2 --> W3["worker (cursor / Grok)"]
     A2 --> W4["worker (pi / DeepSeek)"]
+    A2 --> W5["worker (gemini / agy)"]
 ```
 
 | Role | Count | Owns | Never does |
@@ -49,9 +50,15 @@ filter bar            ← the initiative's workspace
 
 The architect confirms `tokens.owner` with `herdr workspace get <worker-id>` before it calls a dispatch done. The pulls watcher also uses the `owner` tag to route PR events.
 
-[Herdr Radar](https://github.com/combinaut/herdr-radar) reads these tags and groups workers under their architects in its Agents panel. Radar is optional; its checkout is `ORCH_RADAR_PATH`. See [`env/README.md`](../env/README.md).
+Workspace names stay true: `PR <n> · <job>` once a PR exists, `#<issue> · <job> (no PR yet)` before. A finished worker is closed once its report is read, it has no open work and `composer-state.py` finds nothing typed in its composer (a dim prompt suggestion is not typed). A reviewer's pane is closed with `close-pane.sh` (a workspace closes with its last pane), then its workspace with `herdr workspace close <id>` if it is still there, and its detached worktree removed (`git worktree remove <path> --force`), once its findings are dispatched. An author pane lives as long as its PR is open, because it owns the review cycle. Panes are closed with [`close-pane.sh`](../coordinator/watchers/close-pane.sh), which marks the close as on purpose so the workers watcher does not report the pane as disappeared.
 
-Workspace names stay true: `PR <n> · <job>` once a PR exists, `#<issue> · <job> (no PR yet)` before. A finished worker is closed once its report is read, it has no open work and nothing is typed in its composer. A reviewer's pane is closed with `close-pane.sh` (a workspace closes with its last pane), then its workspace with `herdr workspace close <id>` if it is still there, and its detached worktree removed (`git worktree remove <path> --force`), once its findings are dispatched. An author pane lives as long as its PR is open, because it owns the review cycle. Panes are closed with [`close-pane.sh`](../coordinator/watchers/close-pane.sh), which marks the close as on purpose so the workers watcher does not report the pane as disappeared.
+### Radar
+
+Radar adds agent states and workspace groups to Herdr’s Agents panel. It uses the worker workspace’s `owner` tag to group workers under their architect. The `role` tag puts the Coordinator or architect first in its group.
+
+![Herdr Radar Agents panel with demo sessions](assets/radar.png)
+
+The Herdr adapter installs Radar. Its checkout location is set by `ORCH_RADAR_PATH`. See the [Herdr adapter](../env/README.md) and the [Radar guide](https://github.com/combinaut/herdr-radar).
 
 ## 💬 Messaging
 
@@ -66,7 +73,7 @@ flowchart LR
 - `herdr agent prompt` is allowed for:
   - a brand-new worker's first brief, and follow-ups to a worker pane the architect owns and nobody types into;
   - the startup of a fresh successor pane after a recycle (`date`, the `/architect` or `/coordinate` brief, startup slash commands), Claude panes only.
-  - `/remote-control` to an idle architect whose Remote Control failed while `remote_control.architects` is on, after the idle state and an empty composer are verified.
+  - `/remote-control` to an idle architect whose Remote Control failed while `remote_control.architects` is on, after the idle state is verified and `composer-state.py` prints `empty`.
 - Never type into a composer a person may be using.
 - Herdr stays available for layout and read-only inspection.
 
@@ -80,6 +87,7 @@ flowchart LR
 | Worker, hard | Codex at `ORCH_CODEX_SMART_MODEL`, reasoning effort `ORCH_CODEX_SMART_REASONING_EFFORT` (default `medium`) |
 | Worker on a local or DeepSeek model | pi at `ORCH_PI_WORKER_MODEL` (routine), `ORCH_PI_SMART_MODEL` (hard) or one entry of `ORCH_PI_MODELS`; only when set. DeepSeek only in repos that opted in |
 | Worker on Grok / Cursor models | cursor at `ORCH_CURSOR_WORKER_MODEL` (routine) or `ORCH_CURSOR_SMART_MODEL` (hard); only when set. One model serves both tiers |
+| Worker on Gemini models | gemini at `ORCH_GEMINI_WORKER_MODEL` (routine) or `ORCH_GEMINI_SMART_MODEL` (hard) through the `agy` CLI; only when set. One model serves both tiers |
 | Worker where Codex cannot do the step | Claude: the lightest allowed tier that does the task well (Haiku mechanical, Sonnet implementation and review, Opus hard, Fable only for the hardest); only tiers `providers.claude` allows |
 | Reviewer | The family that did not write the code |
 
@@ -89,9 +97,10 @@ A Claude session also gets `--effort` from `ORCH_COORDINATOR_EFFORT`, `ORCH_ARCH
 - The architect picks Claude or Codex per task for quality; Codex is the default for routine work. Claude also takes a step Codex cannot do, for example holding a dev server open for screenshots. `op` reads and git writes run as escalated commands through Codex's approval flow; a step goes to Claude only when that run fails.
 - pi is a third family, available only when its model settings are filled in. DeepSeek (named in the provider or the model id) runs only in a repo whose `.orchestration.local.toml` sets `pi.deepseek = true`. pi has no native channel, so follow-ups go through `herdr agent prompt`.
 - cursor is a fourth family (Cursor CLI, typically Grok), available only when `models.cursor_worker` or `models.cursor_smart` is set. Start with `cursor-start.sh`. No native cross-session channel: follow-ups go through `herdr agent prompt`.
+- gemini is a fifth family (the `agy` CLI), available only when `models.gemini_worker` or `models.gemini_smart` is set. Start with `gemini-start.sh`. No native cross-session channel: follow-ups go through `herdr agent prompt`.
 - A provider that refuses work for quota is replaced by another enabled family for new work; with only one family on, new work goes to another tier of that family. The architect says so once.
 - A live session never changes model. A tier change happens through a recycle onto the new model.
-- The model settings of each enabled family (`providers.enabled`: both claude models, at least one codex model, at least one cursor model when cursor is on) must be filled in `~/.claude/orchestration.toml`; the skills stop while one is missing. One codex or cursor model serves both tiers of that family. A family left out of the list needs none.
+- The model settings of each enabled family (`providers.enabled`: both claude models, at least one codex model, at least one cursor model when cursor is on, at least one gemini model when gemini is on) must be filled in `~/.claude/orchestration.toml`; the skills stop while one is missing. One codex, cursor or gemini model serves both tiers of that family. A family left out of the list needs none.
 
 ## 🔁 Context recycle
 
@@ -113,7 +122,7 @@ sequenceDiagram
 ```
 
 - The status line writes tokens used to `~/.claude/context-usage/<session-id>.tokens`. When that file is absent the fallback is `ORCH_RECYCLE_PCT` (55) percent of context.
-- The status line also writes `~/.claude/context-usage/<session-id>.usage`: one JSON object with only the fields the input has (`model`, `cost_usd`, `seven_day_pct`, `seven_day_resets_at`). `close-pane.sh`, the path every planned pane close takes, appends one line per closed agent to `~/.claude/coordinator/usage-ledger.tsv` (`closed_at`, `owner`, `workspace_label`, `agent_name`, `pane`, `session_id`, `model`, `cost_usd`). `orch-usage` prints the weekly limit % and the cost per workspace label. A session that ends without `close-pane.sh` (closed by the user, a crash) leaves no ledger line. `/clear` starts a new session id, so cost from before it never reaches the ledger. `cost_usd` is cumulative within a session id, so a session resumed with `claude --resume` appears twice and `orch-usage` counts its last line.
+- The status line also writes `~/.claude/context-usage/<session-id>.usage`: one JSON object with only the fields the input has (`model`, `cost_usd`, `seven_day_pct`, `seven_day_resets_at`, `five_hour_pct`, `five_hour_resets_at`, `spend_limit_pct`, `spend_limit_resets_at`). `close-pane.sh`, the path every planned pane close takes, appends one line per closed agent to `~/.claude/coordinator/usage-ledger.tsv` (`closed_at`, `owner`, `workspace_label`, `agent_name`, `pane`, `session_id`, `model`, `cost_usd`). `orch-usage` prints the weekly limit % and the cost per workspace label. A session that ends without `close-pane.sh` (closed by the user, a crash) leaves no ledger line. `/clear` starts a new session id, so cost from before it never reaches the ledger. `cost_usd` is cumulative within a session id, so a session resumed with `claude --resume` appears twice and `orch-usage` counts its last line.
 - The handoff is overwritten, never appended, and stays under about 4,000 characters. Architect template: open PRs (number, head SHA, state, what each waits on), workers (pane id, worktree, model), standing user decisions, open user questions, Coordinator session name.
 - The successor keeps the session name, Herdr agent name, tab name, and `owner` and `role` tags, so `ListAgents`, Radar and the user see one continuous session.
 - One architect recycles at a time, and never one that holds a heavy slot.
@@ -169,11 +178,12 @@ Many sessions share one machine, and running out of open file handles has crashe
 - Every heavy command runs through [`heavy-slot`](../heavy-slot): `heavy-slot take <architect>-<job> [--note <what the job is>] -- <command> [args...]`. It admits the job atomically, so two jobs cannot both take the last slot.
 - A slot is a file `~/.claude/heavy-slots/<owner>-<job>` holding the pid of the child. The helper writes it and removes it on completion or a handled signal. A slot is a file, never a directory.
 - `heavy-slot count` and `heavy-slot list` show live slots, with names, pids, ages, notes and stale records.
+- [`heavy-slot stop <name>`](heavy-slot.md#stopping-a-job) stops one slot job; it refuses a pid whose start time does not match.
 - When the cap is full, `take` waits up to 1800 seconds and then prints `NEED SLOT`. The worker ends its turn with a plain `NEED SLOT: …` line and stops; `SLOT: go` from the architect means run now. A worker never opens an interactive question box.
 - A worker takes its slot itself. It does not wait for the architect.
 - Stale slot files raise `STALESLOT`, directories raise `SLOTDIR`, from the audit. Too many slots or busy worktrees raise `BALANCE`.
-- On `BALANCE`, the Coordinator asks architects to stagger heavy work and stops excess jobs only by their owned slot pids.
-- On `HOST`, the memory guard applies: the Coordinator stops heavy jobs by their owned slot pids and tells the architects holding slots.
+- On `BALANCE`, the Coordinator asks architects to stagger heavy work and stops excess jobs only with `heavy-slot stop <name>`.
+- On `HOST`, the memory guard applies: the Coordinator stops heavy jobs with `heavy-slot stop <name>` and tells the architects holding slots.
 - It never removes a live slot file.
 
 The template every worker brief carries is [`worker-reports/machine-rules.md`](../worker-reports/machine-rules.md).
@@ -216,8 +226,8 @@ The Coordinator session is the user's remote channel. An instruction it relays a
 
 - A merge uses `gh pr merge <n> --squash` or `gh pr merge <n> --squash --auto`; never a merge commit or a rebase merge. The named PR must be approved, green and not draft when it merges.
 - An approval is not merge authorization. The Coordinator relays every approval and merge to its owner.
-- Acceptance gate before an architect calls work done: output diffs against base where rendering changed, a mutation table with a kill per guard, no spec edits in a pure refactor, linter and formatter both run, CI green on the actual head, any claim that decides behavior on live pages verified by the architect itself from the code, an independent review by the other family (or, when no other family is on, a fresh Sonnet pane of the author's family (Opus for an Opus author), a stronger allowed tier only for credentials, security, shared config, money, installer or watchers, or a HIGH finding; with no stronger allowed tier, a fresh pane of the strongest allowed tier that did not write the code), and a removal audit when a PR deletes a public surface.
+- Acceptance gate before an architect calls work done: output diffs against base where rendering changed, a mutation table with a kill per guard and a unique kill per test, no spec edits in a pure refactor, linter and formatter both run, CI green on the actual head, any claim that decides behavior on live pages verified by the architect itself from the code, an independent review by the other family (or, when no other family is on, a fresh Sonnet pane of the author's family (Opus for an Opus author), a stronger allowed tier only for credentials, security, shared config, money, installer or watchers, or a HIGH finding; with no stronger allowed tier, a fresh pane of the strongest allowed tier that did not write the code), a removal audit when a PR deletes a public surface, and `/pr-defend` run on the current head.
 - A ready PR has a human reviewer. When there is none, the architect asks the user at once.
-- A worker owns its PR's review cycle: it resolves every thread, verifies each bot claim against the code, and re-requests the bot review after each push. Merging, undrafting, reviewer changes and scope changes are never the worker's.
+- A worker owns its PR's review cycle: it resolves every thread, verifies each bot claim against the code, and re-requests the bot review after each push only when `pr.bot_reviewer_login` is configured. Merging, undrafting, reviewer changes and scope changes are never the worker's.
 
 Explicit completion, heartbeat and question commands: [worker signals](workers.md#explicit-worker-signals).

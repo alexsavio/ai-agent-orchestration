@@ -103,6 +103,41 @@ class RuntimeTests(IsolatedTestCase):
             self.assertEqual(prs.gh("api", "fixture"), "ok")
         run.assert_called_once_with(["gh", "api", "fixture"])
 
+    def test_probe_delivers_shutdown_after_cleanup(self):
+        result = self.child(
+            "import signal, sys, watcher_runtime as runtime\n"
+            "from unittest.mock import patch\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))\n"
+            "stop = runtime.stop_probe\n"
+            "wait = runtime.wait_group_gone\n"
+            "def wait_with_marker(process, seconds):\n"
+            "    if wait(process, seconds):\n"
+            "        print('group gone', flush=True)\n"
+            "def stop_with_signal(process):\n"
+            "    signal.raise_signal(signal.SIGTERM)\n"
+            "    stop(process)\n"
+            "with (patch.object(runtime, 'stop_probe', stop_with_signal),\n"
+            "      patch.object(runtime, 'wait_group_gone', wait_with_marker)):\n"
+            "    with runtime.probe_process([sys.executable, '-c', 'pass']):\n"
+            "        pass\n"
+        )
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertEqual(result.stdout, "group gone\n")
+
+    def test_probe_delivers_deadline_when_spawn_fails(self):
+        result = self.child(
+            "import signal, sys, watcher_runtime as runtime\n"
+            "from unittest.mock import patch\n"
+            "signal.signal(signal.SIGALRM, lambda *_: sys.exit(70))\n"
+            "def failed_spawn(*args, **kwargs):\n"
+            "    signal.raise_signal(signal.SIGALRM)\n"
+            "    raise FileNotFoundError\n"
+            "with patch.object(runtime.subprocess, 'Popen', failed_spawn):\n"
+            "    with runtime.probe_process(['missing-provider']):\n"
+            "        pass\n"
+        )
+        self.assertEqual(result.returncode, 70, result.stderr)
+
     def test_timeout_stops_descendant_with_inherited_pipe(self):
         with tempfile.TemporaryDirectory() as tmp:
             marker, forked, armed = (
@@ -285,6 +320,16 @@ class RuntimeTests(IsolatedTestCase):
             self.assertIn("RestartSec=10", body, path.name)
             self.assertIn("StartLimitIntervalSec=0", unit, path.name)
             self.assertNotIn("StartLimitIntervalSec=", service, path.name)
+
+    def test_every_watcher_service_template_carries_the_herdr_block(self):
+        templates = sorted((w.ROOT / "service").glob("*/*.template"))
+        self.assertTrue(templates)
+        for template in templates:
+            text = template.read_text()
+            for variable in ("HERDR_BIN_PATH", "HERDR_ENV", "HERDR_SOCKET_PATH"):
+                self.assertIn(variable, text, f"{template.name} lacks {variable}")
+            self.assertIn("@ORCH_HERDR_BIN@", text, template.name)
+            self.assertIn("@ORCH_HERDR_SOCKET@", text, template.name)
 
     def test_macos_services_cap_stderr_at_restart(self):
         import plistlib
@@ -520,10 +565,12 @@ class RuntimeTests(IsolatedTestCase):
                     pass
 
     def test_group_permission_error_does_not_escape_cleanup(self):
-        from types import SimpleNamespace
+        from unittest.mock import Mock
 
+        process = Mock(pid=123)
+        process.wait.side_effect = subprocess.TimeoutExpired(["child"], 1)
         with patch.object(w.runtime.os, "killpg", side_effect=PermissionError):
-            w.runtime.kill_command(SimpleNamespace(pid=123))
+            w.runtime.kill_command(process)
 
     def test_c_backstop_runs_without_python_signal_handler(self):
         result = self.child(

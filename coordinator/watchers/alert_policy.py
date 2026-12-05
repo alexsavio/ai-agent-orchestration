@@ -38,7 +38,7 @@ BALANCE_METRICS = {
     "MEMFREE": ("free", None, 30, True),
 }
 HOG_KINDS = {
-    "HOG": ("rss", "ORCH_HOG_GB", 6),
+    "HOG": ("rss", "ORCH_HOG_GB", 3),
     "GITBIG": ("rss", "ORCH_HOG_GIT_GB", 2),
     "GITLONG": ("age", "ORCH_HOG_GIT_AGE_S", 180),
 }
@@ -255,11 +255,29 @@ def context_facts(line):
 
 
 def worker_facts(line):
-    signal = re.match(r"WORKER (?:DONE|QUESTION) \S+ owner=\S+ id=(\S+)", line)
+    signal = re.match(
+        r"WORKER (DONE|QUESTION)"
+        r" \S+ owner=\S+ id=(\S+)",
+        line,
+    )
     if signal:
-        item = fact("workers:signal:" + signal.group(1), line, terminal=True)
+        kind = "" if signal.group(1) in ("DONE", "QUESTION") else ":" + signal.group(1)
+        item = fact(
+            "workers:signal:" + signal.group(2) + kind.replace(" ", "-"),
+            line,
+            terminal=True,
+        )
         item["text"] = line
         return [item]
+    review = re.fullmatch(
+        r"WORKER REVIEW (\S+) owner=(\S+) waiting on review( cleared)?", line
+    )
+    if review:
+        pane, owner, cleared = review.groups()
+        key = f"workers:review:{pane}:{owner}"
+        return (
+            [clear(key, exact=True)] if cleared else [fact(key, line, clearable=True)]
+        )
     waiting = re.fullmatch(
         r"WORKER WAITING .+ pane=\S+ owner=\S+ \d+m session=(\S+?)(?: (REPEAT|ESCALATE|cleared))?",
         line.removesuffix(WORKER_WAIT_NOTE),
@@ -370,10 +388,28 @@ def todo_facts(line):
         item = fact("todo:answer:" + answer.group(1), line, terminal=True)
         item["text"] = line
         return [item]
+    if line.startswith("TODO AUTO-CLOSED "):
+        item = fact("todo:auto-closed:" + line, line, terminal=True)
+        item["text"] = line
+        return [item]
+    stage = re.match(r"TODO READFAIL (answer:.+?: ).* \(repeat [0-9]+\)$", line)
+    if stage:
+        key = "todo:readfail:" + line[len("TODO READFAIL ") :]
+        return [
+            dict(
+                kind="reset",
+                prefixes=("todo:readfail:" + stage.group(1),),
+                keep=(key,),
+            ),
+            fact(key, line, clearable=True),
+        ]
     if line.startswith("TODO READFAIL "):
         return [
             fact("todo:readfail:" + line[len("TODO READFAIL ") :], line, clearable=True)
         ]
+    answer_recovered = re.match(r"TODO READ RECOVERED (answer:.+?: )", line)
+    if answer_recovered:
+        return [clear("todo:readfail:" + answer_recovered.group(1))]
     if line.startswith("TODO READ RECOVERED "):
         return [
             clear("todo:readfail:" + line[len("TODO READ RECOVERED ") :], exact=True)
@@ -628,7 +664,12 @@ def apply(state, alerts, now, cfg=None, trace=None):
                     release(key, observed)
                 continue
             if item["kind"] == "reset":
-                for key in [key for key in keys if key.startswith(item["prefixes"])]:
+                for key in [
+                    key
+                    for key in keys
+                    if key.startswith(item["prefixes"])
+                    and key not in item.get("keep", ())
+                ]:
                     keys[key].pop("clearing_at", None)
                     keys[key].update(active=False, cleared_at=now)
                 continue

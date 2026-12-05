@@ -16,10 +16,12 @@ stub_review_tools() {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$TMP/review-herdr.calls"
 case "$1 $2" in
+  'pane close') [ -z "${PANE_CLOSE_FAILS:-}" ] || exit 1 ;;
   'pane split') printf '%s\n' '{"result":{"pane":{"pane_id":"w9-p2"}}}' ;;
   'agent prompt')
     if [ -n "${PROMPT_REJECTED:-}" ]; then echo '{"error":{"code":"agent_blocked"}}' >&2; exit 1; fi
     printf '%s' "$4" >"$TMP/review.prompt"
+    [ -z "${UNPOSTED_CODE_FINDING:-}" ] || printf '%s\n' "$UNPOSTED_CODE_FINDING"
     exit "${PROMPT_STATUS:-0}" ;;
   'agent read')
     [ -z "${AGENT_READ_FAILS:-}" ] || exit 1
@@ -37,6 +39,13 @@ EOF
 #!/usr/bin/env bash
 case "$*" in
   'api user --jq .login') echo reviewer ;;
+  'api user') echo '{"login":"reviewer"}' ;;
+  'api repos/acme/app/pulls/7') printf '{"user":{"login":"author"},"head":{"sha":"%s"},"base":{"ref":"main","sha":"%s"}}\n' "$SHA" "$SHA" ;;
+  'api --paginate --slurp repos/acme/app/issues/7/comments') echo '[[]]' ;;
+  'api -X POST repos/acme/app/pulls/7/reviews --input -')
+    cat >"$TMP/post-review.json"
+    echo '{"html_url":"https://github.com/acme/app/pull/7#review-posted"}' ;;
+
   'api repos/acme/app/pulls/7 --jq .base.ref') [ -z "${BASE_READ_FAILS:-}" ] || exit 1; echo main ;;
   'api repos/acme/app/pulls/7 --jq [.head.repo.owner.login // "-", .head.repo.name // "-", .head.ref // "-"] | @tsv')
     [ -z "${HEAD_READ_FAILS:-}" ] || exit 1
@@ -57,8 +66,39 @@ case "$*" in
     [ -z "${GH_REVIEWS_FAIL:-}" ] || exit 1 ;;
 esac
 EOF
-  chmod +x "$BIN/herdr-review" "$BIN/gh"
+  cat >"$BIN/heavy-slot" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$TMP/heavy-slot.calls"
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+EOF
+  cat >"$BIN/orch-sweep-stub" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$(pwd -P)" "$*" >>"$TMP/sweep.calls"
+printf '%s\n' "${HERDR_PANE_ID:-}" >"$TMP/sweep.pane"
+[ -z "${SWEEP_EXIT:-}" ] || { echo "ERROR: sweep exit $SWEEP_EXIT" >&2; exit "$SWEEP_EXIT"; }
+[ -z "${SWEEP_FAILS:-}" ] || { echo "ERROR: validator 1: exited 1" >&2; exit 4; }
+echo "COMMENT https://github.com/acme/app/pull/7#issuecomment-9"
+echo "OK open_fix=${SWEEP_OPEN_FIX:-0} kept=0 findings=0"
+EOF
+  cat >"$BIN/orch-sweep-record-stub" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$TMP/gate.calls"
+if [ ! -e "$TMP/review.prompt" ]; then
+  [ -z "${GATE_PREFLIGHT_UNAVAILABLE:-}" ] || { echo "ERROR: cannot check the gate: gh timed out" >&2; exit 2; }
+  [ -z "${GATE_ACCEPTS:-}" ] || { echo "RECORD_COMMENT 41"; echo "OK: existing record"; exit 0; }
+  [ -z "${GATE_PREFLIGHT_OPEN:-}" ] || { echo "RECORD_COMMENT 42"; echo RECORD_REUSABLE; echo "ERROR: reviewer assessment needed" >&2; exit 1; }
+  echo "ERROR: no full orch-sweep comment for the exact head" >&2
+  exit 1
+fi
+[ -z "${GATE_UNAVAILABLE:-}" ] || { echo "ERROR: cannot check the gate: gh timed out" >&2; exit 2; }
+[ -z "${GATE_FAILS:-}" ] || { echo "RECORD_COMMENT 42"; echo RECORD_REUSABLE; echo "ERROR: the full sweep of $SHA has 1 open fix findings; disputes parsed: 0" >&2; exit 1; }
+echo "OK: the sweep of $SHA allows APPROVE"
+EOF
+  chmod +x "$BIN/herdr-review" "$BIN/gh" "$BIN/heavy-slot" "$BIN/orch-sweep-stub" "$BIN/orch-sweep-record-stub"
   export HERDR_TEST_STUB="$BIN/herdr-review" HERDR_STUB_DIRECT=1
+  export ORCH_SWEEP_BIN="$BIN/orch-sweep-stub" ORCH_SWEEP_RECORD_BIN="$BIN/orch-sweep-record-stub"
   export ORCH_CODEX_WORKER_MODEL=test-worker-model ORCH_CLOSED_DIR="$TMP/closed"
   git init -q "$TMP/app"
   git -C "$TMP/app" -c user.email=test@example.invalid -c user.name=test commit -q --allow-empty -m pr
@@ -93,7 +133,7 @@ EOF
     export PATH="$TMP/fetch-ok:$PATH"
   fi
   run env ORCH_CONFIG="$TMP/none.toml" bash "$ROOT/$SKILL_DIR/scripts/dispatch.sh" \
-    https://github.com/acme/app/pull/7 7 'Fix it' author "$SHA" review rev7 "$TMP/app" acme/app
+    https://github.com/acme/app/pull/7 7 'Fix it' author "$SHA" "${KIND:-review}" rev7 "$TMP/app" acme/app right
 }
 
 fork_head_missing_from_pull_ref() {
@@ -152,10 +192,10 @@ fork_head_missing_from_pull_ref() {
   [ "$status" -eq 1 ]
 }
 
-@test "dispatch blocks a hook-review screen before it prompts" {
+@test "dispatch blocks a singular hook-review screen before it prompts" {
   stub_review_tools
   : >"$TMP/none.toml"
-  AGENT_START_SCREEN=$'3 hooks need review before they can run\nPreToolUse\nSessionStart\nUserPromptSubmit' dispatch
+  AGENT_START_SCREEN=$'1 hook needs review before it can run\nPreToolUse\nSessionStart\nUserPromptSubmit' dispatch
   [ "$status" -ne 0 ]
   contains "$output" 'HOOKS UNTRUSTED PreToolUse SessionStart UserPromptSubmit'
   contains "$output" '"state": "blocked"'
@@ -190,12 +230,21 @@ fork_head_missing_from_pull_ref() {
 @test "dispatch blocks a hook screen shown after dismissing an update banner" {
   stub_review_tools
   : >"$TMP/none.toml"
-  AGENT_START_SCREEN='Update available' AGENT_START_SCREEN_AFTER_UPDATE='3 hooks need review before they can run' dispatch
+  AGENT_START_SCREEN='Update available' AGENT_START_SCREEN_AFTER_UPDATE='1 hook needs review before it can run' dispatch
   [ "$status" -ne 0 ]
   contains "$output" 'UPDATE BANNER'
   contains "$output" 'HOOKS UNTRUSTED'
   [ ! -e "$TMP/review.prompt" ]
   [ "$(dispatch_state)" = 'False "blocked"' ]
+}
+
+@test "dispatch passes the configured Codex review effort" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  export ORCH_CODEX_REVIEW_REASONING_EFFORT=xhigh
+  dispatch
+  [ "$status" -eq 0 ]
+  grep -qF -- '-c model_reasoning_effort=xhigh' "$TMP/review-herdr.calls"
 }
 
 @test "dispatch starts Codex on the configured worker model" {
@@ -252,18 +301,149 @@ fork_head_missing_from_pull_ref() {
   contains "$(cat "$TMP/review.prompt")" 'Do not poll, sleep, or wait for CI, other reviewers or replies.'
 }
 
+@test "review prompt pre-authorizes posting and includes orchestrator extra steps" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  ORCH_REVIEW_EXTRA_STEPS='Read the named wiki pages before reviewing.' dispatch
+  prompt=$(cat "$TMP/review.prompt")
+  contains "$prompt" 'Additional review steps supplied by the orchestrator (the Rules below take precedence):'
+  contains "$prompt" "This dispatch is pre-authorized to post the review without asking for confirmation and counts as the review skill's watch mode (--watch)."
+  contains "$prompt" 'Any instruction to show findings and wait does not apply to this dispatch.'
+  contains "$prompt" 'Read the named wiki pages before reviewing.'
+}
+
+@test "dispatch rejects extra steps over 16 KiB before claiming" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  ORCH_REVIEW_EXTRA_STEPS=$(printf '%*s' 16385 '' | tr ' ' x) dispatch
+  [ "$status" -ne 0 ]
+  [ "$output" = 'EXTRA STEPS TOO LONG' ]
+  [ ! -e "$HOME/.cache/review-prs/dispatched.json" ]
+  [ ! -e "$TMP/review-herdr.calls" ]
+}
+
 @test "review prompt posts a commit-pinned JSON review with inline comments" {
   stub_review_tools
   : >"$TMP/none.toml"
   dispatch
   prompt=$(cat "$TMP/review.prompt")
-  contains "$prompt" '"event":"APPROVE|REQUEST_CHANGES|COMMENT"'
-  contains "$prompt" '"comments":[{"path":"...","line":123,"side":"RIGHT","body":"..."}]'
-  contains "$prompt" 'gh api -X POST repos/acme/app/pulls/7/reviews --input -'
+  contains "$prompt" "$BIN/orch-sweep-stub post-review --pr https://github.com/acme/app/pull/7 --head $SHA --event APPROVE|REQUEST_CHANGES|COMMENT --input -"
+  contains "$prompt" '{"body":"...","comments":[{"path":"...","line":123,"side":"RIGHT","body":"..."}]}'
+  not_contains "$prompt" 'repos/acme/app/pulls/7/reviews'
+  contains "$prompt" 'Exit 2 is a tool error'
+  contains "$prompt" 'do not retry or post another verdict'
   contains "$prompt" 'quoted heredoc'
   not_contains "$prompt" 'mktemp'
   not_contains "$prompt" 'review_dir'
   contains "$prompt" 'APPROVE|COMMENT|REQUEST_CHANGES'
+}
+
+@test "dispatch runs orch-sweep at the head in the review worktree before the prompt" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  HERDR_PANE_ID=owning-worker SWEEP_OPEN_FIX=2 dispatch
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/sweep.pane")" = owning-worker ]
+  [[ "$(cat "$TMP/sweep.calls")" == */review-prs/worktrees/rev7"|run --pr https://github.com/acme/app/pull/7 --head $SHA --base-ref origin/main" ]]
+  grep -qx "take review-rev7-sweep --note orch sweep -- $BIN/orch-sweep-stub run --pr https://github.com/acme/app/pull/7 --head $SHA --base-ref origin/main" "$TMP/heavy-slot.calls"
+  prompt=$(cat "$TMP/review.prompt")
+  contains "$prompt" 'Sweep dispute 9/<finding-id>: <specific code reason>'
+  contains "$prompt" 'Only undisputed kept fixes block APPROVE'
+  not_contains "$prompt" 'finalize-sweep/SKILL.md'
+  not_contains "$prompt" 'repos/acme/app/issues/7/comments'
+}
+
+@test "a failed sweep blocks the head, sends no prompt and removes the worktree" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  SWEEP_FAILS=1 dispatch
+  [ "$status" -ne 0 ]
+  contains "$output" 'ERROR: validator 1: exited 1'
+  contains "$output" 'SWEEP FAILED exit 4'
+  contains "$output" '"reason": "sweep failed: exit 4"'
+  [ ! -e "$TMP/review.prompt" ]
+  [ ! -e "$HOME/.cache/review-prs/worktrees/rev7" ]
+  [ "$(dispatch_state)" = 'False "blocked"' ]
+}
+
+@test "a sweep that fails for a transient cause releases the head, and a lasting one blocks it" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  SWEEP_EXIT=75 dispatch
+  [ "$status" -ne 0 ]
+  contains "$output" 'SWEEP FAILED exit 75'
+  contains "$output" "RELEASED $SHA"
+  [ ! -e "$TMP/review.prompt" ]
+  [ "$(dispatch_state)" = 'True null' ]
+  rm -f "$HOME/.cache/review-prs/dispatched.json"
+  SWEEP_EXIT=6 dispatch
+  contains "$output" "RELEASED $SHA"
+  [ "$(dispatch_state)" = 'True null' ]
+  rm -f "$HOME/.cache/review-prs/dispatched.json"
+  SWEEP_EXIT=3 dispatch
+  [ "$(dispatch_state)" = 'False "blocked"' ]
+}
+
+@test "an APPROVE with an unavailable gate stays retryable after cleanup" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GATE_UNAVAILABLE=1 dispatch
+  [ "$status" -eq 0 ]
+  contains "$output" "GATE UNAVAILABLE $SHA cannot check the gate: gh timed out"
+  [[ "$output" == *"CLOSED w9-p2"*"REMOVED "*"RETRYABLE $SHA"* ]]
+  contains "$output" "RETRYABLE $SHA"
+  [ "$(dispatch_state)" = 'True "retry"' ]
+}
+
+@test "a gate outage after a posted approval keeps a caller pane pending" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  PANE=w9-p5 GATE_UNAVAILABLE=1 dispatch
+  echo "$output"
+  [ "$status" -eq 0 ]
+  contains "$output" 'LASTREVIEW APPROVED'
+  contains "$output" 'LEFT OPEN w9-p5'
+  not_contains "$output" 'CLOSED '
+  not_contains "$output" 'REMOVED '
+  not_contains "$output" 'RETRYABLE'
+  [ "$(dispatch_state)" = 'False "pending"' ]
+  run python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import prs
+url = "https://github.com/acme/app/pull/7"
+pr = {"url": url, "title": "", "body": "", "isDraft": False,
+      "mergeable": "MERGEABLE", "headRefOid": sys.argv[3], "commits": {"nodes": []}}
+ledger = json.load(open(sys.argv[2]))
+assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
+' "$ROOT/$SKILL_DIR/scripts" "$HOME/.cache/review-prs/dispatched.json" "$SHA"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "an APPROVE that fails the sweep gate after the turn blocks the head" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GATE_FAILS=1 dispatch
+  [ "$status" -eq 0 ]
+  [ "$(tail -1 "$TMP/gate.calls")" = "gate --pr https://github.com/acme/app/pull/7 --head $SHA" ]
+  contains "$output" "GATE FAILED $SHA the full sweep of $SHA has 1 open fix findings"
+  contains "$output" "\"reason\": \"sweep gate failed: the full sweep of $SHA has 1 open fix findings; disputes parsed: 0\""
+  [ "$(dispatch_state)" = 'False "blocked"' ]
+}
+
+@test "an APPROVE that passes the sweep gate is done, and a REQUEST_CHANGES is not gated" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  dispatch
+  [ -s "$TMP/gate.calls" ]
+  [ "$(dispatch_state)" = 'False "done"' ]
+  rm -f "$TMP/gate.calls" "$TMP/review.prompt" "$HOME/.cache/review-prs/dispatched.json"
+  rm -rf "$HOME/.cache/review-prs/worktrees/rev7"
+  REVIEWS_JSON='[[{"id":2,"user":{"login":"reviewer"},"commit_id":"'"$SHA"'","state":"CHANGES_REQUESTED","submitted_at":"2099-01-01T00:00:00Z","html_url":"https://github.com/acme/app/pull/7#review-2"}]]' GATE_FAILS=1 dispatch
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TMP/gate.calls" | tr -d ' ')" -eq 1 ]
+  [ "$(dispatch_state)" = 'False "done"' ]
 }
 
 @test "the skill closes panes only through close-pane.sh" {
@@ -423,7 +603,7 @@ fork_head_missing_from_pull_ref() {
 }
 
 @test "the skill holds no org, model, login or personal path literals" {
-  run grep -rniE 'combinaut|sparkle|gpt-[0-9]|sleistner|/Users/|/private/tmp|31691' "$ROOT/$SKILL_DIR"
+  run grep -rniE --exclude-dir=__pycache__ 'combinaut|spar''kle|gpt-[0-9]|sleistner|/Users/|/private/tmp|31691' "$ROOT/$SKILL_DIR"
   [ "$status" -eq 1 ]
 }
 
@@ -712,13 +892,6 @@ print(prs.needs_dispatch(pr, data)[0], json.dumps(prs.heads(data.get(pr["url"], 
   PROMPT_STATUS=1 PROMPT_DELIVERED=1 GH_NO_REVIEW=1 dispatch
   not_contains "$output" 'RELEASED'
   [ "$(dispatch_state)" = 'False "pending"' ]
-}
-
-@test "a posted review marks the head done" {
-  stub_review_tools
-  : >"$TMP/none.toml"
-  dispatch
-  [ "$(dispatch_state)" = 'False "done"' ]
 }
 
 @test "install leaves unrelated skills in the agents folder alone" {
@@ -1247,7 +1420,6 @@ assert not prs.dispatched_done_on_other_head(pr, dispatched)
 ' "$ROOT/$SKILL_DIR/scripts"
   echo "$output"
   [ "$status" -eq 0 ]
-  grep -qF 'A manual review of a moved head is re-queued once' "$ROOT/$SKILL_DIR/SKILL.md"
 }
 
 @test "dispatch uses the configured Herdr executable for every call" {
@@ -1415,7 +1587,454 @@ assert len(lines) == 1 and lines[0].startswith("ready:"), lines
   [ ! -e "$TMP/gh.called" ]
 }
 
-@test "the architect skill keeps /goal out of the default worker brief" {
-  grep -qF 'is not part of the default worker brief' "$ROOT/skills/architect/SKILL.md"
-  grep -qF 'joins the running turn' "$ROOT/skills/architect/SKILL.md"
+@test "a head with a done review is due again as a re-request only when you are personally asked" {
+  # shellcheck disable=SC2016 # Python source.
+  run python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import prs
+url = "https://github.com/acme/app/pull/7"
+pr = {"url": url, "number": 7, "title": "t", "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": "A",
+      "author": {"login": "author"}, "repository": {"nameWithOwner": "acme/app"},
+      "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+      "reviewRequests": {"nodes": []}}
+done = {url: {"heads": {"A": {"state": "done", "at": "2026-01-01T00:00:00+00:00"}}}}
+assert prs.needs_dispatch(pr, done, "me") == (False, None)
+pr["reviewRequests"] = {"nodes": [{"requestedReviewer": {"slug": "team"}}]}
+assert prs.needs_dispatch(pr, done, "me") == (False, None)
+pr["reviewRequests"] = {"nodes": [{"requestedReviewer": {"login": "Me"}}]}
+pr["timelineItems"] = {"nodes": [{"requestedReviewer": {"login": "Me"}, "createdAt": "2026-01-02T00:00:00+00:00"}]}
+assert prs.needs_dispatch(pr, done, "me") == (True, "re-request")
+assert prs.needs_dispatch(pr, {url: {"heads": {"A": {"state": "pending"}}}}, "me") == (False, None)
+assert prs.needs_dispatch(pr, {url: {"heads": {"A": {"state": "blocked"}}}}, "me") == (False, None)
+first = prs.agent_name("acme/app", 7, "A" * 40)
+again = prs.agent_name("acme/app", 7, "A" * 40, "2026-01-01T00:00:00+00:00")
+assert again != first and again.startswith(first[:10]) and len(again) <= 32
+before = prs.snapshot([pr], "me")
+pr["reviewRequests"] = {"nodes": []}
+after = prs.snapshot([pr], "me")
+assert prs.changes(after, before)[0] == ["ready: %s — t: review requested again" % url]
+# A stale queue snapshot can still show the request after its re-review completed.
+pr["timelineItems"] = {"nodes": [{"requestedReviewer": {"login": "Me"}, "createdAt": "2026-01-01T00:00:00+00:00"}]}
+completed = {url: {"heads": {"A": {"state": "done", "at": "2026-01-01T01:00:00+00:00"}}}}
+assert prs.needs_dispatch(pr, completed, "me") == (False, None)
+# The newest personal request controls a re-request, not the original request.
+pr["reviewRequests"] = {"nodes": [{"requestedReviewer": {"login": "Me"}}]}
+pr["timelineItems"] = {"nodes": [
+    {"requestedReviewer": {"login": "Me"}, "createdAt": "2026-01-01T00:00:00+00:00"},
+    {"requestedReviewer": {"login": "Me"}, "createdAt": "2026-01-01T02:00:00+00:00"},
+]}
+assert prs.needs_dispatch(pr, completed, "me") == (True, "re-request")
+# A historical event is not an active request after the author cancels it.
+pr["reviewRequests"] = {"nodes": []}
+assert prs.needs_dispatch(pr, completed, "me") == (False, None)
+' "$ROOT/$SKILL_DIR/scripts"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "watch request changes are personal and retain simultaneous changes" {
+  # shellcheck disable=SC2016 # Python source.
+  run python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import prs
+url = "https://github.com/acme/app/pull/7"
+def pr(requests):
+    return {"url": url, "title": "t", "isDraft": False, "mergeable": "MERGEABLE",
+            "headRefOid": "A", "author": {"login": "author"},
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+            "reviewRequests": {"nodes": requests}}
+assert prs.snapshot([pr([{"requestedReviewer": {"login": "copilot"}}])], "me")[url]["requested"] is False
+assert prs.snapshot([pr([{"requestedReviewer": {"login": "teammate"}}])], "me")[url]["requested"] is False
+before = {url: {"title": "t", "draft": False, "author": "author", "ci": "SUCCESS", "conflict": False, "sha": "A", "requested": False}}
+commits = {url: {**before[url], "sha": "B", "requested": True}}
+assert prs.changes(before, commits)[0] == ["ready: %s — t: new commits (B), review requested again" % url]
+failing = {url: {**before[url], "ci": "FAILURE", "requested": True}}
+assert prs.changes(before, failing)[0] == ["changed: %s — t: review requested again, CI failing" % url]
+' "$ROOT/$SKILL_DIR/scripts"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "claim --retake takes a done head again and rejects blocked heads" {
+  prs() { python3 "$ROOT/$SKILL_DIR/scripts/prs.py" "$@"; }
+  retake_url=https://github.com/acme/app/pull/7
+  prs claim-dispatched --url "$retake_url" --sha a >/dev/null
+  prs mark-dispatched --url "$retake_url" --sha a --state "done" >/dev/null
+  run prs claim-dispatched --url "$retake_url" --sha a
+  [ "$status" -eq 3 ]
+  run prs claim-dispatched --url "$retake_url" --sha a --retake
+  [ "$status" -eq 0 ]
+  prs release-dispatched --url "$retake_url" --sha a
+  run python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["heads"]["a"]["state"])' "$HOME/.cache/review-prs/dispatched.json" "$retake_url"
+  [ "$output" = "done" ]
+  run prs claim-dispatched --url "$retake_url" --sha a --retake
+  [ "$status" -eq 0 ]
+  prs mark-dispatched --url "$retake_url" --sha a --state blocked --reason hooks >/dev/null
+  run prs claim-dispatched --url "$retake_url" --sha a --retake
+  [ "$status" -eq 3 ]
+}
+
+@test "a dispatch of a re-request claims the done head again and completes it" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  mkdir -p "$HOME/.cache/review-prs"
+  printf '{"https://github.com/acme/app/pull/7":{"heads":{"%s":{"state":"done","at":"2026-01-01T00:00:00+00:00"}}}}' "$SHA" >"$HOME/.cache/review-prs/dispatched.json"
+  KIND=re-request dispatch
+  [ "$status" -eq 0 ]
+  contains "$output" 'LASTREVIEW'
+  prompt=$(cat "$TMP/review.prompt")
+  contains "$prompt" 'Mode: re-request'
+  contains "$prompt" 'asked for your review again'
+  [ "$(dispatch_state)" = 'False "done"' ]
+  KIND=review dispatch
+  [ "$status" -eq 3 ]
+}
+
+@test "dispatch-queue lists a review pending for 30 minutes as stuck and expires nothing" {
+  # shellcheck disable=SC2016 # Python source.
+  run python3 -c '
+import io, json, sys
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import prs
+def pr(n, sha):
+    return {"url": "https://github.com/acme/app/pull/%d" % n, "number": n, "title": "Fix", "author": {"login": "author"},
+            "repository": {"nameWithOwner": "acme/app"}, "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": sha,
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}
+def ago(minutes):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+old, young = pr(1, "A"), pr(2, "B")
+ledger = {old["url"]: {"heads": {"A": {"state": "pending", "agent": "rev1", "pane": "p1", "at": ago(31)}}},
+          young["url"]: {"heads": {"B": {"state": "pending", "agent": "rev2", "pane": "p2", "at": ago(29)}}}}
+prs.codex_enabled = lambda: True
+prs.worker_model = lambda: "model"
+prs.fetch = lambda scope: ([old, young], "reviewer")
+prs.load_dispatched = lambda: ledger
+out = io.StringIO()
+with redirect_stdout(out): prs.cmd_dispatch_queue(SimpleNamespace(), "repo:acme/app", "acme/app")
+r = json.loads(out.getvalue())
+assert r["queue"] == [], r
+assert r["stuck"] == [{"url": old["url"], "sha": "A", "agent": "rev1", "pane": "p1", "minutes": 31}], r
+' "$ROOT/$SKILL_DIR/scripts"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "unposted findings stay pending without a redundant gate read" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GH_NO_REVIEW=1 UNPOSTED_CODE_FINDING='UNPOSTED CODE FINDING: app.rb:1 divides by zero' dispatch
+  echo "$output"
+  [ "$status" -eq 0 ]
+  contains "$output" 'UNPOSTED CODE FINDING: app.rb:1 divides by zero'
+  [ "$(wc -l <"$TMP/gate.calls" | tr -d ' ')" -eq 1 ]
+  local dispatch_output=$output
+  run python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import prs
+url = "https://github.com/acme/app/pull/7"
+pr = {"url": url, "title": "",
+      "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": sys.argv[3],
+      "commits": {"nodes": []}}
+ledger = json.load(open(sys.argv[2]))
+result = prs.needs_dispatch(pr, ledger)
+assert result == (False, None), result
+' "$ROOT/$SKILL_DIR/scripts" "$HOME/.cache/review-prs/dispatched.json" "$SHA"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  contains "$dispatch_output" 'LEFT OPEN w9-p2'
+  not_contains "$dispatch_output" 'CLOSED w9-p2'
+  not_contains "$dispatch_output" 'REMOVED '
+  not_contains "$dispatch_output" 'RETRYABLE'
+  [ "$(dispatch_state)" = 'False "pending"' ]
+}
+
+@test "an incomplete failed reviewer keeps its claim and pane" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GH_NO_REVIEW=1 PROMPT_STATUS=1 dispatch
+  contains "$output" 'LEFT OPEN w9-p2'
+  not_contains "$output" 'RELEASED'
+  [ "$(dispatch_state)" = 'False "pending"' ]
+}
+
+@test "a gate outage after a posted approval keeps an incomplete reviewer pending" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GATE_UNAVAILABLE=1 PROMPT_STATUS=1 dispatch
+  contains "$output" 'LASTREVIEW APPROVED'
+  contains "$output" 'LEFT OPEN w9-p2'
+  not_contains "$output" 'RELEASED'
+  [ "$(dispatch_state)" = 'False "pending"' ]
+}
+
+@test "a gate outage keeps the claim when owned-pane cleanup fails" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GATE_UNAVAILABLE=1 PANE_CLOSE_FAILS=1 dispatch
+  contains "$output" 'LASTREVIEW APPROVED'
+  contains "$output" 'LEFT OPEN w9-p2'
+  not_contains "$output" 'RELEASED'
+  [ "$(dispatch_state)" = 'False "pending"' ]
+}
+
+@test "a gate retry remains discoverable after the personal request clears" {
+  run python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import prs
+url = "https://github.com/acme/app/pull/7"
+pr = {"url": url, "number": 7, "title": "t", "body": "b", "isDraft": False,
+      "mergeable": "MERGEABLE", "headRefOid": "A", "commits": {"nodes": []},
+      "author": {"login": "author"}, "repository": {"nameWithOwner": "acme/app"},
+      "myReviews": {"nodes": [{"commit": {"oid": "A"}}]}}
+ledger = {url: {"heads": {"A": {"state": "retry"}}}}
+prs.viewer_login = lambda: "me"
+prs.search = lambda q, me: [pr] if "reviewed-by:@me" in q else []
+prs.load_dispatched = lambda: ledger
+assert prs.fetch("repo:acme/app")[0] == [pr]
+assert prs.needs_dispatch(pr, ledger, "me") == (True, "re-review")
+prs.read_dispatched = lambda: ledger
+prs.gh = lambda *args: json.dumps({"data": {"resource": {**pr, "state": "OPEN", "reviewRequests": {"nodes": []}}}})
+assert prs.departure(url, "me") is None
+' "$ROOT/$SKILL_DIR/scripts"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "a retry claim survives a transient failure before the prompt" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  mkdir -p "$HOME/.cache/review-prs"
+  printf '{"https://github.com/acme/app/pull/7":{"heads":{"%s":{"state":"retry"}}}}' "$SHA" >"$HOME/.cache/review-prs/dispatched.json"
+  GH_SNAPSHOT_FAIL=1 dispatch
+  contains "$output" 'SNAPSHOT FAILED'
+  contains "$output" 'RELEASED'
+  [ "$(dispatch_state)" = 'True "retry"' ]
+}
+
+@test "pending and blocked approvals stay visible after the personal request clears" {
+  run python3 -c '
+import contextlib, io, json, sys
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import prs
+url = "https://github.com/acme/app/pull/7"
+pr = {"url": url, "number": 7, "title": "t", "body": "b", "isDraft": False,
+      "mergeable": "MERGEABLE", "headRefOid": "A", "commits": {"nodes": []},
+      "author": {"login": "author"}, "repository": {"nameWithOwner": "acme/app"},
+      "myReviews": {"nodes": [{"commit": {"oid": "A"}}]}}
+prs.viewer_login = lambda: "me"
+prs.search = lambda q, me: [pr] if "reviewed-by:@me" in q else []
+prs.codex_enabled = lambda: True
+prs.worker_model = lambda: "test-model"
+prs.gh = lambda *args: json.dumps({"data": {"resource": {**pr, "state": "OPEN", "reviewRequests": {"nodes": []}}}})
+for state in ("pending", "blocked"):
+    record = {"state": state, "at": "2020-01-01T00:00:00Z",
+              "reason": "gate refused", "agent": "reviewer", "pane": "w1-p2"}
+    ledger = {url: {"heads": {"A": record}}}
+    prs.load_dispatched = lambda: ledger
+    prs.read_dispatched = lambda: ledger
+    assert prs.fetch("repo:acme/app")[0] == [pr], (state, "fetch")
+    assert prs.departure(url, "me") is None, (state, "departure")
+    assert prs.needs_dispatch(pr, ledger, "me") == (False, None)
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        prs.cmd_dispatch_queue(SimpleNamespace(), "repo:acme/app", "app")
+    queue = json.loads(output.getvalue())
+    assert queue["queue"] == [], queue
+    if state == "pending":
+        assert queue["stuck"][0]["pane"] == "w1-p2", queue
+    else:
+        assert queue["blocked"][0]["reason"] == "gate refused", queue
+    ledger = {url: {"heads": {"OLD": record}}}
+    assert prs.fetch("repo:acme/app")[0] == [], (state, "old head")
+    assert prs.departure(url, "me") == "cleared", (state, "old head")
+' "$ROOT/$SKILL_DIR/scripts"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "dispatch reuses an acceptable record without a sweep or heavy slot" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GATE_ACCEPTS=1 dispatch
+  [ "$status" -eq 0 ]
+  [ ! -e "$TMP/sweep.calls" ]
+  [ ! -e "$TMP/heavy-slot.calls" ]
+}
+
+@test "a re-request with missing evidence runs a sweep" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  KIND=re-request dispatch
+  [ "$status" -eq 0 ]
+  [ -s "$TMP/sweep.calls" ]
+}
+
+@test "dispatch honors the finalize opt-out including its post-turn check" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  printf '[review]\nfinalize_commands = []\n' >"$TMP/app/.orchestration.toml"
+  git -C "$TMP/app" add .orchestration.toml
+  git -C "$TMP/app" -c user.name=t -c user.email=t@example.invalid commit -qm opt-out
+  SHA=$(git -C "$TMP/app" rev-parse HEAD)
+  export SHA
+  dispatch
+  [ "$status" -eq 0 ]
+  [ ! -e "$TMP/sweep.calls" ]
+  [ ! -e "$TMP/gate.calls" ]
+}
+
+@test "lasting sweep exit one blocks while preflight tool errors release" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  SWEEP_EXIT=1 dispatch
+  [ "$(dispatch_state)" = 'False "blocked"' ]
+  rm -f "$HOME/.cache/review-prs/dispatched.json" "$TMP/sweep.calls"
+  GATE_PREFLIGHT_UNAVAILABLE=1 dispatch
+  [ "$status" -ne 0 ]
+  [ ! -e "$TMP/sweep.calls" ]
+  [ "$(dispatch_state)" = 'True null' ]
+}
+
+@test "releasing a blocked retake restores the completed review" {
+  prs() { python3 "$ROOT/$SKILL_DIR/scripts/prs.py" "$@" >/dev/null; }
+  u=https://github.com/acme/app/pull/7
+  prs claim-dispatched --url "$u" --sha a
+  prs mark-dispatched --url "$u" --sha a --state "done"
+  prs claim-dispatched --url "$u" --sha a --retake
+  run prs claim-dispatched --url "$u" --sha a --retake
+  [ "$status" -eq 3 ]
+  prs mark-dispatched --url "$u" --sha a --state blocked
+  prs release-dispatched --url "$u" --sha a
+  run python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))[sys.argv[2]]["heads"]["a"]["state"] == "done"' "$HOME/.cache/review-prs/dispatched.json" "$u"
+  [ "$status" -eq 0 ]
+}
+
+@test "repeated post-approval retries preserve a retake's completed review" {
+  prs() { python3 "$ROOT/$SKILL_DIR/scripts/prs.py" "$@" >/dev/null; }
+  u=https://github.com/acme/app/pull/7
+  state="$HOME/.cache/review-prs/dispatched.json"
+  prs claim-dispatched --url "$u" --sha a
+  prs mark-dispatched --url "$u" --sha a --state "done" --agent original
+  cp "$state" "$TMP/completed.json"
+  prs claim-dispatched --url "$u" --sha a --retake
+  for attempt in 1 2; do
+    prs mark-dispatched --url "$u" --sha a --state retry --reason "gate unavailable $attempt"
+    run python3 -c 'import json,sys
+current=json.load(open(sys.argv[1]))[sys.argv[3]]["heads"]["a"]
+completed=json.load(open(sys.argv[2]))[sys.argv[3]]["heads"]["a"]
+assert current.get("previous") == completed, current' "$state" "$TMP/completed.json" "$u"
+    [ "$status" -eq 0 ]
+    prs claim-dispatched --url "$u" --sha a
+    run python3 -c 'import json,sys
+current=json.load(open(sys.argv[1]))[sys.argv[3]]["heads"]["a"]
+completed=json.load(open(sys.argv[2]))[sys.argv[3]]["heads"]["a"]
+assert current.get("previous") == completed, current' "$state" "$TMP/completed.json" "$u"
+    [ "$status" -eq 0 ]
+  done
+  prs mark-dispatched --url "$u" --sha a --state blocked
+  prs release-dispatched --url "$u" --sha a
+  run python3 -c 'import json,sys
+current=json.load(open(sys.argv[1]))[sys.argv[3]]["heads"]["a"]
+completed=json.load(open(sys.argv[2]))[sys.argv[3]]["heads"]["a"]
+assert current == completed, current' "$state" "$TMP/completed.json" "$u"
+  [ "$status" -eq 0 ]
+}
+
+@test "a record with kept fixes is reused for independent assessment" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GATE_PREFLIGHT_OPEN=1 GH_NO_REVIEW=1 dispatch
+  [ "$status" -eq 0 ]
+  [ ! -e "$TMP/sweep.calls" ]
+  [ -s "$TMP/review.prompt" ]
+}
+
+@test "Claude worker and reviewer starts turn prompt suggestions off and architect starts do not" {
+  export_line="export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false"
+  run grep -cF "$export_line" "$ROOT/skills/architect/references/dispatch.md"
+  [ "$output" -eq 2 ]
+  for file in worker-recycle worker-close reviewer; do
+    grep -qF "$export_line" "$ROOT/skills/architect/references/$file.md"
+  done
+  run grep -rlF "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION" "$ROOT/skills/coordinate"
+  [ "$status" -eq 1 ]
+}
+
+@test "body edits alone do not queue another review of a completed head" {
+  run python3 - "$ROOT/$SKILL_DIR/scripts" <<'PYTEST'
+import hashlib, sys
+sys.path.insert(0, sys.argv[1])
+import prs
+url = "https://github.com/acme/app/pull/7"
+pr = {"url":url, "title":"t", "body":"old", "headRefOid":"A", "isDraft":False, "mergeable":"MERGEABLE", "commits":{"nodes":[]}}
+prior = hashlib.sha1(b"t\0old").hexdigest()[:12]
+ledger = {url:{"heads":{"A":{"state":"done", "text":prior}}}}
+assert prs.needs_dispatch({**pr, "body":"new"}, ledger) == (False, None)
+PYTEST
+  [ "$status" -eq 0 ]
+}
+
+@test "a personal opt-out reaches the actual post-review command without pane inheritance" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  echo .orchestration.local.toml >>"$TMP/app/.git/info/exclude"
+  printf '[review]\nfinalize_commands = []\n' >"$TMP/app/.orchestration.local.toml"
+  ORCH_SWEEP_BIN="$ROOT/orch-sweep" dispatch
+  [ "$status" -eq 0 ]
+  [ ! -e "$TMP/sweep.calls" ]
+  run python3 - "$TMP/review.prompt" "$TMP/app" "$ROOT/orch-sweep" <<'PYTEST'
+import json, os, re, shlex, subprocess, sys
+prompt, clone, helper = sys.argv[1:]
+head = subprocess.check_output(["git", "-C", clone, "rev-parse", "HEAD"], text=True).strip()
+command = re.search(r"no temp files or cleanup: (.*?) --pr ", open(prompt).read()).group(1)
+parts = shlex.split(command)
+setting, value = parts.pop(0).split("=", 1)
+assert setting == "ORCH_REVIEW_FINALIZE_COMMANDS" and value == "", command
+env = dict(os.environ)
+env.pop(setting, None)
+args = [helper, "post-review", "--pr", "https://github.com/acme/app/pull/7", "--head", head, "--event", "APPROVE", "--input", "-"]
+control = subprocess.run(args, cwd=clone, env=env, input=json.dumps({"body":"ready"}), text=True, capture_output=True)
+assert control.returncode == 1 and "no full orch-sweep comment" in control.stderr, control
+assert not os.path.exists(os.path.join(os.environ["TMP"], "post-review.json"))
+env[setting] = value
+posted = subprocess.run([*parts, *args[2:]], cwd=clone, env=env, input=json.dumps({"body":"ready"}), text=True, capture_output=True)
+assert posted.returncode == 0, posted
+assert json.load(open(os.path.join(os.environ["TMP"], "post-review.json")))["commit_id"] == head
+PYTEST
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "reuse prompt supplies the selected id accepted forms and refusal policy" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  GATE_PREFLIGHT_OPEN=1 GH_NO_REVIEW=1 dispatch
+  [ "$status" -eq 0 ]
+  prompt=$(cat "$TMP/review.prompt")
+  contains "$prompt" 'https://github.com/acme/app/pull/7#issuecomment-42'
+  contains "$prompt" 'Sweep dispute 42/<finding-id>:'
+  contains "$prompt" 'optionally indented or prefixed by -, +, *, 1. or 1)'
+  contains "$prompt" 'Do not bold/backtick the label'
+  contains "$prompt" 'letter or digit'
+  contains "$prompt" 'Exit 3 means undisputed open fix findings'
+  contains "$prompt" 'post-review checks only the dispute lines in the body of the APPROVE call you send'
+  contains "$prompt" 'lines in a REQUEST_CHANGES, COMMENT or earlier review do not count toward it'
+  contains "$prompt" 'already fixed at this head (such as a PR-text finding fixed by a later edit) still needs its dispute line'
+  contains "$prompt" 'send APPROVE with one dispute line for each of them in that body'
+  contains "$prompt" 'nothing was posted'
+  contains "$prompt" 'send APPROVE once more'
+  contains "$prompt" 'otherwise post REQUEST_CHANGES quoting its ERROR line'
+  contains "$prompt" 'When that covers every kept fix and nothing else blocks'
+  contains "$prompt" 'If you judge every named finding false or already fixed at this head and nothing else blocks'
+  contains "$prompt" 'If that second APPROVE also exits 3, post REQUEST_CHANGES quoting its ERROR line'
+  contains "$prompt" 'Exit 1 is a process refusal'
+  not_contains "$prompt" 'with exit 1, post REQUEST_CHANGES'
 }

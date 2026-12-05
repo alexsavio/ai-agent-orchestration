@@ -14,30 +14,36 @@ import uuid
 from pathlib import Path
 
 import discovery
-from question_lock import answers_lock, questions_directory
+from question_lock import DENIED, answers_lock, questions_directory
 from question_remind import atomic_write
-from question_text import strip_controls
 
 POLL_SECONDS = 1
 HEARTBEAT_MIN_SECONDS = 30
 HEARTBEAT_FRESH_SECONDS = 300
 QUESTION_RETAIN_SECONDS = 3600
 QUESTIONS_MAX = 200
-CLEANUP_MAX = 1
-CLEANUP_SECONDS = 2
 DONE_EVENTS_MAX = 200
 DONE_EVENTS_KEEP_SECONDS = 3600
 ID = re.compile(r"signal-[a-f0-9]{32}\Z")
 IDENTITY_KEYS = ("pane", "workspace", "owner")
+EXIT_UNWRITABLE = 73
 
 
 def directory():
     return Path.home() / ".claude/coordinator/worker-signals"
 
 
+def read_text(path):
+    try:
+        return path.read_text()
+    except PermissionError as error:
+        error.read_denied = True
+        raise
+
+
 def read(path):
     try:
-        return json.loads(path.read_text())
+        return json.loads(read_text(path))
     except FileNotFoundError:
         return None
 
@@ -60,97 +66,44 @@ def answer_path(identifier):
     return question_path(identifier).with_suffix(".answer")
 
 
-def worktree_of(path):
-    try:
-        result = subprocess.run(
-            ["git", "-C", path, "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            env={
-                key: value
-                for key, value in os.environ.items()
-                if not key.startswith("GIT_")
-            },
-        )
-    except TimeoutError:
-        raise
-    except (OSError, subprocess.TimeoutExpired):
+def escalation_directory(error):
+    """The questions or worker-signals directory a denied write or lock lies under, or that a denied mkdir was creating; None for anything else."""
+    if error.errno not in DENIED or not error.filename:
         return None
-    return os.path.realpath(result.stdout.strip()) if result.returncode == 0 else None
+    if getattr(error, "read_denied", False):
+        return None
+    path = Path(os.path.abspath(error.filename))
+    for root in (questions_directory(), directory()):
+        absolute = Path(os.path.abspath(root))
+        if path == absolute or absolute in path.parents or path in absolute.parents:
+            return root
+    return None
 
 
-def identity(recover=False):
+def identity():
     from watchers import command
 
-    pane, workspace = (
-        os.environ.get("HERDR_PANE_ID"),
-        os.environ.get("HERDR_WORKSPACE_ID"),
-    )
-    if not pane or not workspace:
-        raise ValueError("HERDR_PANE_ID and HERDR_WORKSPACE_ID are required")
     work = discovery.open_work(command)
-    panes = work["panes"]
-    recovered_from = None
-    if not any(row["pane"] == pane and row["workspace"] == workspace for row in panes):
-        claimed_pane = next((row for row in panes if row["pane"] == pane), None)
-        if claimed_pane is None and recover:
-            cwd, worktree = os.getcwd(), worktree_of(os.getcwd())
-            candidates = [
-                row
-                for row in panes
-                if row.get("agent")
-                and worktree
-                and row.get("cwd")
-                and worktree_of(row["cwd"]) == worktree
-            ]
-            shared_root = any(
-                row.get("repo_root") and os.path.realpath(row["repo_root"]) == worktree
-                for row in work["workspaces"]
-            )
-            if (
-                len(candidates) == 1
-                and candidates[0].get("agent") == "codex"
-                and not shared_root
-            ):
-                recovered_from, pane, workspace = (
-                    pane,
-                    candidates[0]["pane"],
-                    candidates[0]["workspace"],
-                )
-                print(
-                    f"orch-signal: recovered stale pane {recovered_from!r} as {pane!r}",
-                    file=sys.stderr,
-                )
-            else:
-                root_detail = (
-                    "; worktree is a workspace repo_root" if shared_root else ""
-                )
-                raise ValueError(
-                    "caller pane does not belong to its workspace "
-                    f"(pane={pane!r}, workspace={workspace!r}, "
-                    f"socket={os.environ.get('HERDR_SOCKET_PATH', '<default>')!r}, "
-                    f"panes={len(panes)}, cwd={cwd!r}, worktree={worktree!r}, "
-                    f"worktree_matches={len(candidates)}{root_detail})"
-                )
-        else:
-            location = (
-                f"pane={pane!r} is in workspace={claimed_pane['workspace']!r}, "
-                f"not workspace={workspace!r}"
-                if claimed_pane
-                else f"pane={pane!r} is not live; expected workspace={workspace!r}"
-            )
-            raise ValueError(
-                "caller pane does not belong to its workspace "
-                f"({location}; recovery={'disabled' if not recover else 'unavailable'}; "
-                f"socket={os.environ.get('HERDR_SOCKET_PATH', '<default>')!r}, "
-                f"panes={len(panes)})"
-            )
+    try:
+        caller = discovery.adapter().caller_pane(command, work["panes"])
+    except TimeoutError:
+        raise
+    except discovery.READ_ERRORS as error:
+        raise discovery.Unavailable(str(error)) from error
+    pane, workspace = caller["pane"], caller["workspace"]
+    inherited = os.environ.get("HERDR_PANE_ID")
+    recovered_from = inherited if inherited and inherited != pane else None
+    if recovered_from:
+        print(
+            f"orch-signal: verified caller pane {pane!r}; ignored inherited pane {inherited!r}",
+            file=sys.stderr,
+        )
     row = next((row for row in work["workspaces"] if row["id"] == workspace), {})
     return dict(
         pane=pane,
         workspace=workspace,
         owner=row.get("owner"),
+        **({"agent": caller["agent"]} if caller.get("agent") else {}),
         **({"recovered_from": recovered_from} if recovered_from else {}),
     )
 
@@ -200,28 +153,29 @@ def record_signal(ident, kind, new_job=False, **fields):
         return record
 
 
-def remove_question(record, close_panel=True, close_timeout=CLEANUP_SECONDS):
-    """Waiters defer Q closure; the workers poll retries failed closes with the record intact."""
+def remove_question(record, close_panel=True):
+    """Remove a worker question record and its answer files."""
     identifier = record["id"]
     panel = questions_directory() / (identifier + ".md")
-    if panel.exists():
-        if not close_panel:
-            record["cleanup"] = True
-            write(question_path(identifier), record)
-            answer_path(identifier).unlink(missing_ok=True)
-            panel.with_suffix(".remind").unlink(missing_ok=True)
-            return False
-        try:
-            if open_user_question("close", identifier, timeout=close_timeout) != 0:
-                return False
-        except (OSError, subprocess.SubprocessError):
-            return False
+    if not close_panel and (panel.exists() or record.get("resume_answer")):
+        record["cleanup"] = True
+        write(question_path(identifier), record)
+        answer_path(identifier).unlink(missing_ok=True)
+        panel.with_suffix(".remind").unlink(missing_ok=True)
+        return False
     question_path(identifier).unlink(missing_ok=True)
     answer_path(identifier).unlink(missing_ok=True)
-    directory = questions_directory()
-    for suffix in ("md", "remind", "asker-pane", "answer", "answer.seen", "opening"):
-        (directory / f"{identifier}.{suffix}").unlink(missing_ok=True)
-    for path in directory.glob(f"{identifier}.*.answer.*"):
+    questions = questions_directory()
+    for suffix in (
+        "md",
+        "remind",
+        "asker-pane",
+        "answer",
+        "answer.seen",
+        "opening",
+    ):
+        (questions / f"{identifier}.{suffix}").unlink(missing_ok=True)
+    for path in questions.glob(f"{identifier}.*.answer.*"):
         path.unlink(missing_ok=True)
     return True
 
@@ -297,25 +251,19 @@ def wait_answer(record, timeout, deadline=None):
             with answers_lock(timeout=max(0, deadline - time.monotonic())):
                 path = answer_path(record["id"])
                 if path.exists():
-                    text = path.read_text().strip()
-                    remove_question(record, close_panel=False)
+                    text = read_text(path).strip()
+                    current = read(question_path(record["id"])) or record
+                    remove_question(current, close_panel=False)
                     return text
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    current = read(question_path(record["id"]))
                     remove_question(record, close_panel=False)
                     break
             time.sleep(min(POLL_SECONDS, remaining))
     except TimeoutError:
         pass  # Leave cancellation to bounded retention cleanup when the lock becomes available.
     raise ValueError(f"question {record['id']} timed out after {timeout:g}s")
-
-
-def open_user_question(identifier, path, timeout=None):
-    from watchers import open_question
-
-    return open_question(
-        identifier, path, **({"timeout": timeout} if timeout is not None else {})
-    )
 
 
 def answer(identifier, text, to_user=False):
@@ -331,51 +279,23 @@ def answer(identifier, text, to_user=False):
         if answer_path(identifier).exists():
             raise ValueError("question already answered")
         if to_user:
-            target = questions_directory() / (identifier + ".md")
-            choices = "\n".join(
-                f"{number}\\. " + choice.strip() + "  "
-                for number, choice in enumerate(record["options"].split(","), 1)
-                if choice.strip()
+            raise ValueError(
+                "ask the user in the architect's pane and answer with plain orch-signal answer"
             )
-            atomic_write(
-                target,
-                strip_controls(
-                    f"# Worker question {identifier}\n\n{record['question']}\n\n{choices}"
-                ),
-            )
-            # Use the existing reminder retry mechanism if opening the Q panel fails.
-            from question_remind import write_remind
-
-            write_remind(target, time.time())
-            if open_user_question(identifier, target) in (0, 73):
-                target.with_suffix(".remind").unlink(missing_ok=True)
-        else:
-            if not text or not text.strip():
-                raise ValueError("answer text is required")
-            atomic_write(answer_path(identifier), text)
+        if not text or not text.strip():
+            raise ValueError("answer text is required")
+        publish_answer(record, text)
 
 
-def bridge_user_answer(identifier, text):
-    """Called by the answers watcher while holding its existing answers lock; idempotent on replay."""
-    if not ID.fullmatch(identifier):
-        return
-    record = read(question_path(identifier))
-    if (
-        record
-        and not record.get("cleanup")
-        and record["deadline"] > time.time()
-        and not answer_path(identifier).exists()
-    ):
-        if not asker_alive(record):
-            if not record.get("user_answer_discarded"):
-                record["user_answer_discarded"] = True
-                write(question_path(identifier), record)
-                return f"ANSWERS READFAIL answer discarded: {identifier}: {text} (asker is gone)"
-            return
-        atomic_write(answer_path(identifier), text)
+def publish_answer(record, text):
+    # Retain a receipt even if the CLI consumes its output before the model reads it.
+    if record.get("agent") == "codex":
+        record["resume_answer"] = text
+        write(question_path(record["id"]), record)
+    atomic_write(answer_path(record["id"]), text)
 
 
-def collect(rows, owners, now, snapshot_at=None):
+def collect(rows, owners, now, snapshot_at=None, resume=None):
     """Read and prune only after a successful pane AND owner snapshot; never infer closed from a failed read."""
     if not directory().exists():
         return {}, []
@@ -390,11 +310,12 @@ def collect(rows, owners, now, snapshot_at=None):
         saved = [(path, read(path)) for path in directory().glob("*.json")]
         saved.sort(
             key=lambda item: (
-                item[1].get("cleanup_tried", 0) if item[1] else 0,
+                max(item[1].get("cleanup_tried", 0), item[1].get("resume_tried", 0))
+                if item[1]
+                else 0,
                 item[0].name,
             )
         )
-        cleanup_used = 0
         for path, record in saved:
             if not record:
                 continue
@@ -410,22 +331,26 @@ def collect(rows, owners, now, snapshot_at=None):
             )
             if record["kind"] == "question":
                 answered = answer_path(record["id"]).exists()
+                pending_resume = record.get("resume_answer")
+                if (
+                    pending_resume
+                    and (answered or record.get("cleanup"))
+                    and not closed
+                    and now < record["deadline"]
+                ):
+                    if resume is None or not resume(record):
+                        continue
+                    record.pop("resume_answer")
+                    write(path, record)
                 if (
                     record.get("cleanup")
                     or closed
-                    or now > record["deadline"] + QUESTION_RETAIN_SECONDS
+                    or (now > record["deadline"] + QUESTION_RETAIN_SECONDS)
                 ):
-                    panel = questions_directory() / (record["id"] + ".md")
-                    if panel.exists():
-                        if cleanup_used >= CLEANUP_MAX:
-                            remove_question(record, close_panel=False)
-                            continue
-                        cleanup_used += 1
-                        record.update(cleanup=True, cleanup_tried=now)
-                        write(path, record)
                     remove_question(record)
-                elif not answered and now < record["deadline"]:
-                    events.append(record)
+                else:
+                    if not answered and now < record["deadline"]:
+                        events.append(record)
             elif closed:
                 events.extend(
                     event
@@ -459,7 +384,84 @@ def collect_live(command, now):
         owners = {row["id"]: row.get("owner") for row in work["workspaces"]}
     except discovery.Unavailable:
         rows, owners = None, None
-    return collect(rows, owners, now, snapshot_at)
+        work = {"panes": []}
+
+    resume_used = False
+
+    def resume(record):
+        nonlocal resume_used
+        pane = next((p for p in work["panes"] if p["pane"] == record["pane"]), {})
+        if pane.get("agent") != "codex" or pane.get("status") not in ("idle", "done"):
+            return bool(record.get("cleanup") and pane.get("status") == "working")
+        if resume_used:
+            return False
+        resume_used = True
+        record["resume_tried"] = now
+        write(question_path(record["id"]), record)
+        try:
+            session = idle_codex_session(command, record)
+            if not session:
+                return False
+            message = (
+                f"Answer ready for {record['id']}. Read the running ask session's output "
+                "with write_stdin and empty input, then continue. If you already read "
+                "the answer, ignore this wake-up. If that session is no longer readable "
+                "after a restart, use the recovery answer below instead.\n"
+                f"Recovery answer: {record['resume_answer']}"
+            )
+            queue_wakeup(session, message)
+            return True
+        except discovery.READ_ERRORS as error:
+            print(
+                f"orch-signal: native wake-up failed for {record['id']}: {error}",
+                file=sys.stderr,
+            )
+            return False
+
+    result = collect(rows, owners, now, snapshot_at, resume)
+    if rows is not None and owners is not None and not resume_used:
+        import codex_subagents
+
+        with answers_lock():
+            codex_subagents.poll(
+                work,
+                directory() / "subagent-wakes",
+                lambda pane: idle_codex_session(command, pane),
+                queue_wakeup,
+            )
+    return result
+
+
+def idle_codex_session(command, pane):
+    agent = json.loads(
+        command(
+            discovery.adapter().herdr_bin(),
+            "agent",
+            "get",
+            pane["pane"],
+            timeout=2,
+        )
+    )["result"]["agent"]
+    session = agent.get("agent_session") or {}
+    if (
+        agent.get("pane_id") == pane["pane"]
+        and agent.get("workspace_id") == pane["workspace"]
+        and agent.get("agent_status") in ("idle", "done")
+        and session.get("agent") == "codex"
+    ):
+        return session.get("value")
+    return None
+
+
+def queue_wakeup(session, message):
+    import watcher_runtime as runtime
+
+    argv = ["codex", "queue", "--thread", session, "--message", message]
+    result = runtime.run(argv, timeout=2)
+    if result.returncode:
+        raise subprocess.CalledProcessError(
+            result.returncode, argv, stderr=result.stderr
+        )
 
 
 def suppressed(row, raw):
@@ -479,6 +481,10 @@ def suppressed(row, raw):
         record["kind"] == "heartbeat"
         and 0 <= raw["observed_at"] - record["at"] <= HEARTBEAT_FRESH_SECONDS
     )
+
+
+def event_key(record):
+    return record["id"] + (":" + record["event"] if record.get("event") else "")
 
 
 def event_line(record):
@@ -516,7 +522,11 @@ def main():
     ans = subs.add_parser("answer")
     ans.add_argument("id")
     ans.add_argument("text", nargs="?")
-    ans.add_argument("--to-user", action="store_true")
+    ans.add_argument(
+        "--to-user",
+        action="store_true",
+        help="unsupported for worker questions; ask in the architect's pane instead",
+    )
     subs.add_parser("list")
     args = parser.parse_args()
     try:
@@ -541,7 +551,7 @@ def main():
                 try:
                     with runtime.deadline(args.timeout, "orch-signal ask", soft=True):
                         record = new_question(
-                            identity(recover=True),
+                            identity(),
                             args.question,
                             args.options,
                             args.timeout,
@@ -581,9 +591,19 @@ def main():
         else:
             fields = vars(args).copy()
             fields.pop("action")
-            record_signal(identity(recover=True), args.action, **fields)
+            record_signal(identity(), args.action, **fields)
         return 0
-    except (OSError, ValueError, discovery.Unavailable) as error:
+    except OSError as error:
+        denied = escalation_directory(error)
+        if denied is None:
+            print(f"orch-signal: {error}", file=sys.stderr)
+            return 1
+        print(
+            f"orch-signal: cannot write {denied} (sandbox?); run this command escalated",
+            file=sys.stderr,
+        )
+        return EXIT_UNWRITABLE
+    except (ValueError, discovery.Unavailable) as error:
         print(f"orch-signal: {error}", file=sys.stderr)
         return 1
 

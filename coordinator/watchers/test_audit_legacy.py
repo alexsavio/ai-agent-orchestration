@@ -1161,11 +1161,12 @@ class LegacyTests(IsolatedTestCase):
         (self.base / "rules").write_text(SCAN if rules is None else rules)
         (stubs / "gh").write_text(
             "#!/bin/sh\n"
-            + VIEW
+            + ("" if mode == "meta_fail" else VIEW)
             + {
                 "diff": 'cat "$STUB_DIR/diff"\n',
                 "big": 'if [ "$2" = diff ]; then echo "diff too_large" >&2; exit 1; fi\ncat "$STUB_DIR/files"\n',
                 "fail": 'echo "HTTP 502" >&2\nexit 1\n',
+                "meta_fail": 'echo "HTTP 502" >&2\nexit 1\n',
             }[mode]
         )
         (stubs / "gh").chmod(0o755)
@@ -1191,7 +1192,7 @@ class LegacyTests(IsolatedTestCase):
     def test_cli_uses_the_configured_python(self):
         python = self.base / "python"
         python.write_text(
-            '#!/bin/sh\ncase "$1" in -c) exec python3 "$@" ;; esac\necho configured "$@"\n'
+            '#!/bin/sh\n[ "$1" != -I ] || shift\ncase "$1" in -c) exec python3 -I "$@" ;; esac\necho configured "$@"\n'
         )
         python.chmod(0o755)
         config = self.base / "orchestration.toml"
@@ -1200,9 +1201,10 @@ class LegacyTests(IsolatedTestCase):
         self.assertTrue(result.stdout.startswith("configured "), result.stdout)
 
     def test_cli_failure_exits_nonzero_without_output(self):
-        result = self.cli("7", "owner/product", mode="fail")
-        self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("legacy-scan failed: HTTP 502", result.stderr)
+        for mode in ("fail", "meta_fail"):
+            result = self.cli("7", "owner/product", mode=mode)
+            self.assertEqual((result.returncode, result.stdout), (1, ""), mode)
+            self.assertIn("legacy-scan failed: HTTP 502", result.stderr, mode)
         self.assertEqual(self.cli().returncode, 2)
         with patch.dict(os.environ, ORCH_WATCHERS_PRIMARY_REPO=""):
             self.assertEqual(self.cli("7").returncode, 2)

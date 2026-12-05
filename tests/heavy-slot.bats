@@ -44,6 +44,24 @@ raise SystemExit(result.returncode)
 ' "$@"
 }
 
+refused_and_alive() {
+  [ "$status" -eq 65 ]
+  [[ "$output" == *"refused: $1"*"nothing signalled"* ]]
+  kill -0 "$FAKE_PID"
+}
+
+@test "a chain of symlinks to heavy-slot loads the checkout's library" {
+  ln -s "$HELPER" "$TMP/hop"
+  ln -s "$TMP/hop" "$TMP/heavy-slot"
+  mkdir -p "$TMP/coordinator/watchers"
+  # shellcheck disable=SC2016 # The fake library expands $TEST_ROOT when it runs.
+  echo 'touch "$TEST_ROOT/fake-lib-loaded"' >"$TMP/coordinator/watchers/coord-lib.sh"
+  run "$TMP/heavy-slot" count
+  [ "$status" -eq 0 ]
+  [ "$output" = 0 ]
+  [ ! -e "$TMP/fake-lib-loaded" ]
+}
+
 @test "a missing configuration file keeps the default slot limit" {
   run env -u ORCH_HEAVY_SLOTS_MAX -u ORCH_CONFIG HOME="$TMP" "$HELPER" count
   [ "$status" -eq 0 ]
@@ -380,6 +398,15 @@ install_failing_mv() {
   [[ "$output" == *stale ]]
 }
 
+@test "a pid this process may not signal counts as live" {
+  printf '1\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-other"
+  run "$HELPER" count
+  [ "$status" -eq 0 ]
+  [ "$output" = 1 ]
+  run "$HELPER" list
+  [[ "$output" == *"agent-other pid=1 "*live ]] || false
+}
+
 @test "slot is removed after a normal exit and a failure" {
   run "$HELPER" take agent-normal -- bash -c 'exit 0'
   [ "$status" -eq 0 ]
@@ -475,15 +502,16 @@ raise SystemExit(0 if result.returncode == 130 else 1)
 
 @test "SIGINT terminates an asynchronous child and removes the slot" {
   # shellcheck disable=SC2016,SC2026 # The child shell, not this Bats shell, expands its literal script.
-  run python3 -c '
+  run env ORCH_HEAVY_SLOTS_KILL_GRACE=10 python3 -c '
 import os, signal, subprocess, sys, time
 helper, slot_dir = sys.argv[1:]
+kill_grace, allowance = int(os.environ["ORCH_HEAVY_SLOTS_KILL_GRACE"]), 10
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 slot = os.path.join(slot_dir, "agent-interrupt")
 ready = os.path.join(slot_dir, "agent-interrupt.ready")
 terminated = os.path.join(slot_dir, "agent-interrupt.terminated")
 wrapper = subprocess.Popen([helper, "take", "agent-interrupt", "--", "bash", "-c",
-                            "trap \"printf terminated > \\\"$2\\\"; exit 0\" TERM; printf ready > \"$1\"; while :; do sleep 1; done", "_", ready, terminated])
+                            "trap \"sleep 3; printf terminated > \\\"$2\\\"; exit 0\" TERM; printf ready > \"$1\"; while :; do sleep 1; done", "_", ready, terminated])
 deadline = time.monotonic() + 15
 while time.monotonic() < deadline:
     if (os.path.getsize(slot) if os.path.exists(slot) else 0) and os.path.exists(ready):
@@ -495,7 +523,7 @@ else:
     raise SystemExit("child never became ready")
 child = int(open(slot).read().split()[0])
 os.kill(wrapper.pid, signal.SIGINT)
-deadline = time.monotonic() + 15
+deadline = time.monotonic() + kill_grace + allowance
 try:
     status = wrapper.wait(timeout=max(0, deadline - time.monotonic()))
 except subprocess.TimeoutExpired:
@@ -560,6 +588,7 @@ assert rows["slot:agent-parser"]["alive"]
   wait "$wrapper" 2>/dev/null || true
 }
 
+# bats test_tags=macos
 @test "SIGTERM removes a grandchild with its process group" {
   # shellcheck disable=SC2016 # The child shell expands its literal script.
   "$HELPER" take agent-grandchild -- bash -c 'sleep 30 & printf "%s" "$!" >"$1"; wait' _ "$TMP/grandchild" &
@@ -631,6 +660,7 @@ assert rows["slot:agent-parser"]["alive"]
   wait "$holder" 2>/dev/null || true
 }
 
+# bats test_tags=macos
 @test "cleanup terminates lingering group children" {
   # shellcheck disable=SC2016 # The child shell expands its literal script.
   run "$HELPER" take agent-lingering -- bash -c '
@@ -776,78 +806,102 @@ EVENTS() { printf '%s' "$ORCH_HEAVY_SLOTS_DIR/.events"; }
   [ "$(wc -l <"$(EVENTS)")" -eq 1 ]
 }
 
-# A leftover watcher shows as a process of this test's group with the job name in its command line,
-# or as its sleep $2. The job runs in its own group, so other processes on the machine do not match.
-left_behind() {
-  pgrep -g 0 -f "heavy-slot take $1 " || pgrep -g 0 -x -f "sleep $2"
+# Bats runs tests in parallel inside one process group. A take started through in_own_session leads
+# its own group, so $! is that group's id and pgrep -g "$!" sees only that take and its watcher.
+in_own_session() {
+  # shellcheck disable=SC2016 # Python receives this program literally.
+  exec python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
 }
 
-assert_nothing_left_behind() {
+group_live() {
+  local member
+  for member in $(pgrep -g "$1"); do
+    case $(ps -o stat= -p "$member" 2>/dev/null) in
+      '' | Z*) ;;
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+assert_group_empty() {
   local tries=0
-  while left_behind "$1" "$2" >/dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
-  ! left_behind "$1" "$2"
+  while group_live "$1" && [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+  ! group_live "$1"
+}
+
+wait_for_exit() {
+  local tries=0
+  while kill -0 "$1" 2>/dev/null && [ "$tries" -lt 150 ]; do sleep 0.1; tries=$((tries + 1)); done
+  ! kill -0 "$1" 2>/dev/null
+}
+
+wait_for_group_process() {
+  local group=$1 tries=0
+  shift
+  while ! pgrep -g "$group" "$@" >/dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
+  pgrep -g "$group" "$@" >/dev/null
 }
 
 @test "a short job leaves no long-run watcher or its sleep behind" {
-  ORCH_HEAVY_SLOTS_LONG_RUN=29 run_with_timeout "$HELPER" take agent-wstop-ok -- sleep 1
-  [ "$status" -eq 0 ]
-  assert_nothing_left_behind agent-wstop-ok '2[89]'
+  ORCH_HEAVY_SLOTS_LONG_RUN=29 in_own_session "$HELPER" take agent-wstop-ok -- sleep 1 &
+  pid=$!
+  wait_for_exit "$pid"
+  wait "$pid"
+  assert_group_empty "$pid"
 }
 
 @test "stopping heavy-slot with TERM leaves no long-run watcher or its sleep behind" {
-  ORCH_HEAVY_SLOTS_LONG_RUN=28 "$HELPER" take agent-wstop-term -- sleep 30 &
+  ORCH_HEAVY_SLOTS_LONG_RUN=28 in_own_session "$HELPER" take agent-wstop-term -- sleep 30 &
   pid=$!
   wait_for_file "$ORCH_HEAVY_SLOTS_DIR/agent-wstop-term"
-  tries=0
-  while ! pgrep -g 0 -x -f 'sleep 2[78]' >/dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
-  pgrep -g 0 -x -f 'sleep 2[78]' >/dev/null
+  wait_for_group_process "$pid" -x -f 'sleep [0-9]+'
   kill -TERM "$pid"
   wait "$pid" || true
-  assert_nothing_left_behind agent-wstop-term '2[78]'
+  assert_group_empty "$pid"
 }
 
 # twice_signal <TERM|HUP>: send the signal twice to a take whose job ignores both; the second must not skip cleanup (Bash 3.2 runs it after the first exit).
 twice_signal() {
   local name=agent-twice-$1
   # shellcheck disable=SC2016 # The child Bash expands nothing here.
-  ORCH_HEAVY_SLOTS_LONG_RUN=26 ORCH_HEAVY_SLOTS_KILL_GRACE=3 "$HELPER" take "$name" -- bash -c 'trap "" TERM HUP; sleep 20' &
+  ORCH_HEAVY_SLOTS_LONG_RUN=26 ORCH_HEAVY_SLOTS_KILL_GRACE=3 in_own_session "$HELPER" take "$name" -- bash -c 'trap "" TERM HUP; sleep 20' &
   pid=$!
   wait_for_file "$ORCH_HEAVY_SLOTS_DIR/$name"
-  tries=0
-  while ! pgrep -g 0 -x -f 'sleep 2[56]' >/dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
-  pgrep -g 0 -x -f 'sleep 2[56]' >/dev/null
+  wait_for_group_process "$pid" -x -f 'sleep [0-9]+'
   kill -"$1" "$pid"
   wait_for_file "$(EVENTS)"
   sleep 1
   kill -"$1" "$pid"
   wait "$pid" || true
   [ ! -e "$ORCH_HEAVY_SLOTS_DIR/$name" ]
-  assert_nothing_left_behind "$name" '2[56]'
+  assert_group_empty "$pid"
 }
 
 @test "a second identical TERM while the job is stopping still cleans up the slot and the watcher" {
   twice_signal TERM
 }
 
+# bats test_tags=macos
 @test "a second identical HUP while the job is stopping still cleans up the slot and the watcher" {
   twice_signal HUP
 }
 
 @test "the long-run watcher outlives its RUNLONG line and is gone when the job ends" {
-  ORCH_HEAVY_SLOTS_LONG_RUN=1 "$HELPER" take agent-wstop-fired -- sleep 3 &
+  # shellcheck disable=SC2016 # The child Bash expands $1.
+  ORCH_HEAVY_SLOTS_LONG_RUN=1 in_own_session "$HELPER" take agent-wstop-fired -- bash -c 'until [ -e "$1" ]; do sleep 0.1; done' _ "$TMP/release" &
   pid=$!
   tries=0
   while ! grep -q ' SLOT RUNLONG ' "$(EVENTS)" 2>/dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
   grep -q ' SLOT RUNLONG ' "$(EVENTS)"
   # heavy-slot itself and its watcher both carry the job name.
-  [ "$(pgrep -g 0 -f 'heavy-slot take agent-wstop-fired ' | wc -l)" -ge 2 ]
+  [ "$(pgrep -g "$pid" -f 'heavy-slot take agent-wstop-fired ' | wc -l)" -ge 2 ]
   # After RUNLONG the watcher sleeps 30 s a time instead of spinning.
-  tries=0
-  while ! pgrep -g 0 -x -f 'sleep 30' >/dev/null && [ "$tries" -lt 20 ]; do sleep 0.1; tries=$((tries + 1)); done
-  pgrep -g 0 -x -f 'sleep 30' >/dev/null
+  wait_for_group_process "$pid" -x -f 'sleep 30'
+  : >"$TMP/release"
   wait "$pid"
   [ "$(grep -c ' SLOT RUNLONG ' "$(EVENTS)")" -eq 1 ]
-  assert_nothing_left_behind agent-wstop-fired 30
+  assert_group_empty "$pid"
 }
 
 @test "stopping the long-run watcher prints nothing of its own" {
@@ -954,34 +1008,344 @@ twice_signal() {
 }
 
 @test "a long-run value with a leading zero is read as decimal" {
-  ORCH_HEAVY_SLOTS_LONG_RUN=08 run "$HELPER" take agent-octal -- sleep 10
+  mkdir -p "$TMP/fake-clock"
+  printf '1000\n' >"$TMP/clock"
+  cat >"$TMP/fake-clock/date" <<EOF
+#!/bin/sh
+cat "$TMP/clock"
+EOF
+  cat >"$TMP/fake-clock/sleep" <<EOF
+#!/bin/sh
+case "\$1" in
+  ''|*[!0-9]*) exec /bin/sleep "\$1" ;;
+esac
+printf '%s\n' "\$1" >>"$TMP/sleeps"
+if [ "\$1" -eq 30 ]; then
+  exec /bin/sleep 5
+fi
+now=\$(cat "$TMP/clock")
+printf '%s\n' "\$((now + \$1))" >"$TMP/clock"
+EOF
+  chmod +x "$TMP/fake-clock/date" "$TMP/fake-clock/sleep"
+  # shellcheck disable=SC2016 # The child shell expands its positional argument.
+  PATH="$TMP/fake-clock:$PATH" ORCH_HEAVY_SLOTS_LONG_RUN=08 run "$HELPER" take agent-octal -- /bin/bash -c 'tries=0; while ! grep -q " SLOT RUNLONG" "$1" 2>/dev/null && [ "$tries" -lt 100 ]; do /bin/sleep 0.05; tries=$((tries + 1)); done' _ "$(EVENTS)"
   [ "$status" -eq 0 ]
+  [ "$(head -n 1 "$TMP/sleeps")" = 8 ]
   [ "$(grep -c ' SLOT RUNLONG' "$(EVENTS)")" -eq 1 ]
 }
 
 @test "the long-run watcher sleeps at most 30 seconds at a time" {
-  ORCH_HEAVY_SLOTS_LONG_RUN=1234 "$HELPER" take agent-nap -- sleep 4 &
+  # shellcheck disable=SC2016 # The child Bash expands $1.
+  ORCH_HEAVY_SLOTS_LONG_RUN=1234 in_own_session "$HELPER" take agent-nap -- bash -c 'until [ -e "$1" ]; do sleep 0.1; done' _ "$TMP/release" &
   pid=$!
-  tries=0
-  while ! pgrep -g 0 -x -f 'sleep 30' >/dev/null && [ "$tries" -lt 20 ]; do sleep 0.1; tries=$((tries + 1)); done
-  pgrep -g 0 -x -f 'sleep 30' >/dev/null
-  if pgrep -g 0 -x -f 'sleep 1234'; then false; fi
+  wait_for_group_process "$pid" -x -f 'sleep 30'
+  if pgrep -g "$pid" -x -f 'sleep 1234'; then false; fi
+  : >"$TMP/release"
   wait "$pid"
 }
 
 @test "a second signal while the job is stopping writes no second KILLED line" {
-  # shellcheck disable=SC2016 # The child Bash expands $1.
-  ORCH_HEAVY_SLOTS_KILL_GRACE=30 "$HELPER" take agent-twice -- bash -c 'trap "echo t >>\"\$1\"" TERM; trap "" HUP; while :; do sleep 0.1; done' _ "$TMP/terms" &
-  pid=$!
-  wait_for_file "$ORCH_HEAVY_SLOTS_DIR/agent-twice"
-  child=$(cat "$ORCH_HEAVY_SLOTS_DIR/agent-twice")
-  kill -TERM "$pid"
-  wait_for_file "$(EVENTS)"
-  kill -HUP "$pid"
-  tries=0
-  while [ "$(wc -l <"$TMP/terms" 2>/dev/null || echo 0)" -lt 2 ] && [ "$tries" -lt 200 ]; do sleep 0.05; tries=$((tries + 1)); done
-  [ "$(wc -l <"$TMP/terms")" -ge 2 ]
-  kill -KILL -- "-$child"
-  wait "$pid" || true
+  mkfifo "$TMP/handshake"
+  mkdir "$TMP/bin"
+  cat >"$TMP/bin/mv" <<'EOF'
+#!/bin/sh
+/bin/mv "$@" || exit "$?"
+if [ "$#" -eq 3 ] && [ "$3" = "$ORCH_HEAVY_SLOTS_DIR/agent-twice" ]; then
+  read -r child <"$3" && printf 'published %s\n' "$child" >"$STOP_HANDSHAKE"
+fi
+EOF
+  chmod +x "$TMP/bin/mv"
+  {
+    PATH="$TMP/bin:$PATH" STOP_HANDSHAKE="$TMP/handshake" ORCH_HEAVY_SLOTS_KILL_GRACE=30 \
+      "$HELPER" take agent-twice -- python3 -c '
+import os
+import signal
+import sys
+
+handshake = os.open(sys.argv[1], os.O_WRONLY)
+
+def acknowledge_term(signum, frame):
+    os.write(handshake, b"term\n")
+
+signal.signal(signal.SIGTERM, acknowledge_term)
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+os.write(handshake, f"ready {os.getpid()}\n".encode())
+while True:
+    signal.pause()
+' "$TMP/handshake" 7>&- &
+    pid=$!
+    ready_pid=''
+    published_pid=''
+    for _ in 1 2; do
+      read -r -t 10 message child_pid <&7 || break
+      case "$message" in
+        ready) ready_pid=$child_pid ;;
+        published) published_pid=$child_pid ;;
+      esac
+    done
+
+    if [ -n "$ready_pid" ] && [ "$ready_pid" = "$published_pid" ]; then
+      kill -TERM "$pid"
+      read -r -t 10 first_term <&7 || first_term=
+      if [ "$first_term" = term ]; then
+        kill -HUP "$pid"
+        read -r -t 10 second_term <&7 || second_term=
+      fi
+    fi
+    child=${ready_pid:-$published_pid}
+    if [ -n "$child" ]; then
+      kill -KILL -- "-$child"
+    else
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+    wait "$pid" || true
+  } 7<>"$TMP/handshake"
+  [ -n "$ready_pid" ]
+  [ "$published_pid" = "$ready_pid" ]
+  [ "$first_term" = term ]
+  [ "$second_term" = term ]
   [ "$(grep -c ' SLOT KILLED' "$(EVENTS)")" -eq 1 ]
+}
+
+# start_job <name> <script>: runs a slot job in the background and waits until it can be stopped.
+start_job() {
+  "$HELPER" take "$1" -- bash -c "$2" job "$TMP/ready" >"$TMP/take.log" 2>&1 3>&- &
+  TAKE_PID=$!
+  wait_for_file "$TMP/ready"
+  wait_for_file "$ORCH_HEAVY_SLOTS_DIR/.ids/$1"
+  JOB_PID=$(cat "$ORCH_HEAVY_SLOTS_DIR/$1")
+}
+
+# fake_slot <name>: a slot file for a process of this test that take did not start.
+fake_slot() {
+  sleep 30 3>&- &
+  FAKE_PID=$!
+  printf '%s\n' "$FAKE_PID" >"$ORCH_HEAVY_SLOTS_DIR/$1"
+  mkdir -p "$ORCH_HEAVY_SLOTS_DIR/.ids"
+}
+
+# bats test_tags=macos
+@test "stop ends a slot job with TERM and the take removes the slot" {
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  start_job agent-stop 'echo ready >"$1"; exec sleep 30'
+  run "$HELPER" stop agent-stop
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"sent TERM to pid $JOB_PID (sleep)"* ]]
+  [[ "$output" == *"pid $JOB_PID stopped; slot removed"* ]]
+  [[ "$output" != *KILL* ]]
+  if kill -0 "$JOB_PID" 2>/dev/null; then return 1; fi
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/agent-stop" ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/.ids/agent-stop" ]
+  run wait "$TAKE_PID"
+  [ "$status" -eq 143 ]
+}
+
+@test "stop sends KILL to a job that ignores TERM" {
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  start_job agent-stubborn 'trap "" TERM; echo ready >"$1"; exec sleep 30'
+  run env ORCH_HEAVY_SLOTS_KILL_GRACE=1 "$HELPER" stop agent-stubborn
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"sent KILL to pid $JOB_PID after 1s"* ]]
+  [[ "$output" == *"slot removed"* ]]
+  run wait "$TAKE_PID"
+  [ "$status" -eq 137 ]
+}
+
+@test "stop sends no KILL when the identity record changes during the grace" {
+  export IDS_FILE="$ORCH_HEAVY_SLOTS_DIR/.ids/agent-changed"
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  start_job agent-changed 'trap "echo \"\$\$ changed\" >\"\$IDS_FILE\"" TERM; echo ready >"$1"; while :; do sleep 0.1; done'
+  run env ORCH_HEAVY_SLOTS_KILL_GRACE=3 "$HELPER" stop agent-changed
+  [ "$status" -eq 65 ]
+  [[ "$output" == *"no KILL: the slot no longer matches pid $JOB_PID"* ]]
+  kill -0 "$JOB_PID"
+  kill "$TAKE_PID"
+}
+
+# bats test_tags=macos
+@test "stop refuses a reused pid with another start time" {
+  fake_slot agent-reused
+  read -r start _ < <(python3 -I "$ROOT/lib/process_identity.py" "$FAKE_PID")
+  [ -n "$start" ]
+  last=${start: -1}
+  printf '%s %s%s\n' "$FAKE_PID" "${start%?}" "$(((last + 1) % 10))" >"$ORCH_HEAVY_SLOTS_DIR/.ids/agent-reused"
+  run "$HELPER" stop agent-reused
+  refused_and_alive "pid $FAKE_PID has another start time"
+}
+
+@test "stop refuses a slot with no recorded start time" {
+  fake_slot agent-norecord
+  run "$HELPER" stop agent-norecord
+  refused_and_alive "no start time is recorded"
+}
+
+@test "stop refuses a record made for another pid" {
+  fake_slot agent-otherpid
+  read -r start _ < <(python3 -I "$ROOT/lib/process_identity.py" "$FAKE_PID")
+  [ -n "$start" ]
+  printf '999999 %s\n' "$start" >"$ORCH_HEAVY_SLOTS_DIR/.ids/agent-otherpid"
+  run "$HELPER" stop agent-otherpid
+  refused_and_alive "the start time record is for pid 999999"
+}
+
+@test "stop refuses a stale slot whose pid is not running" {
+  printf '999999\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-stale"
+  run "$HELPER" stop agent-stale
+  [ "$status" -eq 65 ]
+  [[ "$output" == *"refused: pid 999999 is not running; nothing signalled"* ]]
+}
+
+@test "stop refuses an unknown name" {
+  run "$HELPER" stop agent-unknown
+  [ "$status" -eq 64 ]
+  [ "$output" = "heavy-slot: no slot named agent-unknown" ]
+}
+
+@test "stop refuses a name that leaves the slot directory" {
+  : >"$TMP/outside-slot"
+  run "$HELPER" stop ../outside-slot
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"name must be <architect>-<job>"* ]]
+}
+
+# identity_shim: a Python that runs $HOOK on identity read number $HOOK_AT (default 1), then the real one.
+identity_shim() {
+  REAL_PYTHON=$(command -v python3)
+  export REAL_PYTHON
+  cat >"$TMP/identity-python" <<'SH'
+#!/bin/bash
+case "$*" in
+  *process_identity.py*)
+    n=$(($(cat "$TEST_ROOT/identity-reads" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$TEST_ROOT/identity-reads"
+    [ "$n" -ne "${HOOK_AT:-1}" ] || eval "$HOOK" ;;
+esac
+exec "$REAL_PYTHON" "$@"
+SH
+  chmod +x "$TMP/identity-python"
+}
+
+# shellcheck disable=SC2016 # The shim's bash expands this.
+HANG='echo $$ >"$TEST_ROOT/hung"; exec sleep 60'
+
+@test "a hung identity step holds no slot lock and ends with its take" {
+  identity_shim
+  ORCH_PYTHON3="$TMP/identity-python" HOOK="$HANG" "$HELPER" take agent-hung -- sleep 30 >"$TMP/take.log" 2>&1 3>&- &
+  local hung_take=$!
+  wait_for_file "$TMP/hung"
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/.lock" ]
+  run "$HELPER" take agent-other --wait-max 3 -- true
+  [ "$status" -eq 0 ]
+  kill "$hung_take"
+  code=0
+  wait "$hung_take" || code=$?
+  [ "$code" -eq 143 ]
+  if kill -0 "$(cat "$TMP/hung")" 2>/dev/null; then return 1; fi
+}
+
+@test "take gives up on a hung identity step and says the slot cannot be stopped" {
+  identity_shim
+  run env ORCH_PYTHON3="$TMP/identity-python" HOOK="$HANG" "$HELPER" take agent-slow -- bash -c 'sleep 13; exit 7'
+  [ "$status" -eq 7 ]
+  [[ "$output" == *"no start time recorded for pid "*"stop will refuse slot agent-slow"* ]]
+  if kill -0 "$(cat "$TMP/hung")" 2>/dev/null; then return 1; fi
+}
+
+@test "take says nothing about a job that ends before its start time is read" {
+  identity_shim
+  run env ORCH_PYTHON3="$TMP/identity-python" HOOK='sleep 1; exit 1' "$HELPER" take agent-short -- true
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"no start time recorded"* ]]
+}
+
+@test "take renames the slot file into place" {
+  mkdir "$TMP/bin"
+  # shellcheck disable=SC2016 # The helper must receive these expressions literally.
+  printf '%s\n' '#!/bin/sh' 'echo "$3 <- $(cat "$2" 2>/dev/null)" >>"$TEST_ROOT/renames"' 'exec /bin/mv "$@"' >"$TMP/bin/mv"
+  chmod +x "$TMP/bin/mv"
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  run env PATH="$TMP/bin:$PATH" "$HELPER" take agent-atomic -- bash -c 'echo $$ >"$TEST_ROOT/job-pid"'
+  [ "$status" -eq 0 ]
+  grep -qxF "$ORCH_HEAVY_SLOTS_DIR/agent-atomic <- $(cat "$TMP/job-pid")" "$TMP/renames"
+}
+
+@test "stop refuses when the start time cannot be read" {
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  start_job agent-unreadable 'echo ready >"$1"; exec sleep 30'
+  identity_shim
+  run env ORCH_PYTHON3="$TMP/identity-python" HOOK='exit 1' "$HELPER" stop agent-unreadable
+  [ "$status" -eq 65 ]
+  [[ "$output" == *"refused: cannot read the start time of pid $JOB_PID; nothing signalled"* ]]
+  kill -0 "$JOB_PID"
+  kill "$TAKE_PID"
+}
+
+@test "stop refuses a pid it cannot signal" {
+  fake_slot agent-nosignal
+  read -r start _ < <(python3 -I "$ROOT/lib/process_identity.py" "$FAKE_PID")
+  printf '%s %s\n' "$FAKE_PID" "$start" >"$ORCH_HEAVY_SLOTS_DIR/.ids/agent-nosignal"
+  # shellcheck disable=SC2317,SC2329 # heavy-slot calls the exported function.
+  kill() { [ "$1" != -TERM ] || return 1; builtin kill "$@"; }
+  export -f kill
+  run "$HELPER" stop agent-nosignal
+  unset -f kill
+  refused_and_alive "cannot signal pid $FAKE_PID"
+}
+
+@test "stop reports a job that ends before TERM as stopped" {
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  start_job agent-early 'echo ready >"$1"; exec sleep 30'
+  # shellcheck disable=SC2317,SC2329 # heavy-slot calls the exported function.
+  kill() {
+    [ "$1" = -TERM ] || { builtin kill "$@"; return; }
+    builtin kill -KILL "$2"
+    while builtin kill -0 "$2" 2>/dev/null; do sleep 0.05; done
+    return 1
+  }
+  export -f kill
+  run "$HELPER" stop agent-early
+  unset -f kill
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"pid $JOB_PID ended before TERM"* ]]
+  [[ "$output" == *"pid $JOB_PID stopped; slot removed"* ]]
+}
+
+@test "stop reports a job that ends before the KILL check as stopped" {
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  start_job agent-late 'trap "" TERM; echo ready >"$1"; exec sleep 30'
+  identity_shim
+  export JOB_PID
+  # shellcheck disable=SC2016 # The shim's bash expands this.
+  run env ORCH_PYTHON3="$TMP/identity-python" ORCH_HEAVY_SLOTS_KILL_GRACE=1 HOOK_AT=2 \
+    HOOK='kill -KILL "$JOB_PID"; while [ -e "$ORCH_HEAVY_SLOTS_DIR/agent-late" ]; do sleep 0.05; done' "$HELPER" stop agent-late
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/identity-reads")" -eq 2 ]
+  [[ "$output" == *"pid $JOB_PID stopped; slot removed"* ]]
+  [[ "$output" != *"sent KILL"* ]]
+  [[ "$output" != *"no KILL"* ]]
+}
+
+@test "stop sends no KILL when the slot moves to another recorded pid" {
+  fake_slot agent-moved
+  rm "$ORCH_HEAVY_SLOTS_DIR/agent-moved"
+  read -r OTHER_START _ < <(python3 -I "$ROOT/lib/process_identity.py" "$FAKE_PID")
+  export FAKE_PID OTHER_START
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  start_job agent-moved 'trap "echo \$FAKE_PID >\$ORCH_HEAVY_SLOTS_DIR/agent-moved; echo \$FAKE_PID \$OTHER_START >\$ORCH_HEAVY_SLOTS_DIR/.ids/agent-moved" TERM; echo ready >"$1"; while :; do sleep 0.1; done'
+  run env ORCH_HEAVY_SLOTS_KILL_GRACE=3 "$HELPER" stop agent-moved
+  [ "$status" -eq 65 ]
+  [[ "$output" == *"no KILL: the slot no longer matches pid $JOB_PID"* ]]
+  kill -0 "$JOB_PID"
+  kill -0 "$FAKE_PID"
+  kill "$TAKE_PID"
+}
+
+@test "stop exits 1 when the slot file still holds the ended pid" {
+  # shellcheck disable=SC2016 # The job's bash expands these.
+  start_job agent-orphan 'echo ready >"$1"; exec sleep 30'
+  kill -KILL "$TAKE_PID"
+  wait "$TAKE_PID" || true
+  run env ORCH_HEAVY_SLOTS_KILL_GRACE=2 "$HELPER" stop agent-orphan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"slot file still holds pid $JOB_PID"* ]]
 }

@@ -27,6 +27,7 @@ load test_helper
   done
 }
 
+# bats test_tags=macos
 @test "mutant direct service calls in installer adapters only change stub logs" {
   for adapter in macos linux; do
     printf '\nlaunchctl bootout gui/123/orch.fixture\nsystemctl --user stop fixture.service\n' >>"$SRC/lib/platform/$adapter.sh"

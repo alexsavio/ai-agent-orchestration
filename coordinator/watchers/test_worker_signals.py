@@ -3,8 +3,6 @@ import importlib.util
 import io
 import json
 import os
-import re
-import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -41,18 +39,40 @@ class SignalTests(IsolatedTestCase):
         adapter = patch.object(s.discovery, "open_work", return_value=self.work)
         adapter.start()
         self.addCleanup(adapter.stop)
-        opener = patch.object(s, "open_user_question", return_value=0)
-        self.opener = opener.start()
-        self.addCleanup(opener.stop)
+        caller = patch.object(
+            s.discovery.adapter(),
+            "caller_pane",
+            side_effect=lambda command, panes: next(
+                (
+                    row
+                    for row in panes
+                    if row["pane"] == os.environ.get("HERDR_PANE_ID")
+                ),
+                panes[0],
+            ),
+        )
+        caller.start()
+        self.addCleanup(caller.stop)
 
     def record(self, **kw):
         return s.new_question(s.identity(), "Which?", "a,b", **kw)
 
-    def git_repo(self, name):
-        path = self.base / name
-        path.mkdir()
-        subprocess.run(["git", "init", "-q", path], check=True)
-        return path
+    def test_live_but_wrong_inherited_pane_cannot_steal_completion(self):
+        self.work["workspaces"].append(dict(id="other", owner="other-owner"))
+        self.work["panes"].append(dict(pane="other-pane", workspace="other"))
+        with (
+            patch.dict(
+                os.environ, HERDR_PANE_ID="other-pane", HERDR_WORKSPACE_ID="other"
+            ),
+            patch.object(
+                s.discovery.adapter(), "caller_pane", return_value=self.work["panes"][0]
+            ),
+        ):
+            record = s.record_signal(s.identity(), "done", outcome="succeeded")
+        self.assertEqual(record["pane"], "pane:1")
+        self.assertEqual(record["workspace"], "worker")
+        self.assertEqual(record["owner"], "owner")
+        self.assertFalse(s.pane_path("other-pane").exists())
 
     def test_pending_bound(self):
         self.record(timeout=60)
@@ -98,6 +118,176 @@ class SignalTests(IsolatedTestCase):
         self.assertFalse(s.question_path(q["id"]).exists())
         self.assertFalse(s.answer_path(q["id"]).exists())
 
+    def test_to_user_tells_the_architect_to_ask_in_its_own_pane(self):
+        q = self.record(timeout=60)
+        with (
+            patch.dict(
+                os.environ, HERDR_WORKSPACE_ID="owner", HERDR_PANE_ID="architect"
+            ),
+            self.assertRaisesRegex(
+                ValueError,
+                "ask the user in the architect's pane and answer with plain orch-signal answer",
+            ),
+        ):
+            s.answer(q["id"], None, to_user=True)
+        self.assertFalse((s.questions_directory() / (q["id"] + ".md")).exists())
+
+    def answered_codex_question(self):
+        self.work["panes"][0].update(agent="codex", status="idle")
+        q = s.new_question(s.identity(), "Which?", "a,b", 60)
+        with patch.dict(os.environ, HERDR_PANE_ID="architect"):
+            s.answer(q["id"], "a")
+        return q
+
+    def native_command(self, *args, **kwargs):
+        if args[1:3] == ("agent", "get"):
+            return json.dumps(
+                dict(
+                    result=dict(
+                        agent=dict(
+                            pane_id="pane:1",
+                            workspace_id="worker",
+                            agent="codex",
+                            agent_status=self.work["panes"][0]["status"],
+                            agent_session=dict(agent="codex", value="live-session"),
+                        )
+                    )
+                )
+            )
+        self.fail(f"unexpected command: {args}")
+
+    def test_idle_codex_wakes_once_after_waiter_consumes_answer(self):
+        q = self.answered_codex_question()
+        self.assertEqual(s.wait_answer(q, 60), "a")
+        with (
+            patch.object(w, "command", side_effect=self.native_command) as command,
+            patch.object(s, "queue_wakeup") as queue,
+        ):
+            s.collect_live(command, s.time.time())
+            s.collect_live(command, s.time.time())
+        queue.assert_called_once()
+        self.assertIn(q["id"], queue.call_args.args[1])
+        self.assertIn("write_stdin", queue.call_args.args[1])
+        self.assertFalse(s.question_path(q["id"]).exists())
+
+    def test_working_codex_does_not_receive_wakeup(self):
+        q = self.answered_codex_question()
+        self.work["panes"][0]["status"] = "working"
+        self.assertEqual(s.wait_answer(q, 60), "a")
+        with (
+            patch.object(w, "command", side_effect=self.native_command) as command,
+            patch.object(s, "queue_wakeup") as queue,
+        ):
+            s.collect_live(command, s.time.time())
+        command.assert_not_called()
+        queue.assert_not_called()
+
+    def test_restarted_codex_gets_answer_recovery_on_live_native_session(self):
+        q = self.answered_codex_question()
+        q = s.read(s.question_path(q["id"]))
+        q["asker_pid"] = 99999999
+        s.write(s.question_path(q["id"]), q)
+        with (
+            patch.object(w, "command", side_effect=self.native_command) as command,
+            patch.object(s, "queue_wakeup") as queue,
+        ):
+            s.collect_live(command, s.time.time())
+        queue.assert_called_once()
+        self.assertEqual(queue.call_args.args[0], "live-session")
+        self.assertIn("no longer readable", queue.call_args.args[1])
+        self.assertTrue(queue.call_args.args[1].endswith("Recovery answer: a"))
+        self.assertEqual(s.wait_answer(q, 60), "a")
+
+    def test_native_failure_retains_receipt_for_retry(self):
+        q = self.answered_codex_question()
+        self.assertEqual(s.wait_answer(q, 60), "a")
+        with (
+            patch.object(w, "command", side_effect=self.native_command) as command,
+            patch.object(
+                s, "queue_wakeup", side_effect=[OSError("offline"), None]
+            ) as queue,
+            patch("sys.stderr", new_callable=io.StringIO) as stderr,
+        ):
+            s.collect_live(command, s.time.time())
+            self.assertIn("native wake-up failed", stderr.getvalue())
+            self.assertTrue(s.question_path(q["id"]).exists())
+            s.collect_live(command, s.time.time())
+            s.collect_live(command, s.time.time())
+        self.assertEqual(queue.call_count, 2)
+        self.assertFalse(s.question_path(q["id"]).exists())
+
+    def test_unverified_or_changed_native_session_is_not_queued(self):
+        self.answered_codex_question()
+        for change in (
+            dict(workspace_id="other"),
+            dict(agent_status="working"),
+            dict(agent_session=dict(agent="claude", value="other")),
+            dict(agent_session={}),
+        ):
+            reply = json.loads(self.native_command("herdr", "agent", "get"))
+            reply["result"]["agent"].update(change)
+            with (
+                patch.object(w, "command", return_value=json.dumps(reply)) as command,
+                patch.object(s, "queue_wakeup") as queue,
+            ):
+                s.collect_live(command, s.time.time())
+            queue.assert_not_called()
+
+    def test_expired_consumed_receipt_is_pruned_without_wakeup(self):
+        q = self.answered_codex_question()
+        self.assertEqual(s.wait_answer(q, 60), "a")
+        with patch.object(s, "queue_wakeup") as queue:
+            s.collect_live(w.command, q["deadline"] + 1)
+        queue.assert_not_called()
+        self.assertFalse(s.question_path(q["id"]).exists())
+
+    def test_native_queue_accepts_success_without_stdout(self):
+        import subprocess
+
+        import watcher_runtime as runtime
+
+        with patch.object(
+            runtime, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+        ) as run:
+            s.queue_wakeup("live-session", "resume")
+        self.assertEqual(
+            run.call_args.args[0],
+            ["codex", "queue", "--thread", "live-session", "--message", "resume"],
+        )
+
+    def test_delayed_answer_survives_tool_wait_yield_with_default_timeout(self):
+        import subprocess
+        import sys
+        import time
+
+        code = 'import worker_signals as s; s.identity=lambda:dict(pane="pane:1",workspace="worker",owner="owner"); raise SystemExit(s.main())'
+        process = subprocess.Popen(
+            [sys.executable, "-c", code, "ask", "--question", "Which?"],
+            cwd=Path(s.__file__).parent,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline = time.monotonic() + 5
+            paths = []
+            while not paths and time.monotonic() < deadline:
+                paths = list(s.directory().glob("signal-*.json"))
+                time.sleep(0.01)
+            self.assertTrue(paths)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.communicate(timeout=0.05)
+            self.assertIsNone(process.poll())
+            with patch.dict(os.environ, HERDR_PANE_ID="architect"):
+                s.answer(paths[0].stem, "delayed answer")
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(stdout, b"delayed answer\n")
+            self.assertEqual(stderr, b"")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.communicate(timeout=5)
+
     def test_foreign_answer_refused(self):
         q = self.record(timeout=60)
         with self.assertRaisesRegex(ValueError, "owner architect"):
@@ -112,85 +302,6 @@ class SignalTests(IsolatedTestCase):
             s.answer(q["id"], "a")
             with self.assertRaisesRegex(ValueError, "already answered"):
                 s.answer(q["id"], "b")
-
-    def test_escalation_and_answers_watcher_bridge(self):
-        q = self.record(timeout=60)
-        with (
-            patch.dict(
-                os.environ, HERDR_WORKSPACE_ID="owner", HERDR_PANE_ID="architect"
-            ),
-            patch.object(s, "open_user_question", return_value=0),
-        ):
-            s.answer(q["id"], None, to_user=True)
-        directory = s.questions_directory()
-        self.assertTrue((directory / (q["id"] + ".md")).exists())
-        (directory / (q["id"] + ".answer")).write_text("b")
-        raw = w.collect_answers(None)
-        w.acknowledge_answers(raw)
-        import subprocess
-
-        self.opener.side_effect = subprocess.TimeoutExpired("close question", 10)
-        self.assertEqual(s.wait_answer(q, 0.01), "b")
-        self.opener.assert_not_called()
-        self.assertTrue(s.read(s.question_path(q["id"]))["cleanup"])
-        s.collect(None, None, s.time.time())
-        self.assertTrue(s.question_path(q["id"]).exists())
-        self.opener.side_effect = None
-        self.opener.return_value = 1
-        s.collect(None, None, s.time.time())
-        self.assertTrue(s.question_path(q["id"]).exists())
-        self.opener.return_value = 0
-        s.collect(None, None, s.time.time())
-        self.assertFalse((directory / (q["id"] + ".md")).exists())
-        self.assertFalse(s.question_path(q["id"]).exists())
-
-    def test_user_escalation_strips_controls_from_question_and_choices(self):
-        controls = "".join(
-            chr(n) for n in (*range(9), *range(11, 32), *range(127, 160))
-        )
-        q = s.new_question(
-            s.identity(),
-            "Safe" + controls + " question\n\tcontext",
-            "Y" + controls + "es,No",
-            60,
-        )
-        with patch.dict(
-            os.environ, HERDR_WORKSPACE_ID="owner", HERDR_PANE_ID="architect"
-        ):
-            s.answer(q["id"], None, to_user=True)
-        text = (s.questions_directory() / (q["id"] + ".md")).read_text()
-        self.assertEqual(
-            text,
-            f"# Worker question {q['id']}\n\nSafe question\n\tcontext\n\n1\\. Yes  \n2\\. No\n",
-        )
-
-    def test_worker_question_keeps_sparse_display_ids_and_numeric_answers(self):
-        q = s.new_question(s.identity(), "Pick?", "A,,C", 60)
-        with patch.dict(
-            os.environ, HERDR_WORKSPACE_ID="owner", HERDR_PANE_ID="architect"
-        ):
-            s.answer(q["id"], None, to_user=True)
-        question = s.questions_directory() / (q["id"] + ".md")
-        self.assertIn("1\\. A  \n3\\. C", question.read_text())
-        spec = importlib.util.spec_from_file_location(
-            "worker_question_pane", w.ROOT.parent / "question-pane.py"
-        )
-        panel_module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(panel_module)
-        out = io.StringIO()
-        panel = panel_module.Panel(question, out)
-        with patch.object(panel_module.sys, "stderr", new_callable=io.StringIO):
-            panel.press("3")
-        self.assertEqual(question.with_suffix(".answer").read_text().strip(), "3")
-        executable = panel_module.shutil.which("mdcat") or "/opt/homebrew/bin/mdcat"
-        if os.access(executable, os.X_OK):
-            rendered = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", out.getvalue())
-            lines = [line.strip() for line in rendered.splitlines()]
-            self.assertIn("1. A", lines)
-            self.assertIn("3. C", lines)
-        raw = w.collect_answers(None)
-        w.acknowledge_answers(raw)
-        self.assertEqual(s.wait_answer(q, 0.01), "3")
 
     def test_heartbeat_rate_and_done_dedupe(self):
         ident = s.identity()
@@ -313,208 +424,66 @@ class SignalTests(IsolatedTestCase):
         self.assertIn("question=Which?", "\n".join(events))
         self.assertEqual(w.reduce_workers(after, raw)[1], [])
 
+    def test_question_push_has_complete_payload_and_concrete_answer_command(self):
+        import alert_policy
+
+        q = self.record(timeout=60)
+        signals, records = s.collect(
+            [dict(pane_id="pane:1", workspace_id="worker")],
+            {"worker": "owner"},
+            q["at"],
+        )
+        _, events = w.reduce_workers(
+            None,
+            dict(
+                result=dict(agents=[]),
+                worker_signals=signals,
+                signal_events=records,
+            ),
+        )
+        notices = alert_policy.apply({}, [dict(mode="workers", events=events)], q["at"])
+        spec = importlib.util.spec_from_file_location(
+            "push_inbox", w.ROOT / "notify-inbox.py"
+        )
+        inbox = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(inbox)
+        routed = inbox.native_messages(
+            argparse.Namespace(bindings_dir=self.base, binding=None),
+            ["stamp " + line for line in notices],
+            False,
+            [],
+        )
+        self.assertEqual(len(routed), 1)
+        self.assertEqual(routed[0][0], str(self.base / "architect-owner.json"))
+        for value in (
+            "pane:1",
+            "Which?",
+            "options=a,b",
+            q["id"],
+            f"orch-signal answer {q['id']} <text>",
+        ):
+            self.assertIn(value, routed[0][1])
+
     def test_invalid_id_cannot_escape_directory(self):
         with self.assertRaises(ValueError):
             s.question_path("../other")
 
-    def test_identity_requires_environment_and_owner(self):
-        with patch.dict(os.environ, HERDR_PANE_ID=""):
-            with self.assertRaises(ValueError):
-                s.worker_identity(s.identity())
+    def test_identity_uses_verified_workspace_and_requires_owner(self):
+        with patch.dict(os.environ, HERDR_PANE_ID="", HERDR_WORKSPACE_ID=""):
+            self.assertEqual(
+                s.identity(), dict(pane="pane:1", workspace="worker", owner="owner")
+            )
         self.work["workspaces"][0]["owner"] = None
         with self.assertRaises(ValueError):
             s.worker_identity(s.identity())
 
-    def test_identity_recovers_a_missing_stale_pane_from_its_worktree(self):
-        worktree = self.git_repo("worker")
-        pane_cwd = worktree / "lib"
-        caller_cwd = worktree / "app/models"
-        pane_cwd.mkdir(parents=True)
-        caller_cwd.mkdir(parents=True)
-        self.work["panes"] = [
-            dict(
-                pane="live-pane",
-                workspace="worker",
-                cwd=str(pane_cwd),
-                agent="codex",
-            ),
-            dict(pane="architect", workspace="owner", cwd=str(self.git_repo("owner"))),
-        ]
-        with (
-            patch.dict(
-                os.environ,
-                HERDR_PANE_ID="stale-pane",
-                HERDR_WORKSPACE_ID="stale-workspace",
-            ),
-            patch.object(s.os, "getcwd", return_value=str(caller_cwd)),
+    def test_identity_fails_closed_when_process_cannot_be_verified(self):
+        with patch.object(
+            s.discovery.adapter(), "caller_pane", side_effect=ValueError("unverified")
         ):
-            self.assertEqual(
-                s.identity(recover=True),
-                dict(
-                    pane="live-pane",
-                    workspace="worker",
-                    owner="owner",
-                    recovered_from="stale-pane",
-                ),
-            )
-
-    def test_identity_does_not_recover_a_present_pane_in_another_workspace(self):
-        root = self.git_repo("worker")
-        self.work["panes"] = [
-            dict(pane="pane:1", workspace="worker", cwd=str(root), agent="codex"),
-            dict(pane="architect", workspace="owner", cwd=str(self.git_repo("owner"))),
-        ]
-        with (
-            patch.dict(os.environ, HERDR_WORKSPACE_ID="owner"),
-            patch.object(s.os, "getcwd", return_value=str(root)),
-        ):
-            with self.assertRaisesRegex(
-                ValueError,
-                "pane='pane:1' is in workspace='worker'.*socket=.*panes=2",
-            ):
-                s.identity(recover=True)
-
-    def test_identity_does_not_recover_a_non_codex_worktree_match(self):
-        self.work["panes"] = [
-            dict(pane="live-pane", workspace="worker", cwd="/worktree", agent="claude"),
-        ]
-        with (
-            patch.dict(
-                os.environ,
-                HERDR_PANE_ID="stale-pane",
-                HERDR_WORKSPACE_ID="stale-workspace",
-            ),
-            patch.object(s.os, "getcwd", return_value="/worktree/subdirectory"),
-            patch.object(s, "worktree_of", return_value="/worktree"),
-        ):
-            with self.assertRaisesRegex(ValueError, "worktree_matches=1"):
-                s.identity(recover=True)
-
-    def test_identity_reports_ambiguous_stale_pane_recovery(self):
-        self.work["panes"] = [
-            dict(pane="one", workspace="worker", cwd="/worktree", agent="codex"),
-            dict(pane="two", workspace="owner", cwd="/worktree", agent="codex"),
-        ]
-        with (
-            patch.dict(
-                os.environ,
-                HERDR_PANE_ID="stale-pane",
-                HERDR_WORKSPACE_ID="stale-workspace",
-                HERDR_SOCKET_PATH="/socket",
-            ),
-            patch.object(s.os, "getcwd", return_value="/worktree"),
-            patch.object(s, "worktree_of", return_value="/worktree"),
-        ):
-            with self.assertRaisesRegex(
-                ValueError,
-                "pane='stale-pane'.*workspace='stale-workspace'.*socket='/socket'.*panes=2.*worktree_matches=2",
-            ):
-                s.identity(recover=True)
-
-    def test_identity_does_not_recover_a_codex_pane_in_another_worktree(self):
-        caller, other = self.git_repo("caller"), self.git_repo("other")
-        self.work["panes"] = [
-            dict(pane="live-pane", workspace="worker", cwd=str(other), agent="codex"),
-        ]
-        with (
-            patch.dict(
-                os.environ,
-                HERDR_PANE_ID="stale-pane",
-                HERDR_WORKSPACE_ID="stale-workspace",
-            ),
-            patch.object(s.os, "getcwd", return_value=str(caller)),
-        ):
-            with self.assertRaisesRegex(ValueError, "worktree_matches=0"):
-                s.identity(recover=True)
-
-    def test_identity_does_not_recover_when_caller_or_pane_is_not_in_git(self):
-        caller, pane = self.base / "caller", self.base / "pane"
-        caller.mkdir()
-        pane.mkdir()
-        self.work["panes"] = [
-            dict(pane="live-pane", workspace="worker", cwd=str(pane), agent="codex"),
-        ]
-        with (
-            patch.dict(
-                os.environ,
-                HERDR_PANE_ID="stale-pane",
-                HERDR_WORKSPACE_ID="stale-workspace",
-            ),
-            patch.object(s.os, "getcwd", return_value=str(caller)),
-        ):
-            with self.assertRaisesRegex(
-                ValueError, "worktree=None.*worktree_matches=0"
-            ):
-                s.identity(recover=True)
-
-    def test_identity_does_not_recover_from_a_workspace_repo_root(self):
-        root = self.git_repo("main-clone")
-        self.work["workspaces"][0]["repo_root"] = str(root)
-        self.work["panes"] = [
-            dict(pane="live-pane", workspace="worker", cwd=str(root), agent="codex"),
-        ]
-        with (
-            patch.dict(
-                os.environ,
-                HERDR_PANE_ID="stale-pane",
-                HERDR_WORKSPACE_ID="stale-workspace",
-            ),
-            patch.object(s.os, "getcwd", return_value=str(root)),
-        ):
-            with self.assertRaisesRegex(
-                ValueError, "worktree is a workspace repo_root"
-            ):
-                s.identity(recover=True)
-
-    def test_worktree_of_times_out_and_ignores_git_environment(self):
-        timeout = subprocess.TimeoutExpired(["git"], 5)
-        with (
-            patch.dict(os.environ, GIT_DIR="/wrong", GIT_WORK_TREE="/wrong"),
-            patch.object(s.subprocess, "run", side_effect=timeout) as run,
-        ):
-            self.assertIsNone(s.worktree_of("/repo"))
-        self.assertEqual(run.call_args.kwargs["timeout"], 5)
-        self.assertFalse(
-            any(key.startswith("GIT_") for key in run.call_args.kwargs["env"])
-        )
-
-    def test_worktree_of_propagates_the_worker_deadline(self):
-        with patch.object(s.subprocess, "run", side_effect=TimeoutError("deadline")):
-            with self.assertRaisesRegex(TimeoutError, "deadline"):
-                s.worktree_of("/repo")
-
-    def test_strict_identity_does_not_recover_stale_panes(self):
-        root = self.git_repo("worker")
-        self.work["panes"] = [
-            dict(pane="live-pane", workspace="worker", cwd=str(root), agent="codex"),
-        ]
-        with (
-            patch.dict(
-                os.environ,
-                HERDR_PANE_ID="stale-pane",
-                HERDR_WORKSPACE_ID="stale-workspace",
-            ),
-            patch.object(s.os, "getcwd", return_value=str(root)),
-        ):
-            with self.assertRaisesRegex(ValueError, "pane='stale-pane' is not live"):
-                s.identity()
-
-    def test_answer_does_not_recover_a_stale_codex_pane(self):
-        question = self.record(timeout=60)
-        root = self.git_repo("architect")
-        self.work["panes"] = [
-            dict(pane="live-pane", workspace="owner", cwd=str(root), agent="codex"),
-        ]
-        with (
-            patch.dict(
-                os.environ,
-                HERDR_PANE_ID="stale-pane",
-                HERDR_WORKSPACE_ID="stale-workspace",
-            ),
-            patch.object(s.os, "getcwd", return_value=str(root)),
-        ):
-            with self.assertRaisesRegex(ValueError, "caller pane does not belong"):
-                s.answer(question["id"], "a")
+            with self.assertRaisesRegex(s.discovery.Unavailable, "unverified"):
+                s.record_signal(s.identity(), "heartbeat")
+        self.assertFalse(s.directory().exists())
 
     def test_completion_backlog_bound_and_expiry(self):
         ident = s.identity()
@@ -539,6 +508,15 @@ class SignalTests(IsolatedTestCase):
         rows = [dict(pane_id="pane:1", workspace_id="worker")]
         s.collect(rows, {"worker": "owner"}, q["deadline"] + 3601)
         self.assertFalse(s.question_path(q["id"]).exists())
+
+    def test_expired_question_removes_a_leftover_panel_file(self):
+        q = self.record(timeout=1)
+        panel = s.questions_directory() / (q["id"] + ".md")
+        panel.write_text("Old panel")
+        rows = [dict(pane_id="pane:1", workspace_id="worker")]
+        s.collect(rows, {"worker": "owner"}, q["deadline"] + 3601)
+        self.assertFalse(s.question_path(q["id"]).exists())
+        self.assertFalse(panel.exists())
 
     def test_full_signal_payload_survives_policy(self):
         import alert_policy
@@ -675,7 +653,6 @@ class SignalTests(IsolatedTestCase):
         with patch.object(s.time, "time", return_value=q["deadline"] + 1):
             with self.assertRaisesRegex(ValueError, "cleanup"):
                 self.record(timeout=0.01)
-        self.opener.assert_not_called()
         self.assertTrue(s.read(s.question_path(q["id"]))["cleanup"])
 
     def test_question_cleanup_backlog_global_bound(self):
@@ -727,25 +704,6 @@ class SignalTests(IsolatedTestCase):
         self.assertTrue(any("pane:2 blocked" in line for line in lines))
         again = inbox.reader.read_once(self.base, cursor, 102, 900, ["workers"])
         self.assertIsNone(again)
-
-    def test_panel_cleanup_budget_rotates_failed_retries(self):
-        records = []
-        for number in range(3):
-            ident = dict(s.identity(), pane=f"pane:{number}")
-            record = s.new_question(ident, "Which?", "", 60)
-            (s.questions_directory() / (record["id"] + ".md")).write_text("Question")
-            record["cleanup"] = True
-            s.write(s.question_path(record["id"]), record)
-            records.append(record)
-        self.opener.return_value = 1
-        s.collect(None, None, 100)
-        self.assertEqual(self.opener.call_count, 1)
-        first = self.opener.call_args.args[1]
-        self.assertEqual(self.opener.call_args.kwargs["timeout"], 2)
-        s.collect(None, None, 101)
-        self.assertEqual(self.opener.call_count, 2)
-        self.assertNotEqual(self.opener.call_args.args[1], first)
-        self.assertEqual(len(list(s.directory().glob("signal-*.json"))), 3)
 
     def test_heartbeat_published_during_snapshot_is_fresh(self):
         clock = [100]
@@ -960,6 +918,8 @@ class SignalTests(IsolatedTestCase):
             text = (root / relative).read_text()
             self.assertIn("run_in_background", text)
             self.assertIn("above `--timeout`", text)
+            self.assertIn("`write_stdin`", text)
+            self.assertIn("never end the turn while it runs", text)
         skill = (root / "skills/architect/SKILL.md").read_text()
         self.assertIn("SLOT: go", skill)
         self.assertIn("may not answer", skill)
@@ -1044,7 +1004,6 @@ class SignalTests(IsolatedTestCase):
                 with self.assertRaisesRegex(ValueError, "asker is gone"):
                     s.answer(record["id"], "answer", to_user=to_user)
         self.assertFalse(s.answer_path(record["id"]).exists())
-        self.opener.assert_not_called()
 
     def test_background_done_transition_restores_waiting_after_resumed_work(self):
         record = s.record_signal(s.identity(), "done", outcome="succeeded")
@@ -1077,31 +1036,3 @@ class SignalTests(IsolatedTestCase):
             before, lines = w.reduce_workers(before, raw)
             events += lines
         self.assertTrue(any("WORKER WAITING" in line for line in events))
-
-    def test_escalated_user_answer_to_dead_asker_is_discarded_with_one_notice(self):
-        record = self.record(timeout=60)
-        with patch.dict(
-            os.environ, HERDR_WORKSPACE_ID="owner", HERDR_PANE_ID="architect"
-        ):
-            s.answer(record["id"], None, to_user=True)
-        record["asker_pid"] = 999999999
-        s.write(s.question_path(record["id"]), record)
-        (s.questions_directory() / (record["id"] + ".answer")).write_text("user choice")
-        state = self.base / "watcher-state"
-        result = json.loads(w.cycle(state, "answers", w.collect_answers))
-        self.assertFalse(s.answer_path(record["id"]).exists())
-        notices = [
-            line
-            for line in result["events"]
-            if "ANSWERS READFAIL" in line and "discarded" in line
-        ]
-        self.assertEqual(len(notices), 1)
-        self.assertIn(record["id"], notices[0])
-        self.assertIn("asker is gone", notices[0])
-        self.assertIn("user choice", notices[0])
-        repeated = json.loads(
-            w.cycle(state, "answers", w.collect_answers) or '{"events": []}'
-        )
-        self.assertFalse(any("discarded" in line for line in repeated["events"]))
-        self.assertIsNone(s.bridge_user_answer(record["id"], "user choice"))
-        self.assertFalse(s.answer_path(record["id"]).exists())
