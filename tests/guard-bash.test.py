@@ -4134,7 +4134,7 @@ pkill -f vite
     t4_cases = []
     for number, (command, kills) in enumerate(t4_rows):
         case_root = r2 / f"t4_{number}"
-        for folder in ("sub/sub", "a/b", "b"):
+        for folder in ("sub/sub", "a/b"):
             (case_root / folder).mkdir(parents=True)
         for spot in (
             "x.sh",
@@ -4142,7 +4142,6 @@ pkill -f vite
             "sub/sub/x.sh",
             "a/x.sh",
             "a/b/x.sh",
-            "b/x.sh",
             "a.sh",
         ):
             (case_root / spot).write_text(
@@ -4192,7 +4191,7 @@ pkill -f vite
         ),
         ("cd & then cd .. in a pipe", "cd sub & cd .. | bash ./x.sh", True, r2 / "hr"),
         (
-            "cd & then the script in the folder (known limit, as on main)",
+            "cd & then the script in the folder (known limit)",
             "cd sub & bash ./x.sh",
             False,
             r2 / "hr",

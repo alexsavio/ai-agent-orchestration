@@ -508,7 +508,7 @@ def old_join(text):
 
 
 def join_lines(text):
-    """Joins a backslash and the newline after it where the shell does (odd counts only, not in single quotes or comments), but leaves every heredoc body as written; a final backslash is dropped. Callers also check `old_join`."""
+    """Joins a backslash and the newline after it where the shell does (odd counts only, not in single quotes, $'...' or comments), but leaves the body of each heredoc that HEREDOC_MARK finds as written; a final backslash is dropped. Callers also check `old_join`."""
     if "\\" not in text:
         return text
     out, stack, pending, last, index = [], [""], [], "", 0
@@ -1549,7 +1549,7 @@ def guard_script_kill(raw, cwd, disabled):
 
 def guard_script_search_roots(raw, cwd, disabled):
     """Checks inline shell programs such as bash -c without rereading script input.
-    Each program is checked once per run: both line readings and both &> streams give the same program text."""
+    A program is checked once per run for each text, folder, rule set and pane depth; line readings and &> streams often repeat it."""
     if "guard_search_roots" in disabled:
         return None
     try:
