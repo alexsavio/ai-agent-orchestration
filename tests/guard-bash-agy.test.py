@@ -286,7 +286,7 @@ def test_shared_guard_evaluation_errors(root, home, repo):
         guard.write_text(
             source.replace(
                 entry,
-                f"    def {function}(*args):\n"
+                f"    def {function}(*args, **kwargs):\n"
                 f"        raise OSError('fixture evaluation error in {function}')\n"
                 f"{entry}",
             )

@@ -4633,7 +4633,7 @@ pkill -f vite
         ),
         (
             "no pane text in the script scan",
-            'if pair in (("pane", "run"), ("pane", "send-text")):\n                yield "pane text"',
+            'if pane and pair in (("pane", "run"), ("pane", "send-text")):\n                yield "pane text"',
             'if False:\n                yield "pane text"',
         ),
     ):
@@ -4648,6 +4648,25 @@ pkill -f vite
                 caught.append(name)
         assert caught, label
         print(f"Mutation: {label} -> {len(caught)} failures; first: {caught[0]}")
+
+    def dq(text):
+        return '"' + re.sub(r'([\\"$`])', r"\\\1", text) + '"'
+
+    pairs_body = "\n".join(f"echo {i} " + bs * 2 for i in range(200))
+    pane_pairs = pane + dq(pane + dq(pane + dq(pairs_body) + " &>x") + " &>x") + " &>x"
+
+    def pane_pairs_allowed(module):
+        with (
+            patch.object(module, "SCRIPT_SCAN_BUDGET", 16 * 1024),
+            patch.object(module, "EVALUATE_SECONDS", 10**9),
+        ):
+            return module.evaluate(pane_pairs, repo) is None
+
+    assert pane_pairs_allowed(guard), "top-level pane text charged to the scan budget"
+    assert not pane_pairs_allowed(
+        mutant("runs(entries, disabled, pane=False)", "runs(entries, disabled)")
+    )
+    print("Mutation: top-level pane text in the script scan -> caught by pane pairs")
     broken = mutant("except RecursionError as exc:", "except KeyboardInterrupt as exc:")
     payload = json.dumps(
         {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "ls"}}

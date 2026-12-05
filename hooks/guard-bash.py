@@ -1374,8 +1374,8 @@ def stdin_program(words, where, pipeline, redirects, env, written):
     return None
 
 
-def runs(entries, disabled):
-    """Yields (label, code, cwd, file) for each piece of code the commands run: inline shell text, shell stdin and script files."""
+def runs(entries, disabled, pane=True):
+    """Yields (label, code, cwd, file) for each piece of code the commands run: inline shell text, shell stdin, script files and, with `pane`, herdr pane text."""
     env, written = {}, {}
     for words, where, pipeline, redirects in entries:
         words = list(words)
@@ -1399,7 +1399,7 @@ def runs(entries, disabled):
             written[key] = capped(joined([before, text])) if before else text
         if "guard_inline_shell" not in disabled:
             pair, rest = herdr_subcommand(words[1:]) if name == "herdr" else (None, [])
-            if pair in (("pane", "run"), ("pane", "send-text")):
+            if pane and pair in (("pane", "run"), ("pane", "send-text")):
                 yield "pane text", herdr_text(rest), where, None
             for text in shell_programs(words):
                 yield "an inline shell program", text, where, None
@@ -1536,7 +1536,8 @@ def guard_script_kill(raw, cwd, disabled):
         "deadline": time.monotonic() + SCRIPT_SCAN_SECONDS,
     }
     try:
-        for label, code, where, _ in runs(entries, disabled):
+        # Pane text in the command itself gets its own full check in guard_pi.
+        for label, code, where, _ in runs(entries, disabled, pane=False):
             if code_kills(code, where, disabled, 1, state):
                 return f"{BROAD_KILL_REASON} Found inside {label}."
     except TooLarge as exc:
