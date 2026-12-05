@@ -85,7 +85,7 @@ sys.exit(code)
 """
 
 
-def watched_hook(command, cwd, grow_limit, timeout=10):
+def watched_hook(command, cwd, grow_limit, timeout=10, path=HOOK):
     """Runs the hook in a child that exits with 3 once its RSS grows by more than grow_limit bytes."""
     payload = json.dumps(
         {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}
@@ -93,7 +93,7 @@ def watched_hook(command, cwd, grow_limit, timeout=10):
     start = time.perf_counter()
     try:
         result = subprocess.run(
-            [sys.executable, "-c", WATCHED_HOOK, str(HOOK), str(grow_limit)],
+            [sys.executable, "-c", WATCHED_HOOK, str(path), str(grow_limit)],
             input=payload,
             capture_output=True,
             text=True,
@@ -4273,7 +4273,46 @@ pkill -f vite
         ),
     ):
         case(name, command, deny, cwd)
+    fan = root / "fan"
+    for number in range(58):
+        (fan / f"d{number:02}").mkdir(parents=True)
+    fan_cd = "a" + "".join(f" && cd {fan}/d{number:02}" for number in range(58))
+    pipe512 = "a" + " |a" * 511
+    pane_doc = pane + shlex.quote("(true) <<'E'\nb\nE\npkill -f vite")
+
+    def written_run(line):
+        return f"echo {shlex.quote(line)} >a.sh\nbash a.sh"
+
     for name, command in (
+        (
+            "written script runs pane text with pkill",
+            written_run(pane + "'pkill -f vite'"),
+        ),
+        (
+            "written script runs pane text with a heredoc, then pkill",
+            written_run(pane_doc),
+        ),
+        (
+            "written script runs <<< ; then pane text with pkill",
+            written_run("true <<<E ; " + pane_doc),
+        ),
+        (
+            "written script runs <<< && then pane text with pkill",
+            written_run("true <<<E && " + pane_doc),
+        ),
+        (
+            "written script in double quotes runs pane text with pkill",
+            f"echo \"{pane}'pkill -f vite'\" >a.sh\nbash a.sh",
+        ),
+        (
+            "written script sends pane text with pkill",
+            written_run("herdr pane send-text p 'pkill -f vite'"),
+        ),
+        ("5000 words in 59 folders", fan_cd + "; a" + " w" * 5000),
+        (
+            "2500 words in 59 folders, two &> readings",
+            fan_cd + "; a" + " w" * 2500 + " &>/dev/null",
+        ),
         ("&>&1 then a push", "true &>&1 git push origin main"),
         ("&>&2 then pi", "true &>&2 pi"),
         ("&>&- then pkill", "true &>&- pkill -f vite"),
@@ -4311,6 +4350,21 @@ pkill -f vite
         ("600 | in a heredoc", f"cat <<E\n{bars}\nE"),
         ("600 | in a commit message", f"git commit -m '{bars}'"),
         ("600 ||", "a" + " || a" * 600),
+        ("written script runs pane text with ls", written_run(pane + "'ls -la'")),
+        (
+            "written script runs pane text with echo pkill",
+            written_run(pane + "'echo pkill'"),
+        ),
+        ("pane text with ls", pane + "'ls'"),
+        ("4000 words in 59 folders", fan_cd + "; a" + " w" * 4000),
+        ("2500 words in 59 folders, one reading", fan_cd + "; a" + " w" * 2500),
+        (
+            "7 pipes of 512 stages in 8 folders",
+            "a"
+            + "".join(f" && cd {fan}/d{number:02}" for number in range(7))
+            + "; "
+            + "; ".join([pipe512] * 7),
+        ),
     ):
         case(name, command)
     for name, command in line_end_deny + ampersand_deny + quoted_pair_deny:
@@ -4378,6 +4432,41 @@ pkill -f vite
         print(
             f"pipe stage cap row {name}: rc 2, {elapsed:.3f}s, RSS grew {int(grown) / 2**20:.1f} MB"
         )
+    pipes195 = "; ".join([pipe512] * 195)
+    near_limit = f"{fan_cd}; " + "; ".join([pipe512] * 4)
+    for name, command, expected, seconds in (
+        ("195 pipes of 512 stages", pipes195, 0, 30),
+        (
+            "3 pipes of 512 stages in 59 folders, two &> readings",
+            f"{fan_cd}; " + "; ".join([pipe512] * 3) + " &>/dev/null",
+            2,
+            1,
+        ),
+        (
+            "10 bash -c programs near the word limit in 59 folders",
+            f"{fan_cd}; " + "; ".join([f"bash -c '{near_limit}'"] * 10),
+            2,
+            10,
+        ),
+    ):
+        returncode, elapsed, grown = watched_hook(
+            command, repo, 200 * 2**20, timeout=30
+        )
+        assert returncode == expected and elapsed < seconds, (
+            f"{name}: rc {returncode} after {elapsed:.2f}s (rc 3: RSS grew past 200 MB)"
+        )
+        print(
+            f"word limit row {name}: rc {returncode}, {elapsed:.3f}s, RSS grew {int(grown) / 2**20:.1f} MB"
+        )
+    pipe_view = "PipeView(pipeline, len(pipeline))"
+    assert pipe_view in HOOK.read_text()
+    copy_hook = root / "copy-hook.py"
+    copy_hook.write_text(HOOK.read_text().replace(pipe_view, "pipeline[:]"))
+    returncode, elapsed, _ = watched_hook(
+        pipes195, repo, 200 * 2**20, timeout=30, path=copy_hook
+    )
+    assert returncode == 3, (returncode, elapsed)
+    print("Mutation: a copy of the pipe per stage -> caught by the 195-pipe memory row")
     failed = []
     for name, command, deny, cwd in cases:
         result = hook_in_process(command, cwd)
@@ -4532,6 +4621,21 @@ pkill -f vite
             "len(pipeline) >= PIPE_STAGE_LIMIT",
         ),
         ("no pipe stage cap", "PIPE_STAGE_LIMIT = 512", "PIPE_STAGE_LIMIT = 10**9"),
+        (
+            "no command word limit",
+            "COMMAND_WORD_LIMIT = 2**18",
+            "COMMAND_WORD_LIMIT = 10**9",
+        ),
+        (
+            "command words counted per &> reading",
+            "            dash_stream = True\n",
+            "            dash_stream = True\n            counted = 0\n",
+        ),
+        (
+            "no pane text in the script scan",
+            'if pair in (("pane", "run"), ("pane", "send-text")):\n                yield "pane text"',
+            'if False:\n                yield "pane text"',
+        ),
     ):
         broken = mutant(old, new)
         caught = []
@@ -4691,6 +4795,120 @@ pkill -f vite
             assert (module.main() == 2) == (module is guard), module
     print(
         "Mutation: pipe stage cap caught as an Exception -> caught by the strict-mode check"
+    )
+    word_form = fan_cd + "; a" + " w" * 5000
+    result, new_log = logged(word_form)
+    assert (
+        result == guard.COMMAND_WORD_REASON
+        and new_log.count("guard-bash command-words") == 1
+    ), (result, new_log)
+    word_payload = json.dumps(
+        {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": word_form}}
+    )
+    for module in (
+        guard,
+        mutant("class TooManyWords(BaseException):", "class TooManyWords(Exception):"),
+    ):
+        with (
+            patch.object(module, "STRICT_ERRORS", True),
+            patch("sys.stdin", io.StringIO(word_payload)),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            assert (module.main() == 2) == (module is guard), module
+    print(
+        "Mutation: command word limit caught as an Exception -> caught by the strict-mode check"
+    )
+    no_print = (
+        "import builtins, runpy, sys\n"
+        "def fail(*args, **kwargs):\n"
+        "    raise MemoryError('injected in print')\n"
+        "builtins.print = fail\n"
+        "runpy.run_path(sys.argv[1], run_name='__main__')\n"
+    )
+    wrapper = "    try:\n        code = main()\n    except MemoryError:\n        code = 2\n    sys.exit(code)\n"
+    no_wrapper = root / "no-wrapper-hook.py"
+    no_wrapper.write_text(HOOK.read_text().replace(wrapper, "    sys.exit(main())\n"))
+    for path, expected in ((HOOK, 2), (no_wrapper, 1)):
+        for command in (stage_pipe, "pkill -f vite"):
+            result = subprocess.run(
+                [sys.executable, "-c", no_print, str(path)],
+                input=json.dumps(
+                    {
+                        "tool_name": "Bash",
+                        "cwd": str(repo),
+                        "tool_input": {"command": command},
+                    }
+                ),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            assert result.returncode == expected, (
+                path.name,
+                command[:20],
+                result.returncode,
+                result.stderr[-300:],
+            )
+    print("Mutation: no MemoryError wrapper around main -> caught by the print check")
+
+    def step(generator):
+        try:
+            return next(generator)
+        except StopIteration:
+            return "end"
+        except (KeyboardInterrupt, SystemExit, CaseTimeout):
+            raise
+        except BaseException as exc:
+            return type(exc).__name__
+
+    def same_pipes(module, copying, command, cwd, reading):
+        """Whether each pipe commands() yields equals a copy made at the yield, at the yield and after the generator ends."""
+        runs_ = []
+        for module_ in (module, copying):
+            module_.tokenize.cache_clear()
+            redirects = []
+            text = module_.line_reading(reading)(command)
+            runs_.append((module_.commands(text, str(cwd), redirects), redirects))
+        (views, view_redirects), (copies, copy_redirects) = runs_
+        saved = module.READING[0], copying.READING[0]
+        module.READING[0] = copying.READING[0] = reading
+        kept = []
+        try:
+            while True:
+                view, copy = step(views), step(copies)
+                if isinstance(view, str) or isinstance(copy, str):
+                    break
+                if (view[0], view[1], list(view[2]), view_redirects) != (
+                    copy[0],
+                    copy[1],
+                    copy[2],
+                    copy_redirects,
+                ):
+                    return False
+                kept.append((view[2], copy[2]))
+        finally:
+            module.READING[0], copying.READING[0] = saved
+        return view == copy and all(
+            list(pipe) == copy_pipe
+            and len(pipe) == len(copy_pipe)
+            and pipe[:-1] == copy_pipe[:-1]
+            and (len(pipe) < 2 or pipe[-2] == copy_pipe[-2])
+            for pipe, copy_pipe in kept
+        )
+
+    def view_mismatch(module, copying):
+        for name, command, _, cwd in cases:
+            for reading in guard.readings(command):
+                if not same_pipes(module, copying, command, cwd, reading):
+                    return name
+        return None
+
+    copying = mutant(pipe_view, "pipeline[:]")
+    assert view_mismatch(guard, copying) is None, view_mismatch(guard, copying)
+    live = view_mismatch(mutant(pipe_view, "pipeline"), copying)
+    assert live, "yielding the live pipe list went unnoticed"
+    print(
+        f"Mutation: yield the live pipe list -> caught by the view check; first: {live}"
     )
     nested = ["eval ls", pane + "ls"]
     for module in (

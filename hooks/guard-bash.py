@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 STRICT_ERRORS = "--strict-errors" in sys.argv[1:]
@@ -1397,6 +1398,9 @@ def runs(entries, disabled):
             before = written_or_disk_text(key, written) if append else ""
             written[key] = capped(joined([before, text])) if before else text
         if "guard_inline_shell" not in disabled:
+            pair, rest = herdr_subcommand(words[1:]) if name == "herdr" else (None, [])
+            if pair in (("pane", "run"), ("pane", "send-text")):
+                yield "pane text", herdr_text(rest), where, None
             for text in shell_programs(words):
                 yield "an inline shell program", text, where, None
             if name in SCRIPT_SHELLS and not shell_programs(words):
@@ -1824,15 +1828,40 @@ def redirections(words):
 
 PIPE_STAGE_LIMIT = 512
 PIPE_REASON = f"Command has a pipe of more than {PIPE_STAGE_LIMIT} stages; split it into smaller commands."
+COMMAND_WORD_LIMIT = 2**18
+COMMAND_WORD_REASON = f"Command has more than {COMMAND_WORD_LIMIT} words to check, counting each command once per folder it may run in; split it into smaller commands."
 
 
 class PipeTooLong(BaseException):
-    """Each stage keeps a copy of its pipe, so memory grows with the square of the stage count.
-    A BaseException, so no `except Exception` on the way to the outermost evaluate can turn it into an allow."""
+    """A BaseException, so no `except Exception` on the way to the outermost evaluate can turn it into an allow."""
+
+
+class TooManyWords(BaseException):
+    """Callers keep every entry commands() yields, once per folder a command may run in, so memory grows with commands times folders.
+    A BaseException for the same reason as PipeTooLong."""
+
+
+class PipeView(Sequence):
+    """The first `length` stages of a pipe list that commands() only appends to: it reads as a copy made at the yield, without the copy."""
+
+    __slots__ = ("stages", "length")
+
+    def __init__(self, stages, length):
+        self.stages = stages
+        self.length = length
+
+    def __len__(self):
+        return self.length
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return self.stages[: self.length][index]
+        return self.stages[range(self.length)[index]]
 
 
 def commands(command, cwd, redirects=None):
-    """Yields (words, cwd, pipeline); redirects, when given, holds the segment's redirections at each yield."""
+    """Yields (words, cwd, pipeline), pipeline being a PipeView of the pipe so far; redirects, when given, holds the segment's redirections at each yield.
+    Each command counts 1 + its words once per folder it may run in, over both &> streams."""
     segment = []
     pipeline = []
     stack = []
@@ -1840,6 +1869,7 @@ def commands(command, cwd, redirects=None):
     control_before = None
     previous_status = None
     dash_stream = False
+    counted = 0
     for token in shell_tokens(command):
         if token == STREAM_BREAK:
             dash_stream = True
@@ -1853,10 +1883,16 @@ def commands(command, cwd, redirects=None):
                 pipeline.append(segment[:])
                 if len(pipeline) > PIPE_STAGE_LIMIT:
                     raise PipeTooLong(f"more than {PIPE_STAGE_LIMIT} stages in a pipe")
+                counted += (1 + len(segment)) * len(currents)
+                if counted > COMMAND_WORD_LIMIT:
+                    raise TooManyWords(
+                        f"more than {COMMAND_WORD_LIMIT} words, counted per folder"
+                    )
+                stages = PipeView(pipeline, len(pipeline))
                 for current in currents:
                     if redirects is not None:
                         redirects[:] = found
-                    yield segment[:], current, pipeline[:]
+                    yield segment[:], current, stages
                 cd_args = segment[1:]
                 while segment[0] == "cd" and cd_args[:1] in (["--"], ["-L"], ["-P"]):
                     cd_args = cd_args[1:]
@@ -2382,6 +2418,11 @@ def herdr_subcommand(args):
     return None, []
 
 
+def herdr_text(rest):
+    """The text of a herdr pane run, send-text or agent prompt: the words after the target and an optional `--`."""
+    return " ".join(rest[1:][1 if rest[1:2] == ["--"] else 0 :])
+
+
 def herdr_start_name(args):
     args = iter(args)
     for arg in args:
@@ -2418,7 +2459,7 @@ def guard_pi(executable, args, where=".", disabled=()):
         return None if pi_info(args[1:]) else CURSOR_REASON
     if executable == "herdr":
         pair, rest = herdr_subcommand(args)
-        text = " ".join(rest[1:][1 if rest[1:2] == ["--"] else 0 :])
+        text = herdr_text(rest)
         if pair == ("agent", "start"):
             if "architect" in herdr_start_name(rest).lower():
                 return (
@@ -2651,7 +2692,7 @@ class EvaluateDeadline(BaseException):
 
 
 def evaluate(command, cwd, disabled=()):
-    """Checks the command. The outermost call denies when a nested check starts more than EVALUATE_SECONDS after it, or when a pipe passes PIPE_STAGE_LIMIT stages."""
+    """Checks the command. The outermost call denies when a nested check starts more than EVALUATE_SECONDS after it, when a pipe passes PIPE_STAGE_LIMIT stages, or when one commands() call counts more than COMMAND_WORD_LIMIT words."""
     if EVALUATE_DEADLINE[0] is not None:
         if time.monotonic() >= EVALUATE_DEADLINE[0]:
             raise EvaluateDeadline(f"more than {EVALUATE_SECONDS} seconds to check")
@@ -2666,6 +2707,9 @@ def evaluate(command, cwd, disabled=()):
     except PipeTooLong as exc:
         log_failure(exc, command, "pipe-stages")
         return PIPE_REASON
+    except TooManyWords as exc:
+        log_failure(exc, command, "command-words")
+        return COMMAND_WORD_REASON
     finally:
         EVALUATE_DEADLINE[0] = None
 
@@ -2769,4 +2813,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except MemoryError:
+        code = 2
+    sys.exit(code)
