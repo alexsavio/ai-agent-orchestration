@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bash policy hook. Parses shell words; never executes the input.
-Broad-read config errors deny the read. Evaluation errors fail open by default.
+Broad-read config errors deny the read. Evaluation errors fail open by default; a RecursionError denies the command.
 Not a shell interpreter: dynamic variables, aliases and arbitrary shell wrappers
 are intentionally outside coverage. Git probes are read-only and time-bounded.
 """
@@ -508,7 +508,7 @@ def old_join(text):
 
 
 def join_lines(text):
-    """Joins a backslash and the newline after it as the shell does: odd counts only, never in single quotes, comments or heredoc bodies; a final backslash is dropped. Callers also check `old_join`."""
+    """Joins a backslash and the newline after it where the shell does (odd counts only, not in single quotes or comments), but leaves every heredoc body as written; a final backslash is dropped. Callers also check `old_join`."""
     if "\\" not in text:
         return text
     out, stack, pending, last, index = [], [""], [], "", 0
@@ -1497,7 +1497,7 @@ def code_kills(code, cwd, disabled, depth, state, joined=False):
 
 def guard_script_kill(raw, cwd, disabled):
     """Denies a broad kill in code a command runs: inline shell text, shell stdin, a script it writes or a script on disk.
-    An exhausted budget denies unscanned shell code; other scan errors are logged."""
+    An exhausted budget denies unscanned shell code; RecursionError propagates; other scan errors are logged."""
     try:
         entries = command_entries(raw, cwd)
     except ValueError:

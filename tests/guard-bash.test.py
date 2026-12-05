@@ -4020,7 +4020,6 @@ pkill -f vite
         ("ls to null then echo", "ls &>/dev/null && echo ok"),
         ("git status to null", "git status &>/dev/null; echo ok"),
         ("make append to a log", "make build &>>/tmp/log"),
-        ("command -v pi to null", "command -v pi &>/dev/null"),
         ("command -v pi to null then echo", "command -v pi &>/dev/null && echo ok"),
         ("command -v pi in an if", "if command -v pi &>/dev/null; then echo y; fi"),
         ("true &> then ls", "true &>/dev/null ls"),
@@ -4360,7 +4359,6 @@ pkill -f vite
         ),
     ):
         broken = mutant(old, new)
-        broken.tokenize.cache_clear()
         caught = []
         for name, command, deny, cwd in new_rows:
             try:
@@ -4377,21 +4375,30 @@ pkill -f vite
     )
     (r2 / "rec").mkdir()
     (r2 / "rec/k.sh").write_text("pkill -f vite\n")
-    allowed = []
-    depth = len(inspect.stack())
-    for limit in range(depth + 1, depth + 80):
-        guard.tokenize.cache_clear()
-        guard.attribution_scan_text.cache_clear()
-        old = sys.getrecursionlimit()
-        sys.setrecursionlimit(limit)
-        try:
-            if not guard.evaluate("bash k.sh", str(r2 / "rec")):
-                allowed.append(limit)
-        except RecursionError:
-            pass
-        finally:
-            sys.setrecursionlimit(old)
-    assert not allowed, allowed
+
+    def limit_sweep(module):
+        allowed = []
+        depth = len(inspect.stack())
+        for limit in range(depth + 1, depth + 80):
+            module.tokenize.cache_clear()
+            module.attribution_scan_text.cache_clear()
+            old = sys.getrecursionlimit()
+            sys.setrecursionlimit(limit)
+            try:
+                if not module.evaluate("bash k.sh", str(r2 / "rec")):
+                    allowed.append(limit)
+            except RecursionError:
+                pass
+            finally:
+                sys.setrecursionlimit(old)
+        return allowed
+
+    assert not limit_sweep(guard)
+    swallowed = mutant(
+        "    except RecursionError:\n        raise\n",
+        "    except RecursionError:\n        return None\n",
+    )
+    assert limit_sweep(swallowed)
     print(
         "Mutation: guard_script_kill swallows RecursionError -> caught by the limit sweep"
     )
