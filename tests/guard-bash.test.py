@@ -4309,6 +4309,7 @@ pkill -f vite
             written_run("herdr pane send-text p 'pkill -f vite'"),
         ),
         ("5000 words in 59 folders", fan_cd + "; a" + " w" * 5000),
+        ("5000 redirections in 59 folders", fan_cd + "; a" + " >b" * 5000),
         (
             "2500 words in 59 folders, two &> readings",
             fan_cd + "; a" + " w" * 2500 + " &>/dev/null",
@@ -4357,6 +4358,7 @@ pkill -f vite
         ),
         ("pane text with ls", pane + "'ls'"),
         ("4000 words in 59 folders", fan_cd + "; a" + " w" * 4000),
+        ("2000 redirections in 59 folders", fan_cd + "; a" + " >b" * 2000),
         ("2500 words in 59 folders, one reading", fan_cd + "; a" + " w" * 2500),
         (
             "7 pipes of 512 stages in 8 folders",
@@ -4434,8 +4436,27 @@ pkill -f vite
         )
     pipes195 = "; ".join([pipe512] * 195)
     near_limit = f"{fan_cd}; " + "; ".join([pipe512] * 4)
+    opt = root / "opt"
+    subfolders = ("bin", "lib", "share", "include", "libexec", "sbin")
+    for number in range(300):
+        for sub in subfolders:
+            (opt / f"p{number:03}" / sub).mkdir(parents=True)
+    opt_cd = (
+        f"a&&cd {opt}"
+        + "".join(f"&&cd p{number:03}" for number in range(300))
+        + "".join(f"&&cd {sub}" for sub in subfolders)
+    )
+    at_limit = ";".join(["a"] * 2**17)
     for name, command, expected, seconds in (
         ("195 pipes of 512 stages", pipes195, 0, 30),
+        (
+            "25000 redirections after 300 folders with 6 subfolders each",
+            f"{opt_cd};a" + " >b" * 25000,
+            2,
+            5,
+        ),
+        ("131072 one-word commands, at the word limit", at_limit, 0, 20),
+        ("131073 one-word commands, over the word limit", at_limit + ";a", 2, 20),
         (
             "3 pipes of 512 stages in 59 folders, two &> readings",
             f"{fan_cd}; " + "; ".join([pipe512] * 3) + " &>/dev/null",
@@ -4458,6 +4479,17 @@ pkill -f vite
         print(
             f"word limit row {name}: rc {returncode}, {elapsed:.3f}s, RSS grew {int(grown) / 2**20:.1f} MB"
         )
+    limit_check = "counted > COMMAND_WORD_LIMIT"
+    assert limit_check in HOOK.read_text()
+    early_hook = root / "early-limit-hook.py"
+    early_hook.write_text(
+        HOOK.read_text().replace(limit_check, "counted >= COMMAND_WORD_LIMIT")
+    )
+    returncode, elapsed, _ = watched_hook(
+        at_limit, repo, 200 * 2**20, timeout=30, path=early_hook
+    )
+    assert returncode == 2, (returncode, elapsed)
+    print("Mutation: word limit one word early -> caught by the at-limit row")
     pipe_view = "PipeView(pipeline, len(pipeline))"
     assert pipe_view in HOOK.read_text()
     copy_hook = root / "copy-hook.py"
@@ -4625,6 +4657,11 @@ pkill -f vite
             "no command word limit",
             "COMMAND_WORD_LIMIT = 2**18",
             "COMMAND_WORD_LIMIT = 10**9",
+        ),
+        (
+            "command words counted without redirections",
+            "counted += (1 + raw_words) * len(currents)",
+            "counted += (1 + len(segment)) * len(currents)",
         ),
         (
             "command words counted per &> reading",
@@ -4844,7 +4881,7 @@ pkill -f vite
         "builtins.print = fail\n"
         "runpy.run_path(sys.argv[1], run_name='__main__')\n"
     )
-    wrapper = "    try:\n        code = main()\n    except MemoryError:\n        code = 2\n    sys.exit(code)\n"
+    wrapper = "    try:\n        sys.exit(main())\n    except MemoryError:\n        os._exit(2)\n"
     no_wrapper = root / "no-wrapper-hook.py"
     no_wrapper.write_text(HOOK.read_text().replace(wrapper, "    sys.exit(main())\n"))
     for path, expected in ((HOOK, 2), (no_wrapper, 1)):
@@ -4869,6 +4906,47 @@ pkill -f vite
                 result.stderr[-300:],
             )
     print("Mutation: no MemoryError wrapper around main -> caught by the print check")
+    fail_at_line = (
+        "import runpy, sys\n"
+        "path, number = sys.argv[1], int(sys.argv[2])\n"
+        "def local(frame, event, arg):\n"
+        "    if event == 'line' and frame.f_lineno == number:\n"
+        "        raise MemoryError('injected at line %d' % number)\n"
+        "    return local\n"
+        "def tracer(frame, event, arg):\n"
+        "    if frame.f_code.co_filename == path and frame.f_code.co_name == '<module>':\n"
+        "        return local\n"
+        "sys.settrace(tracer)\n"
+        "runpy.run_path(path, run_name='__main__')\n"
+    )
+    late_exit = root / "late-exit-hook.py"
+    late_exit.write_text(
+        HOOK.read_text().replace(
+            wrapper,
+            "    try:\n        code = main()\n    except MemoryError:\n        code = 2\n    sys.exit(code)\n",
+        )
+    )
+    for path, exit_line, expected in (
+        (HOOK, "        sys.exit(main())", 2),
+        (late_exit, "    sys.exit(code)", 1),
+    ):
+        number = path.read_text().splitlines().index(exit_line) + 1
+        result = subprocess.run(
+            [sys.executable, "-c", fail_at_line, str(path), str(number)],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == expected, (
+            path.name,
+            number,
+            result.returncode,
+            result.stderr[-300:],
+        )
+    print(
+        "Mutation: sys.exit outside the MemoryError wrapper -> caught by the exit line check"
+    )
 
     def step(generator):
         try:

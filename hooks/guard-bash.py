@@ -1536,7 +1536,7 @@ def guard_script_kill(raw, cwd, disabled):
         "deadline": time.monotonic() + SCRIPT_SCAN_SECONDS,
     }
     try:
-        # Pane text in the command itself gets its own full check in guard_pi.
+        # guard_pi gives pane text in the command itself the same check as the command itself.
         for label, code, where, _ in runs(entries, disabled, pane=False):
             if code_kills(code, where, disabled, 1, state):
                 return f"{BROAD_KILL_REASON} Found inside {label}."
@@ -1862,7 +1862,7 @@ class PipeView(Sequence):
 
 def commands(command, cwd, redirects=None):
     """Yields (words, cwd, pipeline), pipeline being a PipeView of the pipe so far; redirects, when given, holds the segment's redirections at each yield.
-    Each command counts 1 + its words once per folder it may run in, over both &> streams."""
+    Each command counts 1 + its words, redirections included, once per folder it may run in, over both &> streams."""
     segment = []
     pipeline = []
     stack = []
@@ -1879,12 +1879,13 @@ def commands(command, cwd, redirects=None):
             continue
         if is_operator(token):
             found = redirections(segment) if redirects is not None else []
+            raw_words = len(segment)
             segment = without_redirections(segment)
             if segment:
                 pipeline.append(segment[:])
                 if len(pipeline) > PIPE_STAGE_LIMIT:
                     raise PipeTooLong(f"more than {PIPE_STAGE_LIMIT} stages in a pipe")
-                counted += (1 + len(segment)) * len(currents)
+                counted += (1 + raw_words) * len(currents)
                 if counted > COMMAND_WORD_LIMIT:
                     raise TooManyWords(
                         f"more than {COMMAND_WORD_LIMIT} words, counted per folder"
@@ -2815,7 +2816,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        code = main()
+        sys.exit(main())
     except MemoryError:
-        code = 2
-    sys.exit(code)
+        os._exit(2)
