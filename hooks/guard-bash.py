@@ -1838,7 +1838,7 @@ class PipeTooLong(BaseException):
 
 
 class TooManyWords(BaseException):
-    """Callers keep every entry commands() yields, once per folder a command may run in, so memory grows with commands times folders.
+    """command_entries keeps every entry commands() yields, once per folder a command may run in, so memory grows with commands times folders.
     A BaseException for the same reason as PipeTooLong."""
 
 

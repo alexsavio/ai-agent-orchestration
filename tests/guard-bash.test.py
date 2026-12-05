@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Policy integration tests plus in-memory mutation checks for guard-bash."""
+"""Policy integration tests plus mutation checks for guard-bash."""
 
 import importlib.util
 import inspect
