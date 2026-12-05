@@ -249,6 +249,25 @@ def inspect_clone(
     }
 
 
+def file_watch(path):
+    """Returns a check that stays true once the file's bytes differ from the bytes now."""
+
+    def read():
+        try:
+            return Path(path).read_bytes()
+        except OSError:
+            return None
+
+    before, changed = read(), False
+
+    def check():
+        nonlocal changed
+        changed = changed or read() != before
+        return changed
+
+    return check
+
+
 def format_status(info, heading="Update available:", tail=".", shown=SHOWN):
     if info["error"]:
         return [info["error"]], False

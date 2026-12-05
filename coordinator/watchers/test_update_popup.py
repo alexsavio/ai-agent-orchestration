@@ -1435,5 +1435,118 @@ class UpdatePopupTest(IsolatedTestCase):
         )
 
 
+class OutdatedCodeTest(IsolatedTestCase):
+    """The popup after the installed settings schema changed under it."""
+
+    NEW_KEY = "\n[statusline]\nkey_from_newer_code = true\n"
+    BROKEN = "Fix the settings file first."
+
+    setUp = UpdatePopupTest.setUp
+    git = UpdatePopupTest.git
+    commit = UpdatePopupTest.commit
+    make_app = UpdatePopupTest.make_app
+    keys = UpdatePopupTest.keys
+    frame = UpdatePopupTest.frame
+
+    def schema(self):
+        copy = self.root / "loaded_orch_settings.py"
+        copy.write_text("old schema\n")
+        patcher = patch.object(self.view.orch_settings, "__file__", str(copy))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return copy
+
+    def add_new_key(self):
+        with self.config.open("a") as stream:
+            stream.write(self.NEW_KEY)
+
+    def offer(self, install):
+        stub = self.origin / "install.sh"
+        stub.write_text("#!/bin/sh\n" + install)
+        self.git(self.origin, "add", "install.sh")
+        self.git(self.origin, "commit", "-q", "-m", "new setting")
+        self.git(self.clone, "fetch", "-q")
+
+    def run_update(self, app):
+        self.keys(app, "u")
+        app.updates.process.wait(60)
+        app.load()
+        app.render()
+        return " ".join(self.frame().split())
+
+    def install_new_schema(self, copy, code=0):
+        return (
+            f"echo new >'{copy}'\n"
+            f"printf '\\n[statusline]\\nkey_from_newer_code = true\\n' >>'{self.config}'\n"
+            f"echo '@step done link'\nexit {code}\n"
+        )
+
+    def test_own_update_that_adds_a_key_keeps_its_result(self):
+        copy = self.schema()
+        self.offer(self.install_new_schema(copy))
+        app = self.make_app()
+        frame = self.run_update(app)
+        self.assertNotIn(self.BROKEN, frame)
+        self.assertNotIn("unknown key", frame)
+        self.assertIn("done link", frame)
+        self.assertEqual(frame.count(update_check.UPDATED), 1)
+
+    def test_own_failed_update_keeps_its_reason(self):
+        copy = self.schema()
+        self.offer("echo 'ERROR: link broke'\n" + self.install_new_schema(copy, 1))
+        app = self.make_app()
+        frame = self.run_update(app)
+        self.assertNotIn(self.BROKEN, frame)
+        self.assertNotIn("unknown key", frame)
+        self.assertIn("Update failed: link broke", frame)
+        self.assertIn("done link", frame)
+        self.assertIn(update_check.UPDATED, frame)
+
+    def test_outside_update_asks_to_reopen_and_offers_nothing(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        app = self.make_app()
+        self.assertTrue(app.offered())
+        self.keys(app, "r")
+        copy.write_text("new schema\n")
+        self.add_new_key()
+        app.load()
+        app.render()
+        frame = " ".join(self.frame().split())
+        self.assertIn(update_check.UPDATED, frame)
+        self.assertNotIn(self.BROKEN, frame)
+        self.assertNotIn("unknown key", frame)
+        self.assertNotIn("u update now", frame)
+        self.assertIsNone(app.picker)
+        head = self.git(self.clone, "rev-parse", "HEAD")
+        self.keys(app, "u")
+        self.assertFalse(app.updates.ran)
+        self.assertEqual(self.git(self.clone, "rev-parse", "HEAD"), head)
+        self.keys(app, "q")
+        self.assertNotIn(
+            "dismissed_sha",
+            update_popup.read_state(update_popup.state_path(self.env)),
+        )
+
+    def test_changed_code_starts_no_new_check(self):
+        copy = self.schema()
+        app = self.make_app()
+        copy.write_text("new schema\n")
+        app.load()
+        with patch.object(app.updates, "seed", return_value=False) as seed:
+            with patch.object(update_check, "inspect_clone", side_effect=OSError):
+                app.start_checks()
+        seed.assert_not_called()
+
+    def test_broken_file_with_unchanged_code_still_shows_the_error(self):
+        self.schema()
+        self.add_new_key()
+        self.make_app()
+        frame = " ".join(self.frame().split())
+        self.assertIn(self.BROKEN, frame)
+        self.assertIn("unknown key", frame)
+        self.assertNotIn(update_check.UPDATED, frame)
+
+
 if __name__ == "__main__":
     unittest.main()

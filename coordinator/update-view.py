@@ -167,6 +167,9 @@ class App:
         self.picker = None
         self.scroll, self.hits = 0, []
         self.values, self.path = {}, ""
+        # The imported schema cannot judge a file written for newer code.
+        self.code_changed = update_check.file_watch(orch_settings.__file__)
+        self.outdated = False
         self.last_refresh, self.shown_size, self.shown_state = None, None, None
         self.tool_log = ""
         self.folder = doctor_tab.state_folder(self.environ)
@@ -179,6 +182,7 @@ class App:
         self.updates.close()
 
     def load(self):
+        values = self.values
         self.values, self.error = {}, ""
         try:
             self.path = orch_settings.config_path(self.environ)
@@ -188,6 +192,10 @@ class App:
                 orch_settings.check_resolves(self.path, self.path)
         except (orch_settings.ConfigError, OSError) as error:
             self.error = f"ERROR: {error}"
+        if self.code_changed():
+            self.outdated = True
+            self.values, self.error = values, ""
+            self.picker, self.pending_update, self.check_token = None, False, None
         self.last_refresh = time.monotonic()
 
     def clone(self):
@@ -203,7 +211,7 @@ class App:
         return bool(self.error) and setting.env not in self.environ
 
     def start_checks(self):
-        if self.clone_unknown():
+        if self.outdated or self.clone_unknown():
             return
         repo = self.clone()
         self.doctor_runs.close()
@@ -276,6 +284,7 @@ class App:
             and self.offered_clone is not None
             and not self.pending_update
             and not self.clone_unknown()
+            and not self.outdated
         )
 
     def tool_commands(self):
@@ -331,7 +340,8 @@ class App:
     def _launch_update(self):
         self.load()
         if (
-            self.clone_unknown()
+            self.outdated
+            or self.clone_unknown()
             or not self.updates.offer
             or not self.offered_clone
             or self.clone() != self.offered_clone
@@ -372,6 +382,7 @@ class App:
         self.pending_update = False
         if (
             not self.updates.ran
+            and not self.outdated
             and self.updates.offer
             and self.offered_clone == self.checked_clone
             and self.updates.update_sha
@@ -485,7 +496,9 @@ class App:
             self.render()
 
     def body_lines(self, width):
-        if self.clone_unknown():
+        if self.outdated and not self.updates.ran:
+            raw = [update_check.UPDATED]
+        elif self.clone_unknown():
             raw = [BROKEN_FILE]
         elif self.pending_update:
             raw = [CHECKING_ADVISOR]
@@ -508,6 +521,11 @@ class App:
                 update_check.UPDATING_TOOLS
             ]:
                 raw += ["", *self.tool_log.splitlines()[-8:]]
+        if self.outdated and self.updates.ran and not self.updates.busy():
+            if raw[-1:] == [POPUP_UPDATED]:
+                raw[-1] = update_check.UPDATED
+            else:
+                raw += ["", update_check.UPDATED]
         out = []
         for line in raw:
             if line == "":
