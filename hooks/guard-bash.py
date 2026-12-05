@@ -2369,6 +2369,7 @@ def raw_fallback(command):
 
 PANE_NEST = [0]
 PANE_SEEN = set()
+PANE_TEXTS = {}
 PANE_NEST_LIMIT = 3
 PANE_NEST_REASON = (
     "Pane text nests pane commands more than 3 levels deep; send it in smaller steps."
@@ -2495,6 +2496,8 @@ def guard_pi(executable, args, where=".", disabled=()):
                 return PI_REASON
             if PANE_NEST[0] >= PANE_NEST_LIMIT:
                 return PANE_NEST_REASON
+            # Each folder and reading parses its own copy of the pane text; one shared copy keeps PANE_SEEN small.
+            text = PANE_TEXTS.setdefault(text, text)
             visit = (text, where, tuple(disabled), READING[0], PANE_NEST[0])
             if visit in PANE_SEEN:
                 return None
@@ -2723,6 +2726,7 @@ def evaluate_readings(command, cwd, disabled):
     previous = READING[0]
     if not PANE_NEST[0]:
         PANE_SEEN.clear()
+        PANE_TEXTS.clear()
     try:
         for reading in readings(command):
             normalized = line_reading(reading)(command)

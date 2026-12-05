@@ -4479,6 +4479,17 @@ pkill -f vite
         print(
             f"word limit row {name}: rc {returncode}, {elapsed:.3f}s, RSS grew {int(grown) / 2**20:.1f} MB"
         )
+    # The 5 second limit may deny this harmless form on a slow machine; the row checks memory only.
+    pane_spaces = f"{opt_cd};herdr pane run p echo '" + " " * 140000 + "';echo \\\\x"
+    returncode, elapsed, grown = watched_hook(
+        pane_spaces, repo, 100 * 2**20, timeout=30
+    )
+    assert returncode in (0, 2), (
+        f"pane text of 140000 spaces after 300 folders: rc {returncode} after {elapsed:.2f}s (rc 3: RSS grew past 100 MB)"
+    )
+    print(
+        f"pane memo row: rc {returncode}, {elapsed:.3f}s, RSS grew {int(grown) / 2**20:.1f} MB"
+    )
     limit_check = "counted > COMMAND_WORD_LIMIT"
     assert limit_check in HOOK.read_text()
     early_hook = root / "early-limit-hook.py"
