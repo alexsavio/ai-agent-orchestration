@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bash policy hook. Parses shell words; never executes the input.
-Broad-read config errors deny the read. Evaluation errors fail open by default; a RecursionError denies the command.
+Broad-read config errors deny the read. Evaluation errors fail open by default; a RecursionError or MemoryError denies the command.
 Not a shell interpreter: dynamic variables, aliases and arbitrary shell wrappers
 are intentionally outside coverage. Git probes are read-only and time-bounded.
 """
@@ -1516,12 +1516,12 @@ def code_kills(code, cwd, disabled, depth, state, joined=False):
 
 def guard_script_kill(raw, cwd, disabled):
     """Denies a broad kill in code a command runs: inline shell text, shell stdin, a script it writes or a script on disk.
-    An exhausted budget denies unscanned shell code; RecursionError propagates; other scan errors are logged."""
+    An exhausted budget denies unscanned shell code; RecursionError and MemoryError propagate; other scan errors are logged."""
     try:
         entries = command_entries(raw, cwd)
     except ValueError:
         return None
-    except RecursionError:
+    except (RecursionError, MemoryError):
         raise
     except Exception as exc:
         report_scan_error(exc, raw)
@@ -1540,7 +1540,7 @@ def guard_script_kill(raw, cwd, disabled):
     except ScanBudget as exc:
         log_failure(exc, raw, "scan-budget")
         return "script scan budget exhausted with shell code left unchecked; split the command into smaller scripts."
-    except RecursionError:
+    except (RecursionError, MemoryError):
         raise
     except Exception as exc:
         report_scan_error(exc, raw)
@@ -1822,6 +1822,15 @@ def redirections(words):
     ]
 
 
+PIPE_STAGE_LIMIT = 512
+PIPE_REASON = f"Command has a pipe of more than {PIPE_STAGE_LIMIT} stages; split it into smaller commands."
+
+
+class PipeTooLong(BaseException):
+    """Each stage keeps a copy of its pipe, so memory grows with the square of the stage count.
+    A BaseException, so no `except Exception` on the way to the outermost evaluate can turn it into an allow."""
+
+
 def commands(command, cwd, redirects=None):
     """Yields (words, cwd, pipeline); redirects, when given, holds the segment's redirections at each yield."""
     segment = []
@@ -1842,6 +1851,8 @@ def commands(command, cwd, redirects=None):
             segment = without_redirections(segment)
             if segment:
                 pipeline.append(segment[:])
+                if len(pipeline) > PIPE_STAGE_LIMIT:
+                    raise PipeTooLong(f"more than {PIPE_STAGE_LIMIT} stages in a pipe")
                 for current in currents:
                     if redirects is not None:
                         redirects[:] = found
@@ -2640,7 +2651,7 @@ class EvaluateDeadline(BaseException):
 
 
 def evaluate(command, cwd, disabled=()):
-    """Checks the command. The outermost call gives the whole check EVALUATE_SECONDS and denies when a nested check starts after that."""
+    """Checks the command. The outermost call denies when a nested check starts more than EVALUATE_SECONDS after it, or when a pipe passes PIPE_STAGE_LIMIT stages."""
     if EVALUATE_DEADLINE[0] is not None:
         if time.monotonic() >= EVALUATE_DEADLINE[0]:
             raise EvaluateDeadline(f"more than {EVALUATE_SECONDS} seconds to check")
@@ -2652,6 +2663,9 @@ def evaluate(command, cwd, disabled=()):
     except EvaluateDeadline as exc:
         log_failure(exc, command, "deadline")
         return DEADLINE_REASON
+    except PipeTooLong as exc:
+        log_failure(exc, command, "pipe-stages")
+        return PIPE_REASON
     finally:
         EVALUATE_DEADLINE[0] = None
 
@@ -2721,6 +2735,9 @@ def evaluate_reading(command, normalized_command, cwd, disabled):
 RECURSION_REASON = (
     "Command text nests too deeply to check; split it into smaller commands."
 )
+MEMORY_REASON = (
+    "Command needs too much memory to check; split it into smaller commands."
+)
 
 
 def main():
@@ -2737,6 +2754,10 @@ def main():
     except RecursionError as exc:
         log_failure(exc, command, "fail-closed")
         print(RECURSION_REASON, file=sys.stderr)
+        return 2
+    except MemoryError as exc:
+        log_failure(exc, command, "fail-closed")
+        print(MEMORY_REASON, file=sys.stderr)
         return 2
     except Exception as exc:
         log_failure(exc, command, "fail-closed" if STRICT_ERRORS else "fail-open")

@@ -50,6 +50,60 @@ def hook(command, cwd, timeout=20):
         return subprocess.CompletedProcess(HOOK, "timeout", "", "guard timed out")
 
 
+# A CPU-time signal, not a thread: a busy hook starves a watcher thread of the GIL.
+WATCHED_HOOK = """
+import os, resource, runpy, signal, sys
+
+def rss():
+    try:
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except OSError:
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+start = rss()
+peak = [start]
+limit = int(sys.argv[2])
+
+def check(signum, frame):
+    peak[0] = max(peak[0], rss())
+    if peak[0] - start > limit:
+        os._exit(3)
+
+signal.signal(signal.SIGPROF, check)
+signal.setitimer(signal.ITIMER_PROF, 0.01, 0.01)
+sys.argv = sys.argv[1:2]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+    code = 0
+except SystemExit as exc:
+    code = exc.code
+signal.setitimer(signal.ITIMER_PROF, 0)
+check(None, None)
+print(peak[0] - start)
+sys.exit(code)
+"""
+
+
+def watched_hook(command, cwd, grow_limit, timeout=10):
+    """Runs the hook in a child that exits with 3 once its RSS grows by more than grow_limit bytes."""
+    payload = json.dumps(
+        {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}
+    )
+    start = time.perf_counter()
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", WATCHED_HOOK, str(HOOK), str(grow_limit)],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return "timeout", time.perf_counter() - start, ""
+    return result.returncode, time.perf_counter() - start, result.stdout.strip()
+
+
 class CaseTimeout(BaseException):
     pass
 
@@ -4232,8 +4286,16 @@ pkill -f vite
             pane * 340 + "ls; git push origin main",
         ),
         ("nested pane commands with joins", pane * 10 + "ls " + bs * 2048 + "x"),
+        ("pipe of 513 stages", "a" + " |a" * 512),
+        ("pipe of 513 stages in bash -c", "bash -c 'a" + " |a" * 512 + "'"),
+        ("pipe of 513 stages in pane text", pane + "'a" + " |a" * 512 + "'"),
+        (
+            "inline program checked again in another folder",
+            "bash -c 'rg foo'; cd /tmp; bash -c 'rg foo'",
+        ),
     ):
         case(name, command, True)
+    bars = "a|" * 600
     for name, command in (
         ("three nested pane commands", pane * 3 + "ls"),
         ("&>&1 alone", "npm test &>&1"),
@@ -4242,6 +4304,13 @@ pkill -f vite
         ("201 &> in a comment", f"ls # {quiet}"),
         ("201 &> in a quoted heredoc", f"cat <<'E'\n{quiet}\nE"),
         ("201 &> in a commit message", f"git commit -m '{quiet}'"),
+        ("pipe of 512 stages", "a" + " |a" * 511),
+        ("600 | in single quotes", f"echo '{bars}'"),
+        ("600 | in double quotes", f'echo "{bars}"'),
+        ("600 | in a quoted heredoc", f"cat <<'E'\n{bars}\nE"),
+        ("600 | in a heredoc", f"cat <<E\n{bars}\nE"),
+        ("600 | in a commit message", f"git commit -m '{bars}'"),
+        ("600 ||", "a" + " || a" * 600),
     ):
         case(name, command)
     for name, command in line_end_deny + ampersand_deny + quoted_pair_deny:
@@ -4295,6 +4364,20 @@ pkill -f vite
         ("128000 joined lines", "true " + (bs + "\n") * 64000 + "git push origin main"),
     ):
         assert time_row(name, command) in (0, 2), name
+    long_pipe = "a" + " |a" * 16000
+    for name, command in (
+        ("16001-stage pipe", long_pipe),
+        ("16001-stage pipe then &>", long_pipe + " &>/dev/null"),
+        ("16001-stage pipe then a push", long_pipe + "; git push origin main"),
+        ("16001-stage pipe in bash -c", f"bash -c '{long_pipe}'"),
+    ):
+        returncode, elapsed, grown = watched_hook(command, repo, 200 * 2**20)
+        assert returncode == 2 and elapsed < 1, (
+            f"{name}: rc {returncode} after {elapsed:.2f}s (rc 3: RSS grew past 200 MB)"
+        )
+        print(
+            f"pipe stage cap row {name}: rc 2, {elapsed:.3f}s, RSS grew {int(grown) / 2**20:.1f} MB"
+        )
     failed = []
     for name, command, deny, cwd in cases:
         result = hook_in_process(command, cwd)
@@ -4438,6 +4521,17 @@ pkill -f vite
             'reading == "pairs"\n',
             "True\n",
         ),
+        (
+            "inline program memo key without the folder",
+            "key = (code, where, nested, PANE_NEST[0])",
+            "key = (code, nested, PANE_NEST[0])",
+        ),
+        (
+            "pipe stage cap one stage early",
+            "len(pipeline) > PIPE_STAGE_LIMIT",
+            "len(pipeline) >= PIPE_STAGE_LIMIT",
+        ),
+        ("no pipe stage cap", "PIPE_STAGE_LIMIT = 512", "PIPE_STAGE_LIMIT = 10**9"),
     ):
         broken = mutant(old, new)
         caught = []
@@ -4476,8 +4570,8 @@ pkill -f vite
 
     assert not limit_sweep(guard)
     swallowed = mutant(
-        "    except RecursionError:\n        raise\n",
-        "    except RecursionError:\n        return None\n",
+        "    except (RecursionError, MemoryError):\n        raise\n",
+        "    except (RecursionError, MemoryError):\n        return None\n",
     )
     assert limit_sweep(swallowed)
     print(
@@ -4491,6 +4585,33 @@ pkill -f vite
         ):
             assert module.main() == expected, (module, expected)
     print("Mutation: no RecursionError deny in main -> caught by the recursion check")
+    no_memory_deny = mutant(
+        "except MemoryError as exc:", "except KeyboardInterrupt as exc:"
+    )
+    push_payload = json.dumps(
+        {
+            "tool_name": "Bash",
+            "cwd": str(repo),
+            "tool_input": {"command": "a | a; git push origin main"},
+        }
+    )
+    for module, expected in ((guard, 2), (no_memory_deny, 0)):
+        with (
+            patch.object(module, "evaluate", side_effect=MemoryError),
+            patch("sys.stdin", io.StringIO(payload)),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            assert module.main() == expected, (module, expected)
+        for strict in (False, True):
+            with (
+                patch.object(module, "commands", side_effect=MemoryError),
+                patch.object(module, "STRICT_ERRORS", strict),
+                patch("sys.stdin", io.StringIO(push_payload)),
+                patch("sys.stderr", io.StringIO()),
+            ):
+                returncode = module.main()
+            assert (returncode == 2) == (module is guard), (module, strict, returncode)
+    print("Mutation: no MemoryError deny in main -> caught by the memory check")
 
     def scan_raises(module, error):
         entries = module.command_entries
@@ -4523,7 +4644,7 @@ pkill -f vite
         }
     )
     scan_raise_removed = mutant(
-        "    except RecursionError:\n        raise\n    except Exception as exc:\n        report_scan_error(exc, raw)\n        return None\n",
+        "    except (RecursionError, MemoryError):\n        raise\n    except Exception as exc:\n        report_scan_error(exc, raw)\n        return None\n",
         "    except Exception as exc:\n        report_scan_error(exc, raw)\n        return None\n",
     )
     for module in (guard, scan_raise_removed):
@@ -4535,6 +4656,41 @@ pkill -f vite
             assert (module.main() == 2) == (module is guard), module
     print(
         "Mutation: script scan entries swallow RecursionError -> caught by the scan recursion check"
+    )
+    scan_memory_swallowed = mutant(
+        "    except (RecursionError, MemoryError):\n        raise\n",
+        "    except RecursionError:\n        raise\n",
+    )
+    for module in (guard, scan_memory_swallowed):
+        with (
+            scan_raises(module, MemoryError()),
+            patch("sys.stdin", io.StringIO(scan_payload)),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            assert (module.main() == 2) == (module is guard), module
+    print(
+        "Mutation: script scan entries swallow MemoryError -> caught by the scan memory check"
+    )
+    stage_pipe = "a" + " |a" * 512
+    result, new_log = logged(stage_pipe)
+    assert (
+        result == guard.PIPE_REASON and new_log.count("guard-bash pipe-stages") == 1
+    ), (result, new_log)
+    stage_payload = json.dumps(
+        {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": stage_pipe}}
+    )
+    for module in (
+        guard,
+        mutant("class PipeTooLong(BaseException):", "class PipeTooLong(Exception):"),
+    ):
+        with (
+            patch.object(module, "STRICT_ERRORS", True),
+            patch("sys.stdin", io.StringIO(stage_payload)),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            assert (module.main() == 2) == (module is guard), module
+    print(
+        "Mutation: pipe stage cap caught as an Exception -> caught by the strict-mode check"
     )
     nested = ["eval ls", pane + "ls"]
     for module in (
