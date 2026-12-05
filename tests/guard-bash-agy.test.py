@@ -273,7 +273,7 @@ def test_shared_guard_evaluation_errors(root, home, repo):
     adapter.write_text(ADAPTER.read_text())
     guard = root / GUARD.name
     source = GUARD.read_text()
-    entry = "    sys.exit(main())"
+    entry = "    try:\n        code = main()"
     assert source.count(entry) == 1
     bash_payload = {
         "tool_name": "Bash",
