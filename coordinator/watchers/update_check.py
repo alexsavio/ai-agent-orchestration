@@ -34,6 +34,8 @@ UPDATING_TOOLS = "Updating: updating tools..."
 UPDATED = "Updated. Close and reopen this popup to use the new version."
 TOOLS_BUSY = "Updated orchestrator; another tool update batch is already running."
 TOOLS_FAILED = "Updated orchestrator; a tool update failed (see Doctor update log)."
+FAILED = "Update failed:"
+CODE_CHANGED = "The code on disk changed. Close and reopen this popup."
 INSTALL_MARK = "== install"
 STEP_MARK = "@step "
 # install.sh's step words and the state shown for each.
@@ -268,6 +270,12 @@ def file_watch(path):
     return check
 
 
+def reopen_line(updates):
+    """What to show once the code changed; a failed update is never called updated."""
+    failed = updates.ran and updates.lines[-1:][0].startswith(FAILED)
+    return CODE_CHANGED if failed else UPDATED
+
+
 def format_status(info, heading="Update available:", tail=".", shown=SHOWN):
     if info["error"]:
         return [info["error"]], False
@@ -398,7 +406,7 @@ class Updater:
                         start_new_session=True,
                     )
         except OSError as error:
-            self.lines = [f"Update failed: {error.strerror or error}"]
+            self.lines = [f"{FAILED} {error.strerror or error}"]
 
     def output(self):
         with self.log.open("rb") as log:
@@ -464,7 +472,7 @@ class Updater:
                 result = TOOLS_FAILED
             elif code:
                 why = reason(installed if mark else head, self.repo)
-                result = f"Update failed: {why}"
+                result = f"{FAILED} {why}"
                 for name, state in self.steps.items():
                     if state == "running":
                         self.steps[name] = "failed"

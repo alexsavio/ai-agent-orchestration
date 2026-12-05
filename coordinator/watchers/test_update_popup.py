@@ -1500,7 +1500,8 @@ class OutdatedCodeTest(IsolatedTestCase):
         self.assertNotIn("unknown key", frame)
         self.assertIn("Update failed: link broke", frame)
         self.assertIn("done link", frame)
-        self.assertIn(update_check.UPDATED, frame)
+        self.assertIn("The code on disk changed. Close and reopen this popup.", frame)
+        self.assertNotIn("Updated.", frame)
 
     def test_outside_update_asks_to_reopen_and_offers_nothing(self):
         copy = self.schema()

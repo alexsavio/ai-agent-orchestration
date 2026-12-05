@@ -525,7 +525,7 @@ class App:
             if raw[-1:] == [POPUP_UPDATED]:
                 raw[-1] = update_check.UPDATED
             else:
-                raw += ["", update_check.UPDATED]
+                raw += ["", update_check.reopen_line(self.updates)]
         out = []
         for line in raw:
             if line == "":

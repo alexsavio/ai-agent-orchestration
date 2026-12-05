@@ -553,7 +553,11 @@ class App:
             self.values = values
             # Any error text blocks every edit.
             installing = self.updates.ran and self.updates.busy()
-            self.error = update_check.INSTALLING if installing else update_check.UPDATED
+            self.error = (
+                update_check.INSTALLING
+                if installing
+                else update_check.reopen_line(self.updates)
+            )
         self.last_refresh = time.monotonic()
 
     def value(self, setting):
@@ -673,7 +677,7 @@ class App:
         return os.path.expanduser(path or "~/.claude/ai-agent-orchestration")
 
     def clone_unknown(self):
-        """True when the file does not load and the environment does not name the clone."""
+        """True when current code cannot load the file and the environment names no clone."""
         setting = orch_settings.BY_KEY["install.repo_path"]
         if self.outdated:
             return False

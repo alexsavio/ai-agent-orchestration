@@ -43,7 +43,7 @@ def load_view():
 class NoUpdates:
     """Stands in for the updater so no test of the other tabs runs git."""
 
-    lines, offer, ran = ["no update check"], False, False
+    lines, offer = ["no update check"], False
 
     def __init__(self):
         self.checked, self.updated = [], []
@@ -53,9 +53,6 @@ class NoUpdates:
 
     def update(self, repo):
         self.updated.append(repo)
-
-    def busy(self):
-        return False
 
     def poll(self):
         pass
@@ -1049,8 +1046,6 @@ class OutdatedCodeTest(ViewCase):
         return " ".join(self.frame().split())
 
     def run_update(self, code):
-        import update_check
-
         copy = self.schema()
         stub = self.origin / "install.sh"
         stub.write_text(
@@ -1070,14 +1065,18 @@ class OutdatedCodeTest(ViewCase):
         self.assertNotIn(self.BROKEN, frame)
         self.assertNotIn("unknown key", frame)
         self.assertIn("done link", frame)
-        self.assertIn(update_check.UPDATED, frame)
         return frame
 
     def test_own_update_that_adds_a_key_keeps_its_result(self):
-        self.run_update(0)
+        import update_check
+
+        self.assertIn(update_check.UPDATED, self.run_update(0))
 
     def test_own_failed_update_keeps_its_reason(self):
-        self.assertIn("Update failed: link broke", self.run_update(1))
+        frame = self.run_update(1)
+        self.assertIn("Update failed: link broke", frame)
+        self.assertIn("The code on disk changed. Close and reopen this popup.", frame)
+        self.assertNotIn("Updated.", frame)
 
     def test_outside_update_asks_to_reopen_and_allows_nothing(self):
         import update_check
