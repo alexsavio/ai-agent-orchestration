@@ -573,8 +573,9 @@ def join_lines(text):
     return "".join(out)
 
 
-def mask_quoted(command):
-    """Drops unquoted comments, marks redirection fd prefixes, keeps unquoted backtick bodies in one word, and masks quoted operators and single-quoted $ and backticks."""
+def mask_quoted(command, pairs=False):
+    """Drops unquoted comments, marks redirection fd prefixes, keeps unquoted backtick bodies in one word, and masks quoted operators and single-quoted $ and backticks.
+    With `pairs`, a backslash pair in double quotes stays unmasked, so shlex reads it as one backslash, as the shell does outside a `$(…)`."""
     out, quote, index = [], "", 0
     while index < len(command):
         char = command[index]
@@ -604,6 +605,15 @@ def mask_quoted(command):
             )
             index = end + 1
             continue
+        if (
+            pairs
+            and char == "\\"
+            and quote == '"'
+            and command[index + 1 : index + 2] == "\\"
+        ):
+            out.append(char * 2)
+            index += 2
+            continue
         if char == "\\" and quote != "'" and index + 1 < len(command):
             out += [char, MASK.get(command[index + 1], command[index + 1])]
             index += 2
@@ -630,7 +640,16 @@ STREAM_BREAK = "\n\n"
 
 
 def line_reading(reading):
-    return join_lines if reading == "new" else old_join
+    return old_join if reading == "old" else join_lines
+
+
+def readings(text):
+    """The readings a text needs: the shell's line joins; every pair joined when it has a backslash; and, when it has a backslash pair and a double quote, the shell's line joins with a pair in double quotes read as one backslash. mask_quoted cannot tell a `$(…)` inside double quotes, so that last reading is an extra one."""
+    yield "new"
+    if "\\" in text:
+        yield "old"
+        if '"' in text and "\\\\" in text:
+            yield "pairs"
 
 
 def shell_tokens(command):
@@ -640,7 +659,9 @@ def shell_tokens(command):
 @functools.lru_cache(maxsize=8)
 def tokenize(command, reading):
     lex = shlex.shlex(
-        mask_quoted(expand_heredocs(line_reading(reading)(command))),
+        mask_quoted(
+            expand_heredocs(line_reading(reading)(command)), reading == "pairs"
+        ),
         posix=True,
         punctuation_chars=OPERATOR_CHARS,
     )
@@ -1456,9 +1477,7 @@ def code_kills(code, cwd, disabled, depth, state, joined=False):
     if not joined:
         previous = READING[0]
         try:
-            for reading in ("new", "old"):
-                if reading == "old" and "\\" not in code:
-                    continue
+            for reading in readings(code):
                 text = line_reading(reading)(code)
                 READING[0] = reading
                 if code_kills(text, cwd, disabled, depth, state, True):
@@ -1529,28 +1548,28 @@ def guard_script_kill(raw, cwd, disabled):
 
 
 def guard_script_search_roots(raw, cwd, disabled):
-    """Checks inline shell programs such as bash -c without rereading script input."""
+    """Checks inline shell programs such as bash -c without rereading script input.
+    Each program is checked once per run: both line readings and both &> streams give the same program text."""
     if "guard_search_roots" in disabled:
         return None
     try:
         entries = command_entries(raw, cwd)
     except (ValueError, OSError):
         return None
+    nested = (
+        *disabled,
+        "guard_inline_shell",
+        "guard_disk_script",
+        "guard_written_script",
+    )
     for words, where, _, _ in entries:
         words, _ = unwrap(list(words))
         for code in shell_programs(words):
-            reason = evaluate(
-                code,
-                where,
-                disabled=(
-                    *disabled,
-                    "guard_inline_shell",
-                    "guard_disk_script",
-                    "guard_written_script",
-                ),
-            )
-            if reason == SEARCH_ROOT_REASON:
-                return reason
+            key = (code, where, nested, PANE_NEST[0])
+            if key not in CHECKED_PROGRAMS:
+                CHECKED_PROGRAMS[key] = evaluate(code, where, disabled=nested)
+            if CHECKED_PROGRAMS[key] == SEARCH_ROOT_REASON:
+                return SEARCH_ROOT_REASON
     return None
 
 
@@ -2610,17 +2629,42 @@ def evaluate_words(words, where, command, disabled, pipeline):
     return None
 
 
+EVALUATE_SECONDS = 5
+EVALUATE_DEADLINE = [None]
+CHECKED_PROGRAMS = {}
+DEADLINE_REASON = f"Command takes more than {EVALUATE_SECONDS} seconds to check; split it into smaller commands."
+
+
+class EvaluateDeadline(BaseException):
+    """A BaseException, so no `except Exception` between a nested check and the outermost evaluate can turn it into an allow."""
+
+
 def evaluate(command, cwd, disabled=()):
-    """Checks the command under two readings of a backslash and a newline: the shell's (`join_lines`) and every pair joined (`old_join`)."""
+    """Checks the command. The outermost call gives the whole check EVALUATE_SECONDS and denies when a nested check starts after that."""
+    if EVALUATE_DEADLINE[0] is not None:
+        if time.monotonic() >= EVALUATE_DEADLINE[0]:
+            raise EvaluateDeadline(f"more than {EVALUATE_SECONDS} seconds to check")
+        return evaluate_readings(command, cwd, disabled)
+    EVALUATE_DEADLINE[0] = time.monotonic() + EVALUATE_SECONDS
+    CHECKED_PROGRAMS.clear()
+    try:
+        return evaluate_readings(command, cwd, disabled)
+    except EvaluateDeadline as exc:
+        log_failure(exc, command, "deadline")
+        return DEADLINE_REASON
+    finally:
+        EVALUATE_DEADLINE[0] = None
+
+
+def evaluate_readings(command, cwd, disabled):
+    """Checks the command under each of its `readings`; any reading that denies denies."""
     if command.strip() == "agy -p /usage --output-format json":
         return None
     previous = READING[0]
     if not PANE_NEST[0]:
         PANE_SEEN.clear()
     try:
-        for reading in ("new", "old"):
-            if reading == "old" and "\\" not in command:
-                continue
+        for reading in readings(command):
             normalized = line_reading(reading)(command)
             READING[0] = reading
             reason = evaluate_reading(command, normalized, cwd, disabled)

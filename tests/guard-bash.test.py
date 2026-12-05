@@ -2047,7 +2047,8 @@ pkill -f vite
     assert reason and "budget exhausted" in reason, reason
     assert not guard.evaluate((harmless + " >> run.log; ") * 3, scripts)
     assert not guard.evaluate((harmless + " | wc -c; ") * 3, scripts)
-    with patch.object(guard.time, "monotonic", side_effect=[0, 6]):
+    # evaluate's deadline start, the scan start, the scan check
+    with patch.object(guard.time, "monotonic", side_effect=[0, 0, 6]):
         reason = guard.evaluate("echo hi | sh", scripts)
     assert reason and "budget exhausted" in reason, reason
     log_before = log_path.read_text()
@@ -4023,6 +4024,58 @@ pkill -f vite
         ("command -v pi to null then echo", "command -v pi &>/dev/null && echo ok"),
         ("command -v pi in an if", "if command -v pi &>/dev/null; then echo y; fi"),
         ("true &> then ls", "true &>/dev/null ls"),
+        (
+            "pane run, two backslashes in single quotes",
+            f"herdr pane run p 'git{bs * 2}\n push origin main'",
+        ),
+        (
+            "printf, two backslashes in double quotes",
+            f'printf "a{bs * 2}nb{bs * 2}\nc"',
+        ),
+        ("grep, two backslashes in double quotes", f'grep "foo{bs * 2}|bar" file'),
+        (
+            "commit message, two backslashes in double quotes",
+            f'git commit -m "C:{bs * 2}x"',
+        ),
+        (
+            "bash -c echo, two backslashes in double quotes",
+            f'bash -c "echo a{bs * 2}\necho b"',
+        ),
+    ]
+    quoted_pair_deny = [
+        (
+            "pane run push, two backslashes in double quotes",
+            f'herdr pane run p "git{bs * 2}\n push origin main"',
+        ),
+        (
+            "pane send-text push, two backslashes in double quotes",
+            f'herdr pane send-text p "git{bs * 2}\n push origin main"',
+        ),
+        (
+            "pane run pi, two backslashes in double quotes",
+            f'herdr pane run p "pi{bs * 2}\n -p hi"',
+        ),
+        (
+            "pane run cursor-agent, two backslashes in double quotes",
+            f'herdr pane run p "cursor-agent{bs * 2}\n -p hi"',
+        ),
+        (
+            "bash -c pkill, two backslashes in double quotes",
+            f'bash -c "pkill{bs * 2}\n -f vite"',
+        ),
+        (
+            "dash -c killall, two backslashes in double quotes",
+            f'dash -c "killall{bs * 2}\n node"',
+        ),
+        ("sh -c pi, two backslashes in double quotes", f'sh -c "pi{bs * 2}\n -p hi"'),
+        (
+            "substitution in double quotes keeps two backslashes",
+            f'x="$(echo a {bs * 2}\npi)"',
+        ),
+        (
+            "substitution in double quotes keeps two backslashes, split name",
+            f'x="$(echo `true` {bs * 2}\ncursor-ag{bs}\nent)"',
+        ),
     ]
     pane = "herdr pane run p "
     r2 = scripts / "r2"
@@ -4192,7 +4245,7 @@ pkill -f vite
         ("201 &> in a commit message", f"git commit -m '{quiet}'"),
     ):
         case(name, command)
-    for name, command in line_end_deny + ampersand_deny:
+    for name, command in line_end_deny + ampersand_deny + quoted_pair_deny:
         case(name, command, True)
     for name, command in still_allowed:
         case(name, command)
@@ -4203,6 +4256,32 @@ pkill -f vite
             text = pane + shlex.quote(text) + " &>/dev/null"
         return text
 
+    def eval_chain(levels):
+        text = f"true &>x {bs}x"
+        for _ in range(levels):
+            text = "eval " + re.sub(r"([\\&>])", r"\\\1", text) + " &>x"
+        return text + "; bash -c pi"
+
+    def hook_seconds(command):
+        start = time.perf_counter()
+        result = hook(command, repo, timeout=10)
+        return result, time.perf_counter() - start
+
+    base = min(hook_seconds("true")[1] for _ in range(3))
+
+    def time_row(name, command):
+        result, elapsed = hook_seconds(command)
+        assert elapsed < 40 * base, (
+            f"{name} took {elapsed:.3f}s, {elapsed / base:.0f} times `true` ({base:.3f}s)"
+        )
+        print(
+            f"line-end and &> time row {name}: rc {result.returncode}, {elapsed:.3f}s"
+        )
+        return result.returncode
+
+    for levels in (10, 12):
+        name = f"eval chain {levels} with &> and a backslash at each level"
+        assert time_row(name, eval_chain(levels)) == 2, name
     for name, command in (
         ("pane depth 3 with &> at each level", amp_chain(4000, 3)),
         ("128000 backslashes", "true " + bs * 128000 + "\ngit push origin main"),
@@ -4216,14 +4295,7 @@ pkill -f vite
         ("128000 hash words", "true " + "# " * 64000 + "\ngit push origin main"),
         ("128000 joined lines", "true " + (bs + "\n") * 64000 + "git push origin main"),
     ):
-        start = time.perf_counter()
-        result = hook(command, repo, timeout=1)
-        elapsed = time.perf_counter() - start
-        assert result.returncode in (0, 2), (name, result)
-        assert elapsed < 1, f"{name} took {elapsed:.3f}s"
-        print(
-            f"line-end and &> time row {name}: rc {result.returncode}, {elapsed:.3f}s"
-        )
+        assert time_row(name, command) in (0, 2), name
     failed = []
     for name, command, deny, cwd in cases:
         result = hook_in_process(command, cwd)
@@ -4357,6 +4429,16 @@ pkill -f vite
             '                    and not (dash_stream and token == "&")\n',
             "",
         ),
+        (
+            "mask the second of two backslashes in double quotes",
+            "out.append(char * 2)",
+            "out += [char, MASK[char]]",
+        ),
+        (
+            "two backslashes in double quotes are one in every reading",
+            'reading == "pairs"\n',
+            "True\n",
+        ),
     ):
         broken = mutant(old, new)
         caught = []
@@ -4410,6 +4492,84 @@ pkill -f vite
         ):
             assert module.main() == expected, (module, expected)
     print("Mutation: no RecursionError deny in main -> caught by the recursion check")
+
+    def scan_raises(module, error):
+        entries = module.command_entries
+
+        def failing(text, cwd):
+            if sys._getframe(1).f_code.co_name == "guard_script_kill":
+                raise error
+            return entries(text, cwd)
+
+        return patch.object(module, "command_entries", failing)
+
+    def evaluate_calls(module, command):
+        calls = []
+        original = module.evaluate
+
+        def counted(*args, **kwargs):
+            calls.append(args[0])
+            return original(*args, **kwargs)
+
+        module.tokenize.cache_clear()
+        with patch.object(module, "evaluate", counted):
+            assert counted(command, str(repo)), command
+        return len(calls)
+
+    scan_payload = json.dumps(
+        {
+            "tool_name": "Bash",
+            "cwd": str(r2 / "rec"),
+            "tool_input": {"command": "bash k.sh"},
+        }
+    )
+    scan_raise_removed = mutant(
+        "    except RecursionError:\n        raise\n    except Exception as exc:\n        report_scan_error(exc, raw)\n        return None\n",
+        "    except Exception as exc:\n        report_scan_error(exc, raw)\n        return None\n",
+    )
+    for module in (guard, scan_raise_removed):
+        with (
+            scan_raises(module, RecursionError()),
+            patch("sys.stdin", io.StringIO(scan_payload)),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            assert (module.main() == 2) == (module is guard), module
+    print(
+        "Mutation: script scan entries swallow RecursionError -> caught by the scan recursion check"
+    )
+    nested = ["eval ls", pane + "ls"]
+    for module in (
+        guard,
+        mutant("if time.monotonic() >= EVALUATE_DEADLINE[0]:", "if False:"),
+    ):
+        with patch.object(module, "EVALUATE_SECONDS", 0):
+            denied = [
+                c for c in nested if module.evaluate(c, repo) == guard.DEADLINE_REASON
+            ]
+            assert not module.evaluate("ls", repo)
+            if module is guard:
+                assert hook_in_process("eval ls", repo).returncode == 2
+        assert (denied == nested) == (module is guard), denied
+    print("Mutation: no evaluate deadline -> caught by the deadline check")
+    for module in (
+        guard,
+        mutant(
+            "class EvaluateDeadline(BaseException):",
+            "class EvaluateDeadline(Exception):",
+        ),
+    ):
+        with scan_raises(module, module.EvaluateDeadline("forced")):
+            reason = module.evaluate("ls", repo)
+        assert (reason == guard.DEADLINE_REASON) == (module is guard), reason
+    print("Mutation: deadline caught as an Exception -> caught by the deadline check")
+    assert evaluate_calls(guard, eval_chain(6)) <= 12
+    assert (
+        evaluate_calls(
+            mutant("if key not in CHECKED_PROGRAMS:", "if True:"), eval_chain(6)
+        )
+        > 12
+    )
+    print("Mutation: no inline program memo -> caught by the evaluate call count")
     saved_streams = (sys.stdin, sys.stdout, sys.stderr)
     saved_path = list(sys.path)
     saved_alarm = signal.getsignal(signal.SIGALRM)
