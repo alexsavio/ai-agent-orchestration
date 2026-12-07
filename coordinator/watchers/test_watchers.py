@@ -743,6 +743,237 @@ class WatcherTests(IsolatedTestCase):
                     ["RECYCLE workspace-demo:p1 Architect::Example 310k"],
                 )
 
+    def write_sensor_file(self, relpath, text, mtime):
+        path = self.base / relpath
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def collect_context_from_disk(self, raw):
+        with (
+            patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            patch.object(
+                w,
+                "command",
+                side_effect=self.herdr_reads(raw, json.dumps(raw["workspaces"])),
+            ),
+            patch.object(Path, "home", return_value=self.base),
+        ):
+            return w.collect("context", None)
+
+    def test_context_follows_newer_pane_record_after_compaction(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "263000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.tokens", "310000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1",
+            "session-compacted-002\n",
+            2000,
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-worker-001.tokens", "120000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-worker-compacted.tokens", "320000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-worker-compacted.window", "1000000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-task:p1",
+            "session-worker-compacted\n",
+            2000,
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            events = sorted(w.conditions("context", collected).values())
+        self.assertEqual(
+            events,
+            [
+                "RECYCLE workspace-demo:p1 Architect::Example 310k",
+                worker_line("320k"),
+            ],
+        )
+
+    def test_context_follows_pane_record_anchored_by_claude_session_start(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/sessions/4242.json",
+            json.dumps(
+                {"sessionId": "session-architect-001", "startedAt": 1000 * 1000}
+            ),
+            1000,
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.tokens", "305000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1",
+            "session-compacted-002\n",
+            2000,
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            events = list(w.conditions("context", collected).values())
+        self.assertEqual(events, ["RECYCLE workspace-demo:p1 Architect::Example 305k"])
+
+    def test_context_keeps_herdr_reading_until_compacted_session_has_usage(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "263000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.model",
+            "claude-opus-5-5\n",
+            2000,
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.window", "1000000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1",
+            "session-compacted-002\n",
+            2000,
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(
+            collected["usage"]["session-architect-001"], {"tokens": 263000}
+        )
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            self.assertEqual(w.conditions("context", collected), {})
+
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.tokens", "310000\n", 2100
+        )
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(collected["usage"]["session-architect-001"]["tokens"], 310000)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            self.assertEqual(
+                list(w.conditions("context", collected).values()),
+                ["RECYCLE workspace-demo:p1 Architect::Example 310k"],
+            )
+
+    def test_context_without_pane_record_reads_herdr_session(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "305000\n", 1000
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            events = list(w.conditions("context", collected).values())
+        self.assertEqual(events, ["RECYCLE workspace-demo:p1 Architect::Example 305k"])
+
+    def test_context_ignores_stale_pane_record_from_reused_pane(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-earlier.tokens", "350000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1", "session-earlier\n", 1000
+        )
+
+        for label, setup in (
+            ("no herdr files yet", lambda: None),
+            (
+                "newer claude session start than resumed usage file",
+                lambda: (
+                    self.write_sensor_file(
+                        ".claude/context-usage/session-architect-001.tokens",
+                        "1000\n",
+                        500,
+                    ),
+                    self.write_sensor_file(
+                        ".claude/sessions/5555.json",
+                        json.dumps(
+                            {
+                                "sessionId": "session-architect-001",
+                                "startedAt": 2000 * 1000,
+                            }
+                        ),
+                        2000,
+                    ),
+                ),
+            ),
+            (
+                "equal mtime herdr usage file",
+                lambda: self.write_sensor_file(
+                    ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+                ),
+            ),
+            (
+                "newer herdr usage file",
+                lambda: self.write_sensor_file(
+                    ".claude/context-usage/session-architect-001.tokens", "1000\n", 2000
+                ),
+            ),
+        ):
+            with self.subTest(case=label):
+                for rel in (
+                    ".claude/sessions/5555.json",
+                    ".claude/context-usage/session-architect-001.tokens",
+                ):
+                    (self.base / rel).unlink(missing_ok=True)
+                setup()
+                collected = self.collect_context_from_disk(raw)
+                with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+                    events = list(w.conditions("context", collected).values())
+                self.assertFalse(
+                    any(line.startswith("RECYCLE ") for line in events), events
+                )
+
+    def test_context_ignores_unsafe_pane_records_and_non_claude_agents(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-escaped.tokens", "350000\n", 2000
+        )
+
+        for content in (
+            "",
+            "   \n",
+            "../context-usage/session-escaped\n",
+            "a b\n",
+            "session-escaped\x00\n",
+            "x" * 260 + "\n",
+        ):
+            with self.subTest(content=repr(content[:20])):
+                self.write_sensor_file(
+                    ".claude/context-usage/panes/workspace-demo:p1", content, 2000
+                )
+                collected = self.collect_context_from_disk(raw)
+                self.assertEqual(
+                    collected["usage"]["session-architect-001"], {"tokens": 1000}
+                )
+
+        bad_utf8 = self.base / ".claude/context-usage/panes/workspace-demo:p1"
+        bad_utf8.write_bytes(b"\xff\xfe\n")
+        os.utime(bad_utf8, (2000, 2000))
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(collected["usage"]["session-architect-001"], {"tokens": 1000})
+
+        nul_pane = copy.deepcopy(raw)
+        w.agents(nul_pane["herdr"])[0]["pane_id"] = "workspace-demo\x00:p1"
+        collected = self.collect_context_from_disk(nul_pane)
+        self.assertEqual(collected["usage"]["session-architect-001"], {"tokens": 1000})
+
+        w.agents(raw["herdr"])[0]["agent"] = "codex"
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1", "session-escaped\n", 2000
+        )
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(collected["usage"]["session-architect-001"], {"tokens": 1000})
+
     def test_host_fractional_number_format(self):
         for free, swap, load, expected in (
             (

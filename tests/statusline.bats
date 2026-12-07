@@ -848,3 +848,62 @@ PY
   [ "$(strip_all "$output")" = "Claude | proj | "$'\xee\x9c\xa5'" main" ]
   [ ! -e "$HOME/.claude/coordinator/statusline-blocks" ]
 }
+
+@test "pane record stores the current session id atomically and updates after compaction" {
+  run env HERDR_PANE_ID=w1:p2 /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"session_id":"sess-before","workspace":{"current_dir":"/tmp"},"context_window":{"remaining_percentage":60,"current_usage":{"input_tokens":100000}}}
+JSON
+  [ "$status" -eq 0 ]
+  pane_file="$HOME/.claude/context-usage/panes/w1:p2"
+  [ "$(cat "$pane_file")" = "sess-before" ]
+  [ "$(find "$HOME/.claude/context-usage/panes" -name ".*" | wc -l | tr -d " ")" = 0 ]
+
+  exec 9<"$pane_file"
+  run env HERDR_PANE_ID=w1:p2 /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"session_id":"sess-after","workspace":{"current_dir":"/tmp"},"context_window":{"remaining_percentage":85,"current_usage":{"input_tokens":40000}}}
+JSON
+  [ "$status" -eq 0 ]
+  IFS= read -r old_sid <&9
+  exec 9<&-
+  [ "$old_sid" = "sess-before" ]
+  [ "$(cat "$pane_file")" = "sess-after" ]
+  [ "$(find "$HOME/.claude/context-usage/panes" -name ".*" | wc -l | tr -d " ")" = 0 ]
+}
+
+@test "pane record is skipped when HERDR_PANE_ID is unset, empty, or unsafe" {
+  run env -u HERDR_PANE_ID /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"session_id":"sess-1","workspace":{"current_dir":"/tmp"}}
+JSON
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.claude/context-usage/panes" ]
+
+  for bad in "" "." ".." "../escape" "a/b" "w1 p2"; do
+    run env HERDR_PANE_ID="$bad" /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"session_id":"sess-1","workspace":{"current_dir":"/tmp"}}
+JSON
+    [ "$status" -eq 0 ]
+    [ ! -e "$HOME/.claude/context-usage/panes" ]
+  done
+
+  for bad_sid in "." ".." "../escape" "a/b" "s 1"; do
+    run env HERDR_PANE_ID=w1:p2 /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<JSON
+{"session_id":"$bad_sid","workspace":{"current_dir":"/tmp"}}
+JSON
+    [ "$status" -eq 0 ]
+    [ ! -e "$HOME/.claude/context-usage/panes" ]
+  done
+}
+
+@test "pane record write failure removes temp file and keeps the previous record" {
+  mkdir -p "$HOME/.claude/context-usage/panes" "$BATS_TEST_TMPDIR/shim"
+  printf 'sess-old\n' >"$HOME/.claude/context-usage/panes/w1:p2"
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/shim/mv"
+  chmod +x "$BATS_TEST_TMPDIR/shim/mv"
+  PATH="$BATS_TEST_TMPDIR/shim:$PATH" run env HERDR_PANE_ID=w1:p2 /bin/bash "$BATS_TEST_DIRNAME/../statusline-command.sh" <<'JSON'
+{"session_id":"sess-new","workspace":{"current_dir":"/tmp"}}
+JSON
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"statusline: cannot write $HOME/.claude/context-usage/panes/w1:p2"* ]] || return 1
+  [ "$(cat "$HOME/.claude/context-usage/panes/w1:p2")" = "sess-old" ]
+  [ "$(find "$HOME/.claude/context-usage/panes" -name ".*" | wc -l | tr -d " ")" = 0 ]
+}

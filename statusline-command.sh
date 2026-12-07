@@ -60,6 +60,25 @@ if [ -n "$session_id" ]; then
   done
 fi
 
+# Per-pane current session id for the context watcher.
+if [ -n "$session_id" ] && [ -n "${HERDR_PANE_ID:-}" ]; then
+  case "$HERDR_PANE_ID" in
+    . | .. | */* | *\\* | *[[:space:]]*) ;;
+    *)
+      case "$session_id" in
+        . | .. | */* | *\\* | *[[:space:]]*) ;;
+        *)
+          pane_dir="$HOME/.claude/context-usage/panes"
+          pane_tmp=
+          { mkdir -p "$pane_dir" && pane_tmp=$(mktemp "$pane_dir/.$HERDR_PANE_ID.XXXXXX") \
+            && printf '%s\n' "$session_id" > "$pane_tmp" && mv -f -- "$pane_tmp" "$pane_dir/$HERDR_PANE_ID"; } 2>/dev/null \
+            || { [ -z "$pane_tmp" ] || rm -f -- "$pane_tmp"; echo "statusline: cannot write $pane_dir/$HERDR_PANE_ID" >&2; }
+          ;;
+      esac
+      ;;
+  esac
+fi
+
 # Run a command in its own process group with a 1-second timeout; emit stdout on exit 0.
 run_bounded() {
   local tmp pid watchdog rc=0

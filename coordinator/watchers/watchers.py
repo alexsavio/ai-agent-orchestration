@@ -6,6 +6,7 @@ import contextlib
 import fcntl
 import importlib.util
 import json
+import math
 import os
 import re
 import signal
@@ -2253,6 +2254,80 @@ def workspace_list():
         return None
 
 
+SESSION_USAGE_SUFFIXES = ("", ".tokens", ".usage", ".window", ".model")
+
+
+def _safe_sensor_name(value):
+    return bool(
+        isinstance(value, str)
+        and value
+        and value not in (".", "..")
+        and "/" not in value
+        and "\\" not in value
+        and "\x00" not in value
+        and not any(char.isspace() for char in value)
+    )
+
+
+def _session_anchor_ns(home, sid):
+    usage_dir = home / ".claude/context-usage"
+    newest = None
+    for suffix in SESSION_USAGE_SUFFIXES:
+        try:
+            mtime = (usage_dir / f"{sid}{suffix}").stat().st_mtime_ns
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    sessions_dir = home / ".claude/sessions"
+    try:
+        entries = list(sessions_dir.iterdir())
+    except OSError:
+        entries = ()
+    for entry in entries:
+        if entry.suffix != ".json":
+            continue
+        try:
+            data = json.loads(entry.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("sessionId") != sid:
+            continue
+        started = data.get("startedAt")
+        if (
+            isinstance(started, (int, float))
+            and not isinstance(started, bool)
+            and math.isfinite(started)
+            and started > 0
+        ):
+            started_ns = int(started * 1_000_000)
+            if newest is None or started_ns > newest:
+                newest = started_ns
+    return newest
+
+
+def pane_session(pane_id, sid):
+    if not _safe_sensor_name(pane_id) or not _safe_sensor_name(sid):
+        return sid
+    home = Path.home()
+    pane_file = home / ".claude/context-usage/panes" / pane_id
+    try:
+        with pane_file.open() as stream:
+            pane_mtime_ns = os.fstat(stream.fileno()).st_mtime_ns
+            raw = stream.read(257)
+    except (OSError, ValueError):
+        return sid
+    if len(raw) > 256:
+        return sid
+    candidate = raw.strip()
+    if not _safe_sensor_name(candidate) or candidate == sid:
+        return sid
+    anchor_ns = _session_anchor_ns(home, sid)
+    if anchor_ns is None or pane_mtime_ns <= anchor_ns:
+        return sid
+    return candidate
+
+
 def session_usage(sid):
     path = Path.home() / ".claude/context-usage" / sid
     try:
@@ -2612,7 +2687,14 @@ def collect(mode, before, scope="", base=None):
             sid = (agent.get("agent_session") or {}).get("value")
             if not sid:
                 continue
-            value = session_usage(sid)
+            target = (
+                pane_session(agent.get("pane_id"), sid)
+                if agent.get("agent") == "claude"
+                else sid
+            )
+            value = session_usage(target)
+            if not value and target != sid:
+                value = session_usage(sid)
             if value:
                 usage[sid] = value
         return {"herdr": raw, "usage": usage, "workspaces": workspace_list()}
