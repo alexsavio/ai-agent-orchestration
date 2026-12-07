@@ -6,7 +6,7 @@ Settings come from three places. Each setting has one scope and lives in only on
 - **Repo** settings (big-repo guard, legacy scan, focus report, merge gate checks) live at the root of each repo: `.orchestration.toml` is committed and shared, `.orchestration.local.toml` is personal. [`config/repo.orchestration.toml.example`](../config/repo.orchestration.toml.example) lists them.
 - `review.finalize_commands` and `review.finalize_comment` are repo settings the global file also accepts. The global value is the default for every repo, a repo file overrides it, and `finalize_commands = []` opts a repo out.
 - When the resolved `review.finalize_commands` names `/finalize-change-footprint` or `/finalize-code-comments` and not `/finalize-sweep`, `orch-settings` and the repo loader print one `WARNING:` line on stderr naming the file (or the `ORCH_REVIEW_FINALIZE_COMMANDS` variable) that set it. `/finalize-sweep` replaces those commands. The warning goes to stderr only; it does not affect the exit code or stdout.
-- An **exported** `ORCH_*` variable wins over both files, for every setting.
+- The settings loader gives **exported** `ORCH_*` variables precedence over both files. The acceptance gate reads its settings from the committed live base.
 
 A repo key in the global file (except the two `review.*` keys above), a global key in a repo file, an unknown key, a value of the wrong type, a list entry that is empty or contains its separator (whitespace, `,`, `|` or `:`) and invalid TOML are errors that name the file and the key. A script that lacks a setting or a command prints `ERROR: …` and exits with status 2. Reading TOML needs Python 3.11 or newer: the loader takes `ORCH_PYTHON3` from the environment, then `python3` on `PATH`, then the Homebrew paths.
 
@@ -217,6 +217,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 |---|---|---|---|
 | `guard.big_repo` | `ORCH_BIG_REPO` | `false` | Broad Git reads (git grep, cat-file over all objects) are blocked in this repo |
 | `audit.merge_gate_checks` | `ORCH_MERGE_GATE_CHECKS` | empty | Check names that only run on a full CI run; an approved PR on a non-default base reports "full CI ran" or "full CI not run" |
+| `review.acceptance_gate` | `ORCH_REVIEW_ACCEPTANCE_GATE` | `true` | Require acceptance evidence before github-write marks a PR ready or merges it. The wrapper reads the setting from the committed live base. |
 | `review.finalize_commands` | `ORCH_REVIEW_FINALIZE_COMMANDS` | `["/finalize-sweep"]` | Slash commands workers run before calling a PR done or ready, and again after every merge or rebase of the base; empty skips this step. The global file sets it for every repo; a repo file overrides it |
 | `review.finalize_comment` | `ORCH_REVIEW_FINALIZE_COMMENT` | `true` | After the approved findings are applied and pushed, the worker posts one PR comment with every finding. The global file sets it for every repo; a repo file overrides it |
 | `legacy.scan` | `ORCH_LEGACY_SCAN` | `false` | Open PRs of this repo are scanned for added lines that legacy.rules count (LEGACY line) |

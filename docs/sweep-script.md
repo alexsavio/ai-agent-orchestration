@@ -68,9 +68,9 @@ The gate emits `RECORD_COMMENT <id>` for its selected validated comment, includi
 
 Disputes are visible review-body lines: `Sweep dispute <sweep-comment-id>/<finding-id>: <specific code reason>`. List markers and indentation are accepted; fenced code, blockquotes and HTML comments are skipped. Reasons without a letter or digit, different sweep comments and reviews of other heads do not count. `post-review` evaluates only the body it is sending with APPROVE; dispute lines in a REQUEST_CHANGES, COMMENT or earlier review do not count toward it. Later gate checks read the reviewer's latest submitted review at that head.
 
-`review.finalize_commands = []` from the base settings (or dispatch's resolved value) skips record checks, while review posting still pins and checks the requested head. Dispatch checks for reusable evidence before starting agents, does not rerun a sweep merely because its findings need assessment. The independent review supplies that assessment.
+`review.finalize_commands = []` in the committed live base skips record checks, while review posting still pins and checks the requested head. Dispatch checks for reusable evidence before starting agents, does not rerun a sweep merely because its findings need assessment. The independent review supplies that assessment.
 
-`orch-sweep post-review` reads `{body, comments}` on stdin, gates APPROVE and pins `commit_id` to `--head`. An undisputed-fix refusal exits 3, posts nothing and ends its ERROR line with `undisputed: <sweep-comment-id>/<finding-id>, ...`; process/evidence refusals exit 1 and mean NOT POSTED, not REQUEST_CHANGES. Dispatch passes its resolved finalize setting in the post command. Tool failures, including uncertain review-POST outcomes, exit 2; do not post a replacement verdict or replay an uncertain request.
+`orch-sweep post-review` reads `{body, comments}` on stdin, gates APPROVE and pins `commit_id` to `--head`. An undisputed-fix refusal exits 3, posts nothing and ends its ERROR line with `undisputed: <sweep-comment-id>/<finding-id>, ...`; process/evidence refusals exit 1 and mean NOT POSTED, not REQUEST_CHANGES. Tool failures exit 2. When the response confirms a posted review and a failed local save, report the review URL and the missing local record. Leave an uncertain POST for outcome verification.
 
 ## Capacity
 

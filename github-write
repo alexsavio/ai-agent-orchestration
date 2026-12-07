@@ -9,4 +9,6 @@ while [ -L "$source" ]; do
   case "$source" in /*) ;; *) source=$directory/$source ;; esac
 done
 directory=$(cd -P "$(dirname "$source")" && pwd)
-exec python3 "$directory/lib/github_write.py" "$@"
+. "$directory/coordinator/watchers/coord-lib.sh"
+orch_python >/dev/null || exit 2
+exec "$ORCH_LOADER_PYTHON" "$directory/lib/github_write.py" "$@"

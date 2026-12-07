@@ -225,7 +225,7 @@ The Coordinator session is the user's remote channel. An instruction it relays a
 | Merge | architect | The user named that PR, directly or relayed by the Coordinator |
 | Merge, undraft, assign reviewers, deploy, push | Coordinator | Never |
 
-- A merge uses `gh pr merge <n> --squash` or `gh pr merge <n> --squash --auto`; never a merge commit or a rebase merge. The named PR must be approved, green and not draft when it merges.
+- A merge uses `github-write --timeout 60 pr merge <pr-url> --squash` with optional `--auto`. The named PR must be approved, green and ready when it merges.
 - An approval is not merge authorization. The Coordinator relays every approval and merge to its owner.
 - Acceptance gate before an architect calls work done: output diffs against base where rendering changed, a mutation table with a kill per guard and a unique kill per test, no spec edits in a pure refactor, linter and formatter both run, CI green on the actual head, any claim that decides behavior on live pages verified by the architect itself from the code, an independent review by the other family (or, when no other family is on, a fresh Sonnet pane of the author's family (Opus for an Opus author), a stronger allowed tier only for credentials, security, shared config, money, installer or watchers, or a HIGH finding; with no stronger allowed tier, a fresh pane of the strongest allowed tier that did not write the code), a removal audit when a PR deletes a public surface, and `/pr-defend` run on the current head.
 - A ready PR has a human reviewer. When there is none, the architect asks the user at once.

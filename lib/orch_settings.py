@@ -805,6 +805,13 @@ SETTINGS = [
         sep="|",
     ),
     _r(
+        "review.acceptance_gate",
+        "ORCH_REVIEW_ACCEPTANCE_GATE",
+        "bool",
+        True,
+        "Require acceptance evidence before github-write marks a PR ready or merges it. The wrapper reads the setting from the committed live base.",
+    ),
+    _r(
         "review.finalize_commands",
         "ORCH_REVIEW_FINALIZE_COMMANDS",
         "list",
@@ -1586,7 +1593,8 @@ def example(scope):
     else:
         header = (
             f"# Repo settings. Commit this as {REPO_FILE} at the repo root; personal overrides go in\n"
-            f"# {LOCAL_FILE} next to it (git-ignored). An exported ORCH_* variable wins over both.\n"
+            f"# {LOCAL_FILE} next to it (git-ignored). The settings loader gives exported ORCH_*\n"
+            "# values precedence. The acceptance gate reads its settings from the committed live base.\n"
         )
     return render(values, lines, header)
 
