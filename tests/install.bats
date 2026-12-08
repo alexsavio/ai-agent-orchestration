@@ -2424,6 +2424,8 @@ stub_claude_version() {
 
 # bats test_tags=guard-fail-closed
 @test "Bash guard hook gets no fail-closed keys when the Claude Code version is unknown" {
+  printf '#!/bin/sh\nexit 1\n' >"$BIN/claude"
+  chmod +x "$BIN/claude"
   fresh_install
   jq -e '[.hooks.PreToolUse[].hooks[] | select(.command | endswith("guard-bash.py"))] | length == 1 and all(has("onFailure") | not)' "$HOME/.claude/settings.json"
   contains "$output" 'onFailure'
