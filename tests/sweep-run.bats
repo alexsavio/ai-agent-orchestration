@@ -1475,7 +1475,7 @@ root=pathlib.Path(sys.argv[1]);installer=(root/"docs/installer.md").read_text()
 assert "| `orch-sweep` |" in installer and "sweep-script.md" in installer
 row=next(l for l in installer.splitlines() if l.startswith("| `orch-sweep-record` |"));assert "--exact" in row
 workers=(root/"docs/workers.md").read_text();assert "`orch-sweep`" in workers and "sweep-script.md" in workers
-gate=next(l for l in (root/"skills/architect/SKILL.md").read_text().splitlines() if l.startswith("9. **The repo"))
+gate=next(l for l in (root/"skills/architect/references/acceptance-gate.md").read_text().splitlines() if l.startswith("Item 9. **Finalize commands"))
 assert "script records are checked in full" in gate.lower()
 assert "`/pr-defend` ran on the current head" in (root/"skills/architect/SKILL.md").read_text()' "$ROOT"
   [ "$status" -eq 0 ]

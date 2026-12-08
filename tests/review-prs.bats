@@ -466,7 +466,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
     grep -qF 'no stronger allowed tier' "$ROOT/$file"
     grep -qF 'a fresh pane of the strongest allowed tier that did not write the code' "$ROOT/$file"
   done
-  grep -qF 'for a Fable author or with no stronger allowed tier' "$ROOT/skills/architect/SKILL.md"
+  grep -qF 'for a Fable author or with no stronger allowed tier' "$ROOT/skills/architect/references/acceptance-gate.md"
 }
 
 @test "the architect and Coordinator pick Claude tiers only from ORCH_CLAUDE_TIERS and run on one Codex model" {
@@ -504,7 +504,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 
 @test "an Opus author gets a fresh Opus reviewer and the Coordinator pins the Sonnet review" {
   grep -qF 'An Opus author gets a fresh Opus pane' "$ROOT/skills/architect/SKILL.md"
-  for file in skills/architect/SKILL.md skills/coordinate/SKILL.md skills/architect/references/dispatch.md; do
+  for file in skills/architect/references/acceptance-gate.md skills/coordinate/SKILL.md skills/architect/references/dispatch.md; do
     grep -qF 'a fresh Opus pane for an Opus author' "$ROOT/$file"
   done
   grep -qF 'a fresh Sonnet pane for a Haiku or Sonnet author' "$ROOT/skills/coordinate/SKILL.md"
@@ -521,7 +521,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 }
 
 @test "worker briefs tell workers not to call the advisor tool" {
-  for file in skills/architect/SKILL.md skills/architect/references/dispatch.md skills/architect/references/worker-recycle.md; do
+  for file in skills/architect/references/brief.md skills/architect/references/dispatch.md skills/architect/references/worker-recycle.md; do
     grep -qF 'advisor' "$ROOT/$file"
     grep -qF 'uncached on the advisor model' "$ROOT/$file"
   done
@@ -575,7 +575,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 }
 
 @test "the gate item 7 points to the reviewer template" {
-  grep -qF -- 'Brief the reviewer with [references/reviewer.md](references/reviewer.md)' "$ROOT/skills/architect/SKILL.md"
+  grep -qF -- 'Brief the reviewer with [reviewer.md](reviewer.md)' "$ROOT/skills/architect/references/acceptance-gate.md"
 }
 
 @test "the reviewer template pins the findings table header" {
