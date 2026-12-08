@@ -2469,6 +2469,35 @@ stub_claude_version() {
   install_ok
   jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | endswith("guard-bash.py"))] | length == 1 and all(.onFailure == "continue" and .timeout == 60)' "$settings"
   contains "$output" 'guard hook has onFailure "continue" and fails open; delete that key and run install.sh again to fail closed'
+  before=$(find "$HOME/.claude/backups" -name 'settings.json*' | wc -l)
+  install_ok
+  [ "$(find "$HOME/.claude/backups" -name 'settings.json*' | wc -l)" -eq "$before" ]
+}
+
+# bats test_tags=guard-fail-closed
+@test "an ORCH_CONFIG move on an entry that keeps its keys gets the new command and no no-keys note" {
+  stub_claude_version 2.1.294
+  mkdir -p "$HOME/.claude"
+  jq -n '{hooks: {PreToolUse: [{matcher: "Bash", hooks: [{type: "command", command: "ORCH_CONFIG=/old/orchestration.toml python3 ~/.claude/hooks/guard-bash.py", onFailure: "block", timeout: 60}]}]}}' >"$HOME/.claude/settings.json"
+  fresh_install
+  jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | endswith("guard-bash.py"))] | length == 1 and all((.command | startswith("ORCH_CONFIG=/old/") | not) and .onFailure == "block" and .timeout == 60)' "$HOME/.claude/settings.json"
+  not_contains "$output" 'a new guard entry gets no onFailure/timeout'
+}
+
+# bats test_tags=guard-fail-closed
+@test "a managed guard entry under the matcher * fails open, says so, and a second run makes no backup" {
+  stub_claude_version 2.1.294
+  fresh_install
+  settings="$HOME/.claude/settings.json"
+  jq '.hooks.PreToolUse[0].matcher = "*"' "$settings" >"$TMP/star.json"
+  cp "$TMP/star.json" "$settings"
+  stub_claude_version 2.1.339
+  install_ok
+  contains "$output" 'guard hook is not under the matcher "Bash", so it fails open; move it under "Bash" and run install.sh again'
+  jq -e '[.hooks.PreToolUse[] | select(.matcher == "*") | .hooks[]] | length == 1 and all(has("onFailure") | not)' "$settings"
+  before=$(find "$HOME/.claude/backups" -name 'settings.json*' 2>/dev/null | wc -l)
+  install_ok
+  [ "$(find "$HOME/.claude/backups" -name 'settings.json*' 2>/dev/null | wc -l)" -eq "$before" ]
 }
 
 # bats test_tags=guard-fail-closed

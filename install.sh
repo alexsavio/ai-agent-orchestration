@@ -816,7 +816,7 @@ claude_guard_extra() {
 
 # Adds our hooks, and the status line when none is set. Touches nothing else.
 merge_settings() {
-  local settings="$CLAUDE_DIR/settings.json" has_hook has_guard managed_guard current_guard current filter="." tmp created=0 backup extra needs_keys lacks_keys fails_open nokeys_note=false managed_entries
+  local settings="$CLAUDE_DIR/settings.json" has_hook has_guard managed_guard current_guard current filter="." tmp created=0 backup extra needs_keys lacks_keys fails_open nokeys_note=false bash_managed notbash_note=false managed_entries
   extra=$(claude_guard_extra)
   GUARD_BASH_CMD="ORCH_CONFIG=$(printf '%q' "$(placeholder_value ORCH_CONFIG)") python3 ~/.claude/hooks/guard-bash.py"
   if [ ! -e "$settings" ]; then
@@ -845,12 +845,15 @@ merge_settings() {
   needs_keys=$(jq --argjson extra "$extra" --arg managed "$MANAGED_GUARD_RE" "$managed_entries | map(. as \$h | select(\$extra | keys | any(. as \$k | \$h | has(\$k) | not))) | any" "$settings")
   lacks_keys=$(jq --arg managed "$MANAGED_GUARD_RE" "$managed_entries | map(select(has(\"onFailure\") | not)) | any" "$settings")
   fails_open=$(jq --arg managed "$MANAGED_GUARD_RE" "$managed_entries | map(select(has(\"onFailure\") and .onFailure != \"block\")) | any" "$settings")
+  bash_managed=$(jq --arg managed "$MANAGED_GUARD_RE" "$managed_entries | length > 0" "$settings")
   if [ "$has_guard" = true ]; then
     if [ "$managed_guard" = true ] || [ "$needs_keys" = true ]; then
       filter="$filter | .hooks.PreToolUse |= map(.matcher as \$matcher | if (\$matcher | bash_matcher) then (.hooks |= map(if .command == \"python3 ~/.claude/hooks/guard-bash.py\" or ((.command | type) == \"string\" and (.command | test(\$managed))) then (if \$matcher == \"Bash\" then (\$extra + (.command = \$guard)) else (.command = \$guard) end) else . end)) else . end)"
       [ "$extra" != '{}' ] || [ "$lacks_keys" != true ] || nokeys_note=true
+      [ "$extra" = '{}' ] || [ "$bash_managed" = true ] || notbash_note=true
     elif [ "$current_guard" = true ]; then
       say "already set" "$settings: PreToolUse Bash hook"
+      [ "$extra" = '{}' ] || [ "$bash_managed" = true ] || notbash_note=true
     else
       filter="$filter | .hooks.PreToolUse = ((.hooks.PreToolUse // []) + [{matcher: \"Bash\", hooks: [({type: \"command\", command: \$guard} + \$extra)]}])"
       say "added" "$settings: PreToolUse Bash hook ($GUARD_BASH_CMD)"
@@ -865,6 +868,9 @@ merge_settings() {
   fi
   if [ "$extra" != '{}' ] && [ "$fails_open" = true ]; then
     say "note" "$settings: guard hook has onFailure \"continue\" and fails open; delete that key and run install.sh again to fail closed"
+  fi
+  if [ "$notbash_note" = true ]; then
+    say "note" "$settings: guard hook is not under the matcher \"Bash\", so it fails open; move it under \"Bash\" and run install.sh again"
   fi
   current=$(jq -r '.statusLine.command // empty' "$settings")
   if [ -z "$current" ]; then
@@ -934,6 +940,7 @@ verify_guard() {
     python3 "$CLAUDE_DIR/hooks/guard-bash.py" 2>&1 >/dev/null) || status=$?
   case "$status:$reason" in
     "2:No AI attribution"*) say "verified" "$CLAUDE_DIR/hooks/guard-bash.py denies a forbidden command" ;;
+    0:* | 2:*) die "$CLAUDE_DIR/hooks/guard-bash.py did not deny a forbidden command (exit $status: ${reason:-no reason}); Bash is unguarded" ;;
     *) die "$CLAUDE_DIR/hooks/guard-bash.py did not deny a forbidden command (exit $status: ${reason:-no reason}); Bash is unguarded; if onFailure is block, every Bash command is blocked until you fix it: see docs/bash-guard.md" ;;
   esac
   reason=$(printf '%s' '{"toolCall":{"name":"run_command","args":{"CommandLine":"git commit -m \"Co-Authored-By: Claude\""}},"cwd":"/"}' |
