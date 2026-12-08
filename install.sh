@@ -802,9 +802,25 @@ personal_config() {
   say "repo settings" "per repo in .orchestration.toml (committed) and .orchestration.local.toml (git-ignored); see $ORCH_REPO/docs/settings.md"
 }
 
+# Prints the extra keys for the guard hook entry: fail closed (onFailure) with a timeout, but only
+# when this Claude Code is known to read them (2.1.295 or newer).
+claude_guard_extra() {
+  local version
+  version=$(claude --version 2>/dev/null | sed -n '1s/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+  if [ -n "$version" ] && [ "$(printf '%s\n%s\n' 2.1.295 "$version" | sort -V | head -n1)" = 2.1.295 ]; then
+    printf '%s\n' '{"onFailure":"block","timeout":30}'
+  else
+    printf '%s\n' '{}'
+  fi
+}
+
 # Adds our hooks, and the status line when none is set. Touches nothing else.
 merge_settings() {
-  local settings="$CLAUDE_DIR/settings.json" has_hook has_guard managed_guard current_guard current filter="." tmp created=0 backup
+  local settings="$CLAUDE_DIR/settings.json" has_hook has_guard managed_guard current_guard current filter="." tmp created=0 backup extra needs_keys
+  extra=$(claude_guard_extra)
+  if [ "$extra" = '{}' ]; then
+    say "note" "$settings: guard hook written without onFailure/timeout; they need Claude Code 2.1.295 or newer"
+  fi
   GUARD_BASH_CMD="ORCH_CONFIG=$(printf '%q' "$(placeholder_value ORCH_CONFIG)") python3 ~/.claude/hooks/guard-bash.py"
   if [ ! -e "$settings" ]; then
     printf '{}\n' >"$settings"
@@ -826,17 +842,18 @@ merge_settings() {
   has_guard=$(jq --arg guard "$GUARD_BASH_CMD" --arg managed "$MANAGED_GUARD_RE" --arg supported "$SUPPORTED_GUARD_RE" --arg literal "'\$HOME/.claude/hooks/guard-bash.py'" --arg quoted '"~/.claude/hooks/guard-bash.py"' "$BASH_MATCHER_JQ [.hooks.PreToolUse[]? | select(.matcher | bash_matcher) | .hooks[]?.command | select(type == \"string\") | select(. == \"python3 ~/.claude/hooks/guard-bash.py\" or . == \$guard or test(\$managed) or (test(\$supported) and (contains(\$literal) | not) and (contains(\$quoted) | not)))] | any" "$settings")
   managed_guard=$(jq --arg guard "$GUARD_BASH_CMD" --arg managed "$MANAGED_GUARD_RE" "$BASH_MATCHER_JQ [.hooks.PreToolUse[]? | select(.matcher | bash_matcher) | .hooks[]?.command | select(type == \"string\") | select(. == \"python3 ~/.claude/hooks/guard-bash.py\" or (. != \$guard and test(\$managed)))] | any" "$settings")
   current_guard=$(jq --arg guard "$GUARD_BASH_CMD" "$BASH_MATCHER_JQ [.hooks.PreToolUse[]? | select(.matcher | bash_matcher) | .hooks[]?.command | select(. == \$guard)] | any" "$settings")
+  needs_keys=$(jq --argjson extra "$extra" --arg managed "$MANAGED_GUARD_RE" "$BASH_MATCHER_JQ [.hooks.PreToolUse[]? | select(.matcher | bash_matcher) | .hooks[]? | select((.command | type) == \"string\" and (.command == \"python3 ~/.claude/hooks/guard-bash.py\" or (.command | test(\$managed)))) | . as \$h | select(\$extra | keys | any(. as \$k | \$h | has(\$k) | not))] | any" "$settings")
   if [ "$has_guard" = true ]; then
-    if [ "$managed_guard" = true ]; then
-      filter="$filter | .hooks.PreToolUse |= map(.matcher as \$matcher | if (\$matcher | bash_matcher) then (.hooks |= map(if .command == \"python3 ~/.claude/hooks/guard-bash.py\" or ((.command | type) == \"string\" and (.command | test(\$managed))) then .command = \$guard else . end)) else . end)"
+    if [ "$managed_guard" = true ] || [ "$needs_keys" = true ]; then
+      filter="$filter | .hooks.PreToolUse |= map(.matcher as \$matcher | if (\$matcher | bash_matcher) then (.hooks |= map(if .command == \"python3 ~/.claude/hooks/guard-bash.py\" or ((.command | type) == \"string\" and (.command | test(\$managed))) then (\$extra + (.command = \$guard)) else . end)) else . end)"
     elif [ "$current_guard" = true ]; then
       say "already set" "$settings: PreToolUse Bash hook"
     else
-      filter="$filter | .hooks.PreToolUse = ((.hooks.PreToolUse // []) + [{matcher: \"Bash\", hooks: [{type: \"command\", command: \$guard}]}])"
+      filter="$filter | .hooks.PreToolUse = ((.hooks.PreToolUse // []) + [{matcher: \"Bash\", hooks: [({type: \"command\", command: \$guard} + \$extra)]}])"
       say "added" "$settings: PreToolUse Bash hook ($GUARD_BASH_CMD)"
     fi
   else
-    filter="$filter | .hooks.PreToolUse = ((.hooks.PreToolUse // []) + [{matcher: \"Bash\", hooks: [{type: \"command\", command: \$guard}]}])"
+    filter="$filter | .hooks.PreToolUse = ((.hooks.PreToolUse // []) + [{matcher: \"Bash\", hooks: [({type: \"command\", command: \$guard} + \$extra)]}])"
   fi
   current=$(jq -r '.statusLine.command // empty' "$settings")
   if [ -z "$current" ]; then
@@ -855,7 +872,7 @@ merge_settings() {
     settings_saved=1
   fi
   tmp=$(mktemp)
-  jq --arg hook "$HOOK_CMD" --arg guard "$GUARD_BASH_CMD" --arg status "$STATUSLINE_CMD" --arg managed "$MANAGED_GUARD_RE" "$BASH_MATCHER_JQ $filter" "$settings" >"$tmp"
+  jq --argjson extra "$extra" --arg hook "$HOOK_CMD" --arg guard "$GUARD_BASH_CMD" --arg status "$STATUSLINE_CMD" --arg managed "$MANAGED_GUARD_RE" "$BASH_MATCHER_JQ $filter" "$settings" >"$tmp"
   cat "$tmp" >"$settings"
   rm -f "$tmp"
   [ "$has_hook" = true ] || say "added" "$settings: SessionStart hook ($HOOK_CMD)"
