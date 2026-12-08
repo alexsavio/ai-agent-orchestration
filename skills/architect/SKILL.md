@@ -183,7 +183,7 @@ Use `github-write --timeout 60 pr ready <pr-url>` to undraft.
 
 - routine implementation problem → worker → smart model
 - architectural uncertainty → worker → you
-- product or requirement ambiguity that cannot be resolved from the repo or issues → you → user. To ask the user, write the question file `~/.claude/coordinator/questions/<slug>.md` in the [questions format](../../docs/questions.md), run `ask-user-question <slug> ~/.claude/coordinator/questions/<slug>.md` from your own pane (with your `HERDR_PANE_ID`) to host the question beside you, then send the Coordinator one line `QUESTION <slug> ~/.claude/coordinator/questions/<slug>.md` to register yourself as the asker for answer relay. Keep the question in your status file’s `## Waits on the user` until answered; the Coordinator still relays the shared watcher’s answer verbatim.
+- product or requirement ambiguity that cannot be resolved from the repo or issues → you → user. Ask inline in your own pane with `AskUserQuestion` (one question at a time, 2–4 options, recommended option first), and keep the question in your status file’s `## Waits on the user` until answered.
 
 A worker's failure does not go straight to the user.
 
