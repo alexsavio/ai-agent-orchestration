@@ -117,7 +117,7 @@ Pruning uses the existing answers lock, so answer publication cannot race cancel
 successful `ask` prints only its answer to stdout; timeout exits nonzero with one
 clear line. The architect should use `list` to recover pending IDs after recycle.
 
-Codex has no automatic watcher usage sensor; its architect checks native context readings at idle/done and before new work, and sends asks through `codex queue`. Model-window lookup and the complete decision procedure are in [`worker-recycle.md`](../skills/architect/references/worker-recycle.md).
+Codex workers are watched by the context watcher via the newest usable `token_count` in their `$CODEX_HOME/sessions/` rollout tail (`last_token_usage.total_tokens` and `model_context_window`, with `$CODEX_HOME/models_cache.json` fallback for `gpt-`-prefixed models; both default to `~/.codex/`); asks go through `codex queue`. Model-window lookup and the complete decision procedure are in [`worker-recycle.md`](../skills/architect/references/worker-recycle.md).
 
 ## Codex global rules and skills
 

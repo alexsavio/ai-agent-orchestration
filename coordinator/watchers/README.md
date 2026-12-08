@@ -26,17 +26,20 @@ HOST RECOVERED when all flags clear. Context emits NOSENSOR per unreadable
 session of the Coordinator or an architect and RECYCLE with tokens or percentage, once per session id while it
 remains in the agent list. Departed session ids are pruned.
 
-Workers recycle through their architect. Each context pass also reads `herdr workspace list`. A Claude pane that is
+Workers recycle through their architect. Each context pass also reads `herdr workspace list`. A Claude or Codex pane that is
 neither the Coordinator nor an architect, in a workspace with an `owner` tag, emits
 `RECYCLE-WORKER-SOFT <pane> owner=<workspace> <name> <amount>` at `recycle.worker_soft_tokens` (300000),
 then `RECYCLE-WORKER-HARD` at `min(recycle.worker_hard_tokens, 0.6 × model window)` (configured hard: 450000).
-The status line publishes `.window` and `.model` next to `.tokens`. With missing window metadata,
+For Claude, the status line publishes `.window` and `.model` next to `.tokens`. For Codex, the watcher reads the bounded tail
+of the session's rollout JSONL under `$CODEX_HOME/sessions/<y>/<m>/<d>/` (default `~/.codex/sessions/<y>/<m>/<d>/`) for the newest usable `token_count` event's
+`last_token_usage.total_tokens` and `model_context_window`, falling back to `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`, scaled by `effective_context_window_percent` when present) for `gpt-`-prefixed models.
+With missing window metadata,
 there is no clamp: hard is at least soft and otherwise uses the configured hard. The watcher logs it
 once per live session. With a known window, remaining percentage uses the token thresholds; only an
 unknown window uses `recycle.pct` for SOFT. Each stage starts once per session/owner;
 HARD remains pending across decreasing readings. Only the Herdr
 agent name labels it, never the terminal title, which changes while a worker runs. A worker without an owner tag, a
-sensor (Codex panes have none) or a session id emits nothing. When the workspace list cannot be read, new worker lines
+sensor (such as `pi`, `cursor` or `gemini`, or a missing, unreadable or rollout with no usable `token_count`) or a session id emits nothing. When the workspace list cannot be read, new worker lines
 wait, saved ones are kept, architect lines still go out, and stderr gets
 `context: herdr workspace list unreadable (<error>); worker recycle alerts wait` (the workers watcher says `workers: … WORKER IDLE alerts wait`). An owner change clears the old line
 and starts one with the new owner; a departed session clears its saved SOFT or HARD line.
@@ -46,8 +49,7 @@ the message waits in the outbox (one try per 60 seconds, dropped after an hour).
 Coordinator's Monitor stays quiet. The architect then runs the
 [worker recycle](../../skills/architect/references/worker-recycle.md): ask NOW or FINISH in tokens at soft;
 silence defers a re-ask until idle/done, while hard orders the next call boundary. A live heavy slot
-delays even hard until release. Codex has no watcher usage sensor; its architect checks native context
-readings and asks through `codex queue`, using the fallback procedure in that reference.
+delays even hard until release. For Codex workers, asks go through `codex queue` using the procedure in that reference.
 
 ## Run the watchers without services
 

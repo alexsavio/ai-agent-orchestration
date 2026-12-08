@@ -4,12 +4,14 @@
 import argparse
 import contextlib
 import fcntl
+import glob
 import importlib.util
 import json
 import math
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -205,7 +207,8 @@ def worker_recycle(agent, value, owners):
     """`RECYCLE-WORKER-{SOFT,HARD} <pane> owner=<workspace> [<name>] <amount>` for a worker over the threshold whose workspace has
     an owner tag. Only the agent name labels it: a terminal title changes while the worker runs."""
     owner = owners.get(agent.get("workspace_id"))
-    stage = recycle_policy.stage(value) if owner else None
+    codex_home = _codex_home() if agent.get("agent") == "codex" else None
+    stage = recycle_policy.stage(value, codex_home=codex_home) if owner else None
     amount = (
         (
             f"{int(value['tokens']) // 1000}k"
@@ -239,15 +242,18 @@ def conditions(mode, raw):
         out = {}
         owners = workspace_owners(raw)
         for agent in agents(raw["herdr"]):
-            if agent.get("agent") != "claude":
+            kind = agent.get("agent")
+            if kind not in ("claude", "codex"):
                 continue
             label = agent.get("name") or agent.get("terminal_title_stripped") or ""
             sid = (agent.get("agent_session") or {}).get("value")
-            value = raw["usage"].get(sid, {})
+            value = raw["usage"].get(sid, {}) if sid else {}
             if not architect_like(agent):
                 line = worker_recycle(agent, value, owners)
                 if line:
                     out[sid] = line
+                continue
+            if kind != "claude":
                 continue
             if (
                 not sid
@@ -618,15 +624,16 @@ def reduce_context(before, after, raw):
             remembered[marker] = previous[marker]
             continue
         value = raw["usage"].get(sid, {})
+        codex_home = _codex_home() if agent.get("agent") == "codex" else None
         if (
-            agent.get("agent") == "claude"
+            agent.get("agent") in ("claude", "codex")
             and not architect_like(agent)
             and owners.get(agent.get("workspace_id"))
             and (value.get("tokens") is not None or value.get("remaining") is not None)
-            and recycle_policy.model_window(value) is None
+            and recycle_policy.model_window(value, codex_home=codex_home) is None
         ):
             print(
-                f"context: {agent['pane_id']} model window unavailable; using configured worker hard limit {recycle_policy.limits(value)[1]} tokens (no clamp)",
+                f"context: {agent['pane_id']} model window unavailable; using configured worker hard limit {recycle_policy.limits(value, codex_home=codex_home)[1]} tokens (no clamp)",
                 file=sys.stderr,
             )
             remembered[marker] = "logged"
@@ -2255,6 +2262,8 @@ def workspace_list():
 
 
 SESSION_USAGE_SUFFIXES = ("", ".tokens", ".usage", ".window", ".model")
+CODEX_ROLLOUT_TAIL_BYTES = 256 * 1024
+CODEX_STATE_DB = re.compile(r"state_(\d+)\.sqlite\Z")
 
 
 def _safe_sensor_name(value):
@@ -2343,6 +2352,193 @@ def session_usage(sid):
                 pass
         return value
     except Exception:
+        return {}
+
+
+def _codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def _codex_rollout_path(codex_home, sid):
+    sessions_dir = codex_home / "sessions"
+    try:
+        sessions_root = sessions_dir.resolve()
+        if not sessions_root.is_dir():
+            return None, None
+    except TimeoutError:
+        raise
+    except OSError:
+        return None, None
+    db_model = None
+    try:
+        databases = [
+            (int(match[1]), path)
+            for path in codex_home.glob("state_*.sqlite")
+            if (match := CODEX_STATE_DB.fullmatch(path.name))
+        ]
+    except TimeoutError:
+        raise
+    except OSError:
+        databases = []
+    if databases:
+        db_path = max(databases)[1]
+        try:
+            uri = db_path.resolve().as_uri() + "?mode=ro"
+            with contextlib.closing(
+                sqlite3.connect(uri, uri=True, timeout=0.1)
+            ) as conn:
+                conn.set_progress_handler(lambda: 1, 1_000_000)
+                try:
+                    row = conn.execute(
+                        "SELECT rollout_path, model FROM threads WHERE id = ?",
+                        (sid,),
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    row = conn.execute(
+                        "SELECT rollout_path, NULL FROM threads WHERE id = ?",
+                        (sid,),
+                    ).fetchone()
+            if row:
+                if isinstance(row[1], str) and row[1]:
+                    db_model = row[1]
+                if isinstance(row[0], str) and row[0]:
+                    candidate = Path(row[0]).resolve()
+                    if candidate.is_relative_to(sessions_root) and candidate.is_file():
+                        return candidate, db_model
+        except TimeoutError:
+            raise
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+    escaped = glob.escape(sid)
+    best = None
+    best_mtime = -1
+    for candidate in sessions_root.glob(
+        f"[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*-{escaped}.jsonl"
+    ):
+        try:
+            resolved = candidate.resolve()
+            if not resolved.is_relative_to(sessions_root) or not resolved.is_file():
+                continue
+            mtime = resolved.stat().st_mtime_ns
+        except TimeoutError:
+            raise
+        except OSError:
+            continue
+        if mtime > best_mtime:
+            best = resolved
+            best_mtime = mtime
+    return best, db_model
+
+
+def _codex_tail_usage(lines):
+    tokens = None
+    window = None
+    model = None
+    for line in reversed(lines):
+        if b'"token_count"' not in line and b'"turn_context"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        event_type = event.get("type")
+        if event_type == "turn_context" and model is None:
+            candidate = payload.get("model")
+            if isinstance(candidate, str) and candidate:
+                model = candidate
+        elif (
+            tokens is None
+            and event_type == "event_msg"
+            and payload.get("type") == "token_count"
+        ):
+            info = payload.get("info")
+            if not isinstance(info, dict):
+                continue
+            last = info.get("last_token_usage")
+            if not isinstance(last, dict):
+                continue
+            used = last.get("total_tokens")
+            if type(used) is not int or used <= 0:
+                continue
+            tokens = used
+            raw_window = info.get("model_context_window")
+            if type(raw_window) is int and raw_window > 0:
+                window = raw_window
+        if tokens is not None and (window is not None or model is not None):
+            break
+    return tokens, window, model
+
+
+def codex_session_usage(sid):
+    if not _safe_sensor_name(sid):
+        return {}
+    try:
+        path, db_model = _codex_rollout_path(_codex_home(), sid)
+        if path is None:
+            return {}
+        with path.open("rb") as stream:
+            first_line = stream.readline(CODEX_ROLLOUT_TAIL_BYTES + 1)
+            if first_line and len(first_line) <= CODEX_ROLLOUT_TAIL_BYTES:
+                try:
+                    header = json.loads(first_line)
+                except ValueError:
+                    header = None
+                if isinstance(header, dict) and header.get("type") == "session_meta":
+                    meta = header.get("payload")
+                    if not isinstance(meta, dict) or meta.get("id") != sid:
+                        return {}
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            offset = max(0, size - CODEX_ROLLOUT_TAIL_BYTES)
+            if offset > 0:
+                stream.seek(offset - 1)
+                raw_tail = stream.read(CODEX_ROLLOUT_TAIL_BYTES + 1)
+                preceding, chunk = raw_tail[:1], raw_tail[1:]
+                if preceding != b"\n":
+                    _, sep, chunk = chunk.partition(b"\n")
+                    if not sep:
+                        return {}
+            else:
+                stream.seek(0)
+                chunk = stream.read(CODEX_ROLLOUT_TAIL_BYTES)
+            tokens, window, model = _codex_tail_usage(chunk.splitlines())
+            if tokens is None:
+                return {}
+            if window is None and model is None:
+                model = db_model
+            if window is None and model is None and offset > 0:
+                stream.seek(0)
+                head = stream.read(CODEX_ROLLOUT_TAIL_BYTES)
+                for line in reversed(head.splitlines()):
+                    if b'"turn_context"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (
+                        isinstance(event, dict)
+                        and event.get("type") == "turn_context"
+                        and isinstance(event.get("payload"), dict)
+                    ):
+                        candidate = event["payload"].get("model")
+                        if isinstance(candidate, str) and candidate:
+                            model = candidate
+                            break
+        value = {"tokens": tokens}
+        if window is not None:
+            value["window"] = window
+        if model is not None:
+            value["model"] = model
+        return value
+    except TimeoutError:
+        raise
+    except (OSError, ValueError, RuntimeError):
         return {}
 
 
@@ -2687,14 +2883,16 @@ def collect(mode, before, scope="", base=None):
             sid = (agent.get("agent_session") or {}).get("value")
             if not sid:
                 continue
-            target = (
-                pane_session(agent.get("pane_id"), sid)
-                if agent.get("agent") == "claude"
-                else sid
-            )
-            value = session_usage(target)
-            if not value and target != sid:
-                value = session_usage(sid)
+            kind = agent.get("agent")
+            if kind == "claude":
+                target = pane_session(agent.get("pane_id"), sid)
+                value = session_usage(target)
+                if not value and target != sid:
+                    value = session_usage(sid)
+            elif kind == "codex" and not architect_like(agent):
+                value = codex_session_usage(sid)
+            else:
+                continue
             if value:
                 usage[sid] = value
         return {"herdr": raw, "usage": usage, "workspaces": workspace_list()}
