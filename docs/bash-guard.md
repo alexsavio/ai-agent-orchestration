@@ -37,7 +37,7 @@ It denies:
 >
 > **If a broken guard blocks every Bash command.** With `onFailure` set to `"block"`, these failures block every Bash command: a syntax or import error in the hook (exit 1), `python3` not on `PATH` (exit 127), a kill, and a run over 60 seconds.
 >
-> A missing or moved hook file makes `python3` exit 2. That blocks whatever `onFailure` says, and it did so before this change. To fix it, restore the file (run `install.sh` from the checkout) or remove the entry.
+> A missing or moved hook file makes `python3` exit 2, which blocks whatever `onFailure` says. To fix it, restore the file (run `install.sh` from the checkout) or remove the entry.
 >
 > Bash cannot fix a blocked Bash, so use the Edit tool. In `~/.claude/settings.json`, remove the entry or its `onFailure` key. Or repair the hook file. Claude Code picks the change up without a restart: "Direct edits to hooks in settings files are normally picked up automatically by the file watcher". If Edit is blocked too, edit the file in an editor outside Claude Code.
 >
