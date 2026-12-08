@@ -29,6 +29,17 @@ with (Path(os.environ["GITHUB_POLL_STATE_DIR"]) / "github-write.lock").open("a")
 PY
     fi
     cat "$SNAPSHOT" ;;
+  'api repos/acme/app/git/trees/'*)
+    [ "$2" = "repos/acme/app/git/trees/$BASE_SHA" ] || exit 1
+    case "${SLOW_SETTINGS_READ:-}" in
+      tree) exec sleep 6 ;;
+      blob) sleep 1.5 ;;
+    esac
+    printf '{"tree":[{"path":".orchestration.toml","sha":"%s"}]}\n' "$SETTINGS_BLOB" ;;
+  'api repos/acme/app/git/blobs/'*)
+    [ "$2" = "repos/acme/app/git/blobs/$SETTINGS_BLOB" ] || exit 1
+    if [ "${SLOW_SETTINGS_READ:-}" = blob ]; then exec sleep 6; fi
+    printf '{"content":"%s"}\n' "$SETTINGS_CONTENT" ;;
   'pr ready'|'pr merge') printf '%s\n' "$*" ;;
   *) exit 1 ;;
 esac
@@ -51,6 +62,9 @@ fixture() {
   git add .orchestration.toml
   git commit -qm base
   BASE_SHA=$(git rev-parse HEAD)
+  export SETTINGS_BLOB SETTINGS_CONTENT
+  SETTINGS_BLOB=$(git rev-parse "$BASE_SHA:.orchestration.toml")
+  SETTINGS_CONTENT=$(base64 <.orchestration.toml | tr -d '\n')
   git commit --allow-empty -qm head
   HEAD_SHA=$(git rev-parse HEAD)
   python3 -c 'import json, os
@@ -66,7 +80,7 @@ print(json.dumps(dict(url=os.environ["PR"], headRefOid=os.environ["HEAD_SHA"],
 review() {
   local session=$1 head=$2 state=${3:-APPROVED} body=${4:-}
   mkdir -p "$RECORDS/reviews"
-  printf '{"kind":"codex","session":"%s","event":"%s","head":"%s"}\n' "$session" "$state" "$HEAD_SHA" >"$RECORDS/reviews/PRR_fixture.json"
+  printf '{"kind":"%s","session":"%s","event":"%s","head":"%s"}\n' "${5:-codex}" "$session" "$state" "$HEAD_SHA" >"$RECORDS/reviews/PRR_fixture.json"
   python3 - "$head" "$state" "$body" <<'PY'
 import json, os, sys
 with open(os.environ["SNAPSHOT"]) as source:
@@ -79,7 +93,7 @@ with open(os.environ["SNAPSHOT"], "w") as target:
 PY
 }
 
-@test "gate passes a same-family independent approval at the exact head and reads GitHub once" {
+@test "gate passes a same-family independent approval at the exact head and reads the PR snapshot once" {
   fixture 'finalize_commands = []'
   review reviewer-session "$HEAD_SHA"
   run "$ROOT/orch-gate" check "$PR"
@@ -96,6 +110,15 @@ PY
   run "$ROOT/orch-gate" check "$PR"
   [ "$status" -ne 0 ]
   [[ "$output" == *'FAIL independent review'* ]]
+}
+
+@test "gate reads the pinned base settings outside the PR checkout" {
+  fixture 'finalize_commands = []'
+  review reviewer-session "$HEAD_SHA"
+  cd "$BATS_TEST_TMPDIR" || return 1
+  run "$ROOT/orch-gate" check "$PR"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'PASS finalize sweep - disabled by the live base settings'* ]]
 }
 
 @test "gate refuses a recorded approval attached to a stale GitHub commit" {
@@ -208,6 +231,61 @@ SH
   [ "$(wc -l <"$GH_READ_LOG" | tr -d ' ')" -eq 1 ]
 }
 
+@test "slow settings reads release the write lock at the caller deadline" {
+  fixture 'acceptance_gate = false'
+  python3 - "$ROOT/github-write" <<'PY'
+import fcntl
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+for stage in ("tree", "blob"):
+    state = Path(os.environ["GITHUB_POLL_STATE_DIR"]) / stage
+    lock_path = state / "github-write.lock"
+    started = time.monotonic()
+    with subprocess.Popen(
+        [sys.argv[1], "--timeout", "3", "pr", "ready", os.environ["PR"]],
+        env=dict(os.environ, GITHUB_POLL_STATE_DIR=str(state), SLOW_SETTINGS_READ=stage),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as writer:
+        try:
+            time.sleep(max(0, started + 4 - time.monotonic()))
+            with lock_path.open() as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise AssertionError(f"{stage}: writer still holds the lock") from error
+            stdout, stderr = writer.communicate(timeout=1)
+            assert writer.returncode == 1 and not stdout, (stage, stdout, stderr)
+            assert f"/git/{stage}s/" in stderr, stderr
+        finally:
+            if writer.poll() is None:
+                writer.communicate(timeout=10)
+PY
+  run grep -q '^pr ready' "$GH_CALL_LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "the gate refuses to start a GitHub read with no time remaining" {
+  run python3 - "$ROOT/lib" <<'PY'
+import sys
+import time
+
+sys.path.insert(0, sys.argv[1])
+import sweep_record
+
+try:
+    sweep_record.gh_json("api", "user", deadline=time.monotonic() - 1)
+except sweep_record.GateError as error:
+    print(error)
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = "GitHub gate deadline exceeded" ]
+  [ ! -e "$GH_CALL_LOG" ]
+}
+
 @test "github-write pins merge to the verified head and resolved PR" {
   fixture 'finalize_commands = []'
   review reviewer-session "$HEAD_SHA"
@@ -228,7 +306,7 @@ SH
   done
 }
 
-@test "record-author pins the live head and preserves the original writing session" {
+@test "record-author pins the live head" {
   fixture 'finalize_commands = []'
   rm "$RECORDS/author.json"
   run "$ROOT/orch-gate" record-author "$PR" --head "$BASE_SHA"
@@ -237,9 +315,154 @@ SH
   run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
   [ "$status" -eq 0 ]
   [[ "$(tail -1 "$GH_READ_LOG")" == 'pr view --json url,headRefOid -- '* ]]
-  AUTHOR_SESSION=other-session run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
-  [ "$status" -ne 0 ]
-  [[ "$(cat "$RECORDS/author.json")" == *'author-session'* ]]
+}
+
+@test "a Gemini conversation in two verified panes cannot approve its own head" {
+  fixture 'finalize_commands = []'
+  export GEMINI_SESSION=00000000-0000-4000-8000-000000000001
+  cat >"$BATS_TEST_TMPDIR/bin/herdr" <<'SH'
+#!/bin/sh
+printf '{"result":{"agent":{"agent":"agy","pane_id":"%s","agent_session":{"value":"%s"}}}}\n' "$3" "$GEMINI_SESSION"
+SH
+  "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  export HERDR_PANE_ID=review-pane
+  for uuid in "$GEMINI_SESSION" 00000000-0000-4000-8000-000000000002; do
+    rm "$RECORDS/defend.json"
+    GEMINI_SESSION="$uuid" "$ROOT/orch-gate" record-defend "$PR" --head "$HEAD_SHA"
+    session=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["session"])' "$RECORDS/defend.json")
+    review "$session" "$HEAD_SHA" APPROVED '' agy
+    run "$ROOT/orch-gate" check "$PR"
+    if [ "$uuid" = "$GEMINI_SESSION" ]; then
+      [ "$status" -eq 1 ]
+      [[ "$output" == *'FAIL independent review - no independent recorded approval'* ]]
+    else
+      [ "$status" -eq 0 ]
+    fi
+    [ "$session" = "$uuid" ]
+  done
+}
+
+@test "a recovered Gemini author without a session ID records both panes" {
+  fixture 'finalize_commands = []'
+  rm "$RECORDS/author.json"
+  cat >"$BATS_TEST_TMPDIR/bin/herdr" <<'SH'
+#!/bin/sh
+printf '{"result":{"agent":{"agent":"agy","pane_id":"%s"}}}\n' "$3"
+SH
+  for pane in original recovered; do
+    HERDR_PANE_ID="$pane" "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  done
+  for pane in original recovered independent; do
+    rm "$RECORDS/defend.json"
+    HERDR_PANE_ID="$pane" "$ROOT/orch-gate" record-defend "$PR" --head "$HEAD_SHA"
+    session=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["session"])' "$RECORDS/defend.json")
+    review "$session" "$HEAD_SHA" APPROVED '' agy
+    run "$ROOT/orch-gate" check "$PR"
+    if [ "$pane" = independent ]; then
+      [ "$status" -eq 0 ]
+    else
+      [ "$status" -eq 1 ]
+      [[ "$output" == *'FAIL independent review - no independent recorded approval'* ]]
+    fi
+  done
+}
+
+@test "concurrent author writes retain the existing author and each new session once" {
+  fixture 'finalize_commands = []'
+  GITHUB_POLL_STATE_DIR="$BATS_TEST_TMPDIR/second-poll" AUTHOR_SESSION=second \
+    "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA" &
+  second_pid=$!
+  AUTHOR_SESSION=third "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  wait "$second_pid"
+  "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  python3 - "$RECORDS/author.json" <<'PY'
+import json, sys
+
+with open(sys.argv[1]) as source:
+    authors = json.load(source)["authors"]
+assert sorted(a["session"] for a in authors) == ["author-session", "second", "third"], authors
+PY
+}
+
+@test "a damaged author list prevents approval and re-recording" {
+  fixture 'finalize_commands = []'
+  printf '{"head":"%s","authors":[{"kind":"codex","session":"valid"},{}]}\n' "$HEAD_SHA" >"$RECORDS/author.json"
+  review reviewer-session "$HEAD_SHA"
+  run "$ROOT/orch-gate" check "$PR"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'FAIL independent review - invalid author record'* ]]
+  run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'invalid author record'* ]]
+}
+
+@test "Gemini author identity survives activity in another conversation" {
+  fixture 'finalize_commands = []'
+  rm "$RECORDS/author.json"
+  export AGY_CONVERSATIONS_DIR="$BATS_TEST_TMPDIR/conversations"
+  export AGY_WORKTREE="$PWD"
+  session=00000000-0000-4000-8000-000000000002
+  mkdir "$AGY_CONVERSATIONS_DIR"
+  cat >"$BATS_TEST_TMPDIR/bin/herdr" <<'SH'
+#!/bin/sh
+printf '{"result":{"agent":{"agent":"agy","pane_id":"%s","cwd":"%s"}}}\n' "${AGY_REPORTED_PANE:-$3}" "$AGY_WORKTREE"
+SH
+  python3 - "$session" <<'PY'
+import os, sqlite3, sys
+from pathlib import Path
+
+store = Path(os.environ["AGY_CONVERSATIONS_DIR"])
+uri = Path(os.environ["AGY_WORKTREE"]).as_uri().encode()
+length = bytearray()
+remaining = len(uri)
+while remaining >= 128:
+    length.append((remaining & 127) | 128)
+    remaining >>= 7
+length.append(remaining)
+for mtime, session in enumerate(("00000000-0000-4000-8000-000000000001", sys.argv[1]), 1):
+    path = store / (session + ".db")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE trajectory_metadata_blob (data BLOB)")
+        db.execute("INSERT INTO trajectory_metadata_blob VALUES (?)", (b"\x0a" + length + uri,))
+    os.utime(path, (mtime, mtime))
+PY
+  AGY_REPORTED_PANE=unexpected-pane run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Herdr returned a different Gemini pane'* ]]
+  [ ! -e "$RECORDS/author.json" ]
+  run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; return 1; }
+  cp "$RECORDS/author.json" "$BATS_TEST_TMPDIR/first-author.json"
+  python3 - <<'PY'
+import os, sqlite3
+from pathlib import Path
+
+other = Path(os.environ["AGY_CONVERSATIONS_DIR"]) / "00000000-0000-4000-8000-000000000001.db"
+with sqlite3.connect(other) as db:
+    db.execute("CREATE TABLE activity (data BLOB)")
+PY
+  run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; return 1; }
+  cmp "$BATS_TEST_TMPDIR/first-author.json" "$RECORDS/author.json"
+  rm "$RECORDS/defend.json"
+  run "$ROOT/orch-gate" record-defend "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 0 ]
+  same_pane=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["session"])' "$RECORDS/defend.json")
+  review "$same_pane" "$HEAD_SHA" APPROVED '' agy
+  run "$ROOT/orch-gate" check "$PR"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'FAIL independent review - no independent recorded approval'* ]]
+  review "$session" "$HEAD_SHA" APPROVED '' agy
+  run "$ROOT/orch-gate" check "$PR"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'FAIL independent review - no independent recorded approval'* ]]
+  rm "$RECORDS/defend.json"
+  HERDR_PANE_ID=other-pane run "$ROOT/orch-gate" record-defend "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 0 ]
+  other_pane=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["session"])' "$RECORDS/defend.json")
+  review "$other_pane" "$HEAD_SHA" APPROVED '' agy
+  run "$ROOT/orch-gate" check "$PR"
+  [ "$status" -eq 0 ]
 }
 
 @test "record-defend writes its head and Herdr identity without a GitHub read" {

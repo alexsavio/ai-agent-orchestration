@@ -24,7 +24,7 @@ The script removes no worktree and no branch. A squash or rebase merge leaves th
 
 ## Bring a closed worker back
 
-The recovery line ends with the resume command of the worker's agent: `claude --resume <id>`, `codex resume <id>`, `agy --conversation <id>`, or `session <id>` for another agent. Run it in the worktree from the line, in a new pane. Start it as in step 5 of [`worker-recycle.md`](worker-recycle.md), with its `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` line first and that command in place of the fresh start. Keep the `owner=$HERDR_WORKSPACE_ID` tag on its workspace.
+The recovery line ends with the resume command of the worker's agent: `claude --resume <id>`, `codex resume <id>`, `agy --conversation <id>`, or `session <id>` for another agent. Run it in the worktree from the line, in a new pane. Start it as in step 5 of [`worker-recycle.md`](worker-recycle.md), with its `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` line first and that command in place of the fresh start. Keep the `owner=$HERDR_WORKSPACE_ID` tag on its workspace. For an open PR, have the recovered author run `orch-gate record-author <pr-url> --head <live-head>` in that pane before continuing.
 
 ## WORKER IDLE
 

@@ -2,12 +2,15 @@
 """Check the evidence required before a pull request is marked ready or merged."""
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,6 +21,7 @@ import sweep_record  # noqa: E402
 CHECKS = ("independent review", "finalize sweep", "pr-defend")
 FIELDS = "url,headRefOid,baseRefOid,baseRefName,author,reviews,comments"
 KINDS = {"claude", "codex", "agy"}
+AGY_PANE_PREFIX = "agy-pane-"
 GateError = sweep_record.GateError
 
 
@@ -28,13 +32,14 @@ def pr_parts(url):
     return match[1].lower(), str(int(match[2]))
 
 
-def snapshot(selector, repo=None, timeout=45, fields=FIELDS):
+def snapshot(selector, repo=None, *, deadline=None, fields=FIELDS):
     argv = ["gh", "pr", "view", "--json", fields]
     if repo:
         argv.extend(("--repo", repo))
     if selector:
         argv.extend(("--", selector))
     try:
+        timeout = sweep_record.github_timeout(deadline)
         result = github_poll.run(
             argv,
             lambda env, pass_fds: github_poll.capture(
@@ -97,16 +102,12 @@ def worker_identity(timeout=10):
         )
         agent = json.loads(done.stdout)["result"]["agent"]
         kind = agent.get("agent")
-        session = agent.get("agent_session")
-        if kind == "agy" and session is None:
-            workspace = Path(agent["cwd"])
-            if not workspace.is_absolute():
-                raise ValueError("Herdr did not report an absolute pane directory")
-            value = sweep_record.agy_conversation.resolve(
-                str(workspace), sweep_record.agy_store()
-            )
+        if kind == "agy" and agent.get("pane_id") != pane:
+            raise ValueError("Herdr returned a different Gemini pane")
+        if kind == "agy" and agent.get("agent_session") is None:
+            value = AGY_PANE_PREFIX + hashlib.sha256(pane.encode()).hexdigest()
         else:
-            value = session["value"]
+            value = agent["agent_session"]["value"]
         if not isinstance(value, str) or not sweep_record.TOKEN.fullmatch(value):
             raise ValueError("invalid worker session id")
         return {"kind": kind, "session": value}
@@ -161,10 +162,56 @@ def record_review(url, head, node, identity, event):
     )
 
 
+def read_authors(path, head):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except ValueError as error:
+        raise GateError(f"invalid author record at {path}") from error
+    if isinstance(record, dict) and record.get("head") == head:
+        authors = record.get("authors")
+        if authors is None and is_identity(record):
+            return [{"kind": record["kind"], "session": record["session"]}]
+        if isinstance(authors, list) and authors and all(map(is_identity, authors)):
+            return authors
+    raise GateError(f"invalid author record at {path}")
+
+
+def record_author(path, head, identity):
+    if not is_identity(identity):
+        raise GateError("the writing session must be Claude, Codex or Gemini")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            authors = read_authors(path, head)
+            if identity not in authors:
+                github_poll.write_state(
+                    path, {"head": head, "authors": [*authors, identity]}
+                )
+    except OSError as error:
+        raise GateError(f"cannot save {path}: {error}") from error
+    return path
+
+
+def independent(reviewer, author):
+    if reviewer["session"] == author["session"]:
+        return False
+    if reviewer["kind"] == author["kind"] == "agy":
+        return reviewer["session"].startswith(AGY_PANE_PREFIX) == author[
+            "session"
+        ].startswith(AGY_PANE_PREFIX)
+    return True
+
+
 def approval(pr, records):
     head = pr["headRefOid"]
-    author = read_record(records / "author.json", head)
-    if not author:
+    try:
+        authors = read_authors(records / "author.json", head)
+    except GateError as error:
+        return None, str(error)
+    if not authors:
         return None, "no author session record for the head"
     for review in reversed(pr["reviews"]):
         node = review.get("id", "")
@@ -173,7 +220,7 @@ def approval(pr, records):
         if (review.get("commit") or {}).get("oid") != head:
             continue
         reviewer = read_record(records / "reviews" / f"{node}.json", head)
-        if not reviewer or reviewer["session"] == author["session"]:
+        if not reviewer or not all(independent(reviewer, author) for author in authors):
             continue
         state = review.get("state")
         if reviewer.get("event") != state:
@@ -186,7 +233,9 @@ def approval(pr, records):
     return None, "no independent recorded approval on this head"
 
 
-def sweep_problem(pr, review):
+def sweep_problem(pr, review, deadline):
+    repo, _ = pr_parts(pr["url"])
+    base = pr["baseRefOid"]
     comments = [
         {
             "id": int(match[1]),
@@ -206,7 +255,7 @@ def sweep_problem(pr, review):
         pr["url"],
         head,
         pr["baseRefName"],
-        sweep_record.pr_merge_base(pr["baseRefOid"], head),
+        lambda: sweep_record.github_merge_base(repo, base, head, deadline=deadline),
         trusted,
         comments,
         (review or {}).get("body"),
@@ -218,11 +267,18 @@ def print_failure(error, stream):
         print(f"FAIL {label} - {sweep_record.one_line(str(error))}", file=stream)
 
 
-def check(selector, *, repo=None, allow_opt_out=False, timeout=45, stream=sys.stdout):
+def check(
+    selector, *, repo=None, allow_opt_out=False, deadline=None, stream=sys.stdout
+):
     """Print all checks and return the pinned PR only when the gate passes."""
+    if deadline is None:
+        deadline = time.monotonic() + sweep_record.GH_TIMEOUT
     try:
-        pr = snapshot(selector, repo, timeout)
-        config = sweep_record.committed_settings(pr["url"], pr["baseRefOid"])
+        pr = snapshot(selector, repo, deadline=deadline)
+        pr_repo, _ = pr_parts(pr["url"])
+        config = sweep_record.committed_settings(
+            pr_repo, pr["baseRefOid"], remote=True, deadline=deadline
+        )
         if allow_opt_out and config.get("review.acceptance_gate") is False:
             return pr
         head = pr["headRefOid"]
@@ -230,7 +286,7 @@ def check(selector, *, repo=None, allow_opt_out=False, timeout=45, stream=sys.st
         review, review_issue = approval(pr, records)
         finalize = sweep_record.finalize_enabled(config)
         try:
-            sweep_issue = sweep_problem(pr, review) if finalize else None
+            sweep_issue = sweep_problem(pr, review, deadline) if finalize else None
         except GateError as error:
             sweep_issue = str(error)
         defense = read_record(records / "defend.json", head)
@@ -286,10 +342,10 @@ def main(argv):
             pr = snapshot(args.pr_url, fields="url,headRefOid")
             if pr["headRefOid"] != args.head:
                 raise GateError(f"the live PR head is {pr['headRefOid']}")
-            path /= "author.json"
+            path = record_author(path / "author.json", args.head, identity)
         else:
-            path /= "defend.json"
-        print(write_record(path, args.head, identity))
+            path = write_record(path / "defend.json", args.head, identity)
+        print(path)
         return 0
     except GateError as error:
         print(f"ERROR {sweep_record.one_line(str(error))}", file=sys.stderr)

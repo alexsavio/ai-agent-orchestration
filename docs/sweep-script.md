@@ -18,7 +18,7 @@ For a manual record, an agy validator's id is its conversation id. The conversat
 
 An automated dispatcher inherits its invoking worker's Herdr pane context. Run `/review-prs` from a live Herdr worker so `run` can resolve that worker's session; a plain shell with no owning agent cannot supply transcript evidence. `--no-transcripts` remains CI attestation and cannot replace that session at the architect gate.
 
-When Herdr identifies a Gemini worker without a session ID, `orch-sweep` resolves the pane directory to a single conversation in Gemini's local store. For transcript-verified sweeps, a missing or ambiguous conversation stops the run before agents start. The worker can use either supported sweep-agent runtime.
+For a Gemini worker, use the verified pane's Herdr session ID for `--session`. When Herdr omits the session ID, use `agy-pane-` followed by the lowercase SHA-256 hex digest of the pane ID's UTF-8 bytes. The worker can use either supported sweep-agent runtime.
 
 `ORCH_HERDR_SESSION_TIMEOUT_S` is how many seconds that Herdr session lookup may take; the default is 10, and it must be an integer from 1 to 86400.
 
