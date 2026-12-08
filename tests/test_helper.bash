@@ -281,6 +281,8 @@ EOF
   python_bin=$(command -v python3) || return 1
   "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "tests need python3 3.11 or newer on PATH" >&2; return 1; }
   ln -s "$python_bin" "$BIN/python3"
+  printf '#!/bin/sh\nexit 1\n' >"$BIN/claude"
+  chmod +x "$BIN/claude"
   export PATH="$BATS_SERVICE_STUB_BIN:$BIN:/usr/bin:/bin:/usr/sbin:/sbin"
   export TMP BIN ORIGIN RADAR_ORIGIN
   export MISE_CWDS="$TMP/mise.cwds" MISE_CALLS="$TMP/mise.calls" CURL_CALLS="$TMP/curl.calls"
