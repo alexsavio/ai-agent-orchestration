@@ -39,6 +39,6 @@ It denies:
 >
 > A missing or moved hook file makes `python3` exit 2, which blocks whatever `onFailure` says. To fix it, use the Edit tool to remove the entry from `~/.claude/settings.json` (removing only `onFailure` does not help here), or restore the file: run `install.sh` from the checkout in a terminal outside Claude Code.
 >
-> For the other failures, Bash cannot fix a blocked Bash, so use the Edit tool. In `~/.claude/settings.json`, remove the entry or its `onFailure` key. Bash then runs unguarded until the guard is fixed on origin. Claude Code picks the change up without a restart: "Direct edits to hooks in settings files are normally picked up automatically by the file watcher". If it does not, restart Claude Code. If Edit is blocked too, edit the file in an editor outside Claude Code.
+> For the other failures, Bash cannot fix a blocked Bash, so use the Edit tool. In `~/.claude/settings.json`, remove the entry or its `onFailure` key. Bash then runs unguarded until you fix the cause (a broken hook file is fixed on origin). Claude Code picks the change up without a restart: "Direct edits to hooks in settings files are normally picked up automatically by the file watcher". If it does not, restart Claude Code. If Edit is blocked too, edit the file in an editor outside Claude Code.
 >
 > After the fix, delete the `onFailure` key (or the entry) and run the installer again. It writes `block` back. A `"continue"` you leave stays.
