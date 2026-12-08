@@ -203,11 +203,9 @@ teardown() {
   mkdir -p "$TMP/stub"
   printf '#!/bin/sh\necho cursor-agent\n' >"$TMP/stub/readlink"
   chmod +x "$TMP/stub/readlink"
-  # Keep install_cursor_cli's link. A self-link is invisible to command -v, so
-  # the host cursor-agent was what used to reach the hop cap.
+  # Keep install_cursor_cli's link on PATH: a self-link is invisible to command -v.
   export PATH="$TMP/stub:$TMP/bin:/usr/bin:/bin"
-  # Bash clears an alarm inherited across exec. Perl stays alive, and on the
-  # alarm kills the child's process group so a removed hop cap cannot hang.
+  # Perl owns the timer and kills the child's process group after 10 seconds.
   cat >"$TMP/bound.pl" <<'PL'
 $SIG{ALRM} = sub { kill 9, -$pid if $pid; exit 142 };
 alarm 10;
