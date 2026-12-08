@@ -169,6 +169,32 @@ def transcript(identifier, store=STORE):
         raise ValueError(f"agy conversation cannot read: {error}") from error
 
 
+def _activity_mtime(database):
+    """Return the newest mtime_ns across ``database`` and its WAL file."""
+    newest = database.stat().st_mtime_ns
+    wal = database.with_name(f"{database.name}-wal")
+    try:
+        if not wal.is_symlink():
+            newest = max(newest, wal.stat().st_mtime_ns)
+    except OSError:
+        pass
+    return newest
+
+
+def _has_parent(data, identifier):
+    """Return whether ``data`` records a parent or distinct root conversation."""
+    fields = dict(protobuf_fields(data))
+    if fields.get(5):
+        return True
+    root = fields.get(6)
+    if root:
+        try:
+            return str(uuid.UUID(root.decode())) != identifier
+        except (UnicodeDecodeError, ValueError):
+            return False
+    return False
+
+
 def resolve(folder, store=STORE, *, deadline=None):
     """Return the sole agy conversation for ``folder``, or ``None`` when unsure."""
     try:
@@ -191,5 +217,37 @@ def resolve(folder, store=STORE, *, deadline=None):
             except (OSError, sqlite3.Error, TooDeep, TypeError, ValueError):
                 return None
         return matches[0] if len(matches) == 1 else None
+    except OSError:
+        return None
+
+
+def resolve_latest(folder, store=STORE, *, deadline=None):
+    """Return the most recently active agy conversation for ``folder``, or ``None``."""
+    try:
+        paths = workspace_paths(folder)
+        candidates = []
+        for database in Path(store).glob("*.db"):
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
+            if database.is_symlink():
+                continue
+            try:
+                identifier = str(uuid.UUID(database.stem))
+                candidates.append((_activity_mtime(database), identifier, database))
+            except (OSError, ValueError):
+                continue
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for _, identifier, database in candidates:
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
+            try:
+                rows = conversation_data(database)
+                if any(matches_workspace(data, paths) for data in rows) and not any(
+                    _has_parent(data, identifier) for data in rows
+                ):
+                    return identifier
+            except (OSError, sqlite3.Error, TooDeep, TypeError, ValueError):
+                continue
+        return None
     except OSError:
         return None

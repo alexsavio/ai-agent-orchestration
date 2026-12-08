@@ -25,10 +25,9 @@ from pathlib import Path
 LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
 
+import orch_gate  # noqa: E402
 import orch_settings  # noqa: E402
 import sweep_record  # noqa: E402
-
-from coordinator.watchers import agy_conversation  # noqa: E402
 
 LIMIT = sweep_record.SLICE_LINES
 DEFAULT_MAX_SLICES = 25
@@ -990,39 +989,8 @@ def worker_session(no_transcripts):
     if not 0 < timeout <= 86400:
         raise Failure(bad_timeout)
     try:
-        pane = os.environ.get("HERDR_PANE_ID")
-        if not pane:
-            raise ValueError("HERDR_PANE_ID is missing")
-        done = subprocess.run(
-            ["herdr", "agent", "get", pane],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        if done.returncode:
-            raise ValueError("Herdr could not identify the worker")
-        agent = json.loads(done.stdout)["result"]["agent"]
-        if not isinstance(agent, dict):
-            raise ValueError("invalid Herdr agent record")
-        if agent.get("agent") == "agy" and agent.get("agent_session") is None:
-            workspace = agent.get("cwd")
-            if not isinstance(workspace, str) or not Path(workspace).is_absolute():
-                raise ValueError("Herdr did not report a Gemini pane directory")
-            session = agy_conversation.resolve(workspace, sweep_record.agy_store())
-            if session is None:
-                raise ValueError("no unique Gemini conversation for the Herdr pane")
-        else:
-            session = agent["agent_session"]["value"]
-        if not isinstance(session, str) or not sweep_record.TOKEN.fullmatch(session):
-            raise ValueError("invalid worker session id")
-        return session
-    except (
-        OSError,
-        subprocess.SubprocessError,
-        ValueError,
-        KeyError,
-        TypeError,
-    ) as error:
+        return orch_gate.worker_identity(timeout)["session"]
+    except orch_gate.GateError as error:
         if no_transcripts:
             return None
         raise Failure(
@@ -1239,38 +1207,7 @@ def pr_ref(url):
     return match.group(1), int(match.group(2))
 
 
-def post_review(args):
-    """Posts one review at --head; APPROVE only when the sweep gate passes."""
-    repo, number = pr_ref(args.pr)
-    try:
-        payload = json.load(sys.stdin)
-    except ValueError as error:
-        raise Failure(f"the review on stdin is not JSON: {error}") from error
-    if (
-        not isinstance(payload, dict)
-        or not isinstance(payload.get("body"), str)
-        or not isinstance(payload.get("comments", []), list)
-        or set(payload) - {"body", "comments"}
-    ):
-        raise Failure('the review on stdin is {"body": "...", "comments": [...]}')
-    if args.event == "APPROVE":
-        try:
-            why = sweep_record.gate(args.pr, args.head, review_body=payload["body"])
-        except sweep_record.GateError as error:
-            raise Failure(
-                f"APPROVE refused: cannot check the gate: {error}", 2
-            ) from error
-        if why:
-            raise Failure(
-                f"APPROVE refused: {why}",
-                3 if isinstance(why, sweep_record.OpenFix) else 1,
-            )
-    review = {
-        "commit_id": args.head,
-        "event": args.event,
-        "body": payload["body"],
-        "comments": payload.get("comments", []),
-    }
+def submit_review(repo, number, review):
     try:
         posted = start_github(
             [
@@ -1298,12 +1235,97 @@ def post_review(args):
             ACTIVE_GH.discard(posted)
     except (OSError, subprocess.SubprocessError) as error:
         raise Failure(f"review POST outcome unknown: {error}", 2) from error
-    if posted.returncode:
+    return posted.returncode, stdout, stderr
+
+
+def confirmed_self_approval(stdout, stderr):
+    reason = r"(?:cannot|can not|can't) approve your own pull request\.?"
+    diagnostics = re.findall(r"^gh: (.+) \(HTTP 422\)\s*$", stderr, re.MULTILINE)
+    if any(re.fullmatch(reason, line, re.IGNORECASE) for line in diagnostics):
+        return True
+    if not diagnostics:
+        return False
+    try:
+        response = json.loads(stdout)
+    except ValueError:
+        return False
+    errors = response.get("errors") if isinstance(response, dict) else None
+    if not isinstance(errors, list):
+        return False
+    messages = (
+        item.get("message") if isinstance(item, dict) else item for item in errors
+    )
+    return any(
+        isinstance(message, str)
+        and re.fullmatch(rf"(?:Review )?{reason}", message, re.IGNORECASE)
+        for message in messages
+    )
+
+
+def post_review(args):
+    """Post a review pinned to the requested head and record approved verdicts."""
+    repo, number = pr_ref(args.pr)
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError as error:
+        raise Failure(f"the review on stdin is not JSON: {error}") from error
+    if (
+        not isinstance(payload, dict)
+        or not isinstance(payload.get("body"), str)
+        or not isinstance(payload.get("comments", []), list)
+        or set(payload) - {"body", "comments"}
+    ):
+        raise Failure('the review on stdin is {"body": "...", "comments": [...]}')
+    identity = None
+    if args.event == "APPROVE":
+        try:
+            why = sweep_record.gate(args.pr, args.head, review_body=payload["body"])
+            if not why:
+                identity = orch_gate.worker_identity()
+                if not orch_gate.is_identity(identity):
+                    raise orch_gate.GateError(
+                        "the reviewer session must be Claude, Codex or Gemini"
+                    )
+        except sweep_record.GateError as error:
+            raise Failure(
+                f"APPROVE refused: cannot check the gate: {error}", 2
+            ) from error
+        if why:
+            raise Failure(
+                f"APPROVE refused: {why}",
+                3 if isinstance(why, sweep_record.OpenFix) else 1,
+            )
+    review = {
+        "commit_id": args.head,
+        "event": args.event,
+        "body": payload["body"],
+        "comments": payload.get("comments", []),
+    }
+    status, stdout, stderr = submit_review(repo, number, review)
+    if status and identity and confirmed_self_approval(stdout, stderr):
+        review["event"] = "COMMENT"
+        review["body"] = f"Verdict: APPROVE\n\n{review['body']}"
+        status, stdout, stderr = submit_review(repo, number, review)
+    if status:
         raise Failure(f"review POST outcome unknown: {stderr.strip()}", 2)
     try:
-        review_url = json.loads(stdout).get("html_url", "")
+        response = json.loads(stdout)
+        review_url = response.get("html_url", "")
     except (ValueError, AttributeError) as error:
         raise Failure("review POST outcome unknown: invalid response", 2) from error
+    if identity:
+        try:
+            orch_gate.record_review(
+                args.pr,
+                args.head,
+                response.get("node_id"),
+                identity,
+                "APPROVED" if review["event"] == "APPROVE" else "COMMENTED",
+            )
+        except orch_gate.GateError as error:
+            raise Failure(
+                f"review posted at {review_url}; cannot record it: {error}", 2
+            ) from error
     print(f"REVIEW {args.event} {review_url}")
     return 0
 

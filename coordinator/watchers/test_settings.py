@@ -1573,6 +1573,120 @@ class ClaudeTiersTest(SettingsTest):
             self.resolve(ORCH_CLAUDE_TIERS="")
 
 
+class StatuslineBlocksTest(SettingsTest):
+    resolve = ProvidersTest.resolve
+
+    def test_default_enables_all_blocks_in_display_order(self):
+        expected = [
+            "model",
+            "context",
+            "repo",
+            "worktree",
+            "branch",
+            "style",
+            "usage",
+        ]
+        self.assertEqual(s.BY_KEY["statusline.blocks"].default, expected)
+        self.assertEqual(
+            self.resolve()["ORCH_STATUSLINE_BLOCKS"],
+            ",".join(expected),
+        )
+
+    def test_custom_order_empty_list_and_env_override_are_preserved(self):
+        self.assertEqual(
+            self.resolve('[statusline]\nblocks = ["usage", "repo", "model"]\n')[
+                "ORCH_STATUSLINE_BLOCKS"
+            ],
+            "usage,repo,model",
+        )
+        self.assertEqual(
+            self.resolve("[statusline]\nblocks = []\n")["ORCH_STATUSLINE_BLOCKS"],
+            "",
+        )
+        self.assertEqual(
+            self.resolve(
+                '[statusline]\nblocks = ["model"]\n',
+                ORCH_STATUSLINE_BLOCKS="repo,branch",
+            )["ORCH_STATUSLINE_BLOCKS"],
+            "repo,branch",
+        )
+        self.assertEqual(
+            self.resolve(ORCH_STATUSLINE_BLOCKS="")["ORCH_STATUSLINE_BLOCKS"], ""
+        )
+
+    def test_unknown_and_duplicate_blocks_are_rejected_in_file_and_sanitized_in_env(
+        self,
+    ):
+        self.assertIn(
+            'statusline.blocks: unknown entry "clock"; known: model, context, repo, worktree, branch, style, usage',
+            self.error('[statusline]\nblocks = ["model", "clock"]\n'),
+        )
+        self.assertIn(
+            'statusline.blocks: duplicate entry "model"',
+            self.error('[statusline]\nblocks = ["model", "repo", "model"]\n'),
+        )
+        cfg = self.write("orchestration.toml", '[pr]\nauthor = "me"\n')
+        for override, expected, warned in (
+            ("model,model,unknown,repo", "model,repo", "unknown"),
+            ("unknown model,model", "model", "unknown model"),
+            ("model,", "model", '""'),
+        ):
+            with self.subTest(override=override):
+                env = {
+                    **os.environ,
+                    "ORCH_CONFIG": str(cfg),
+                    "ORCH_STATUSLINE_BLOCKS": override,
+                }
+                for cmd in ("print", "providers", "fill-models"):
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            str(REPO / "lib/orch_settings.py"),
+                            cmd,
+                            str(cfg),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertIn("WARNING:", proc.stderr)
+                    self.assertIn(warned, proc.stderr)
+                    if cmd == "print":
+                        self.assertIn(
+                            f"ORCH_STATUSLINE_BLOCKS={expected}\n", proc.stdout
+                        )
+
+    def test_statusline_cache_and_default_cli(self):
+        home = self.base / "cache-home"
+        env = {"HOME": str(home)}
+        default_cfg = home / ".claude/orchestration.toml"
+        default_cfg.parent.mkdir(parents=True, exist_ok=True)
+        default_cfg.write_text('[statusline]\nblocks = ["repo", "model"]\n')
+        stamp = s.statusline_config_stamp(default_cfg)
+        s.write_statusline_cache(["repo", "model"], env, source=default_cfg)
+        cache = s.statusline_cache_path(env)
+        self.assertEqual(cache.read_text(), f"# {stamp}\nrepo\nmodel\n")
+        alt_cfg = self.base / "alt.toml"
+        alt_cfg.write_text("[statusline]\nblocks = []\n")
+        s.write_statusline_cache([], env, source=alt_cfg)
+        self.assertEqual(cache.read_text(), f"# {stamp}\nrepo\nmodel\n")
+        s.write_statusline_cache([], env, source=default_cfg)
+        self.assertEqual(cache.read_text(), f"# {stamp}\n")
+        out = subprocess.run(
+            [
+                sys.executable,
+                str(REPO / "lib/orch_settings.py"),
+                "default",
+                "ORCH_STATUSLINE_BLOCKS",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(out, ",".join(s.STATUSLINE_BLOCKS))
+
+
 class DriftTest(SettingsTest):
     def test_coord_lib_keeps_every_schema_setting(self):
         text = (REPO / "coordinator/watchers/coord-lib.sh").read_text()
@@ -1613,6 +1727,14 @@ class DriftTest(SettingsTest):
             + "\n",
             doc,
         )
+
+    def test_usage_auto_refresh_help_mentions_independent_quota_probes(self):
+        row = next(
+            line
+            for line in s.markdown_table("global").splitlines()
+            if line.startswith("| `herdr.usage_auto_refresh` |")
+        )
+        self.assertIn("`herdr.quota_popup` probes independently", row)
 
     def test_links_to_the_settings_doc_reach_a_heading(self):
         def anchor(heading):

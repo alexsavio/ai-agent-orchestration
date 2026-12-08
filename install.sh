@@ -774,6 +774,15 @@ personal_config() {
   drop_removed_keys
   have=$(settings_cli keys "$CONFIG" 2>&1) || die "${have#ERROR: }"
   have=" $have "
+  case "$have" in
+    *" ORCH_STATUSLINE_BLOCKS "*) ;;
+    *)
+      local default_blocks
+      default_blocks=$(settings_cli default ORCH_STATUSLINE_BLOCKS) || die "cannot read default ORCH_STATUSLINE_BLOCKS"
+      write_config_key ORCH_STATUSLINE_BLOCKS "$default_blocks"
+      have="$have ORCH_STATUSLINE_BLOCKS "
+      ;;
+  esac
   load_config_cache
   local missing_project_keys=""
   for k in ORCH_PR_TABS_ORG ORCH_PR_TABS_DEFAULT_REPO ORCH_PR_TABS_OPEN_ALL; do
@@ -852,6 +861,12 @@ merge_settings() {
   [ "$has_hook" = true ] || say "added" "$settings: SessionStart hook ($HOOK_CMD)"
   [ "$has_guard" = true ] || say "added" "$settings: PreToolUse Bash hook ($GUARD_BASH_CMD)"
   [ -n "$current" ] || say "added" "$settings: statusLine ($STATUSLINE_CMD)"
+}
+
+merge_agy_settings() {
+  local slots
+  slots=$(config_value ORCH_HEAVY_SLOTS_DIR)
+  "$INSTALL_PYTHON" -I "$ORCH_REPO/lib/agy_settings.py" allow -- "$ORCH_REPO" "$CONFIG" "${slots:-"$CLAUDE_DIR/heavy-slots"}"
 }
 
 # Lets sessions run bind-self.py and heavy-slot stop themselves in auto mode. Appends the missing rules to permissions.allow and keeps every entry you have.
@@ -999,6 +1014,13 @@ render_services() {
         if [ -z "$(config_file_value ORCH_PR_AUTHOR)" ]; then
           label=$(basename "$t" .template)
           skip "${label%.*} watcher (set ORCH_PR_AUTHOR in $CONFIG)"
+          continue
+        fi
+        ;;
+      *coord-watcher-usage.*)
+        if [ "$(config_file_value ORCH_HERDR_USAGE_AUTO_REFRESH)" = 0 ]; then
+          label=$(basename "$t" .template)
+          skip "${label%.*} watcher (herdr.usage_auto_refresh is false)"
           continue
         fi
         ;;
@@ -1491,6 +1513,7 @@ fi
 step "$STEP_SETTINGS"
 personal_config
 merge_settings
+merge_agy_settings
 allow_bind_self
 verify_guard
 step "$STEP_ENV"

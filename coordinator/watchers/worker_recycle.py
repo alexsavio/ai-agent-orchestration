@@ -8,7 +8,12 @@ from decimal import Decimal
 from pathlib import Path
 
 
-def model_window(value):
+def _models_cache_path(codex_home=None):
+    base = Path(codex_home) if codex_home is not None else Path.home() / ".codex"
+    return base / "models_cache.json"
+
+
+def model_window(value, *, codex_home=None):
     window = value.get("window")
     if isinstance(window, str) and window.isascii() and window.isdecimal():
         window = int(window)
@@ -17,7 +22,7 @@ def model_window(value):
     model = value.get("model", "")
     if model.startswith("gpt-"):
         try:
-            cache = json.loads((Path.home() / ".codex/models_cache.json").read_text())
+            cache = json.loads(_models_cache_path(codex_home).read_text())
         except (OSError, ValueError):
             return None
         rows = cache.get("models") if isinstance(cache, dict) else None
@@ -33,23 +38,34 @@ def model_window(value):
             ):
                 return None
             if row["slug"] == model:
-                window = row["context_window"]
-        return window
+                pct = (
+                    row.get("effective_context_window_percent")
+                    if codex_home is not None
+                    else None
+                )
+                if pct is not None and (type(pct) is not int or not 1 <= pct <= 100):
+                    return None
+                window = (
+                    row["context_window"] * pct // 100
+                    if pct is not None
+                    else row["context_window"]
+                )
+        return window if window is None or window > 0 else None
     return None
 
 
-def limits(value):
+def limits(value, *, codex_home=None):
     soft = int(os.environ.get("ORCH_WORKER_SOFT_TOKENS", 300000))
     hard = int(os.environ.get("ORCH_WORKER_HARD_TOKENS", 450000))
-    window = model_window(value)
+    window = model_window(value, codex_home=codex_home)
     hard = min(hard, int(window * 0.6)) if window is not None else max(soft, hard)
     return soft, hard
 
 
-def used_tokens(value):
+def used_tokens(value, *, codex_home=None):
     if value.get("tokens") is not None:
         return int(value["tokens"])
-    window = model_window(value)
+    window = model_window(value, codex_home=codex_home)
     if window is not None and value.get("remaining") is not None:
         remaining = Decimal(str(value["remaining"]))
         if remaining.is_finite():
@@ -57,9 +73,9 @@ def used_tokens(value):
     return None
 
 
-def stage(value):
-    soft, hard = limits(value)
-    tokens = used_tokens(value)
+def stage(value, *, codex_home=None):
+    soft, hard = limits(value, codex_home=codex_home)
+    tokens = used_tokens(value, codex_home=codex_home)
     if tokens is not None:
         return "HARD" if tokens >= hard else "SOFT" if tokens >= soft else None
     if value.get("remaining") is not None:

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Starts a Gemini (agy) worker in an existing herdr pane:
 #   gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir>
-# <report-dir> is a direct subfolder of ~/.claude/worker-reports, the one folder there the worker may write unless the heavy-slot dir overlaps worker-reports.
+# <report-dir> is a direct subfolder of ~/.claude/worker-reports, created when missing.
 # It adds the pane's folder to trustedWorkspaces in agy's settings, so agy shows no trust prompt.
 # The model comes from models.gemini_worker or models.gemini_smart (agy model ids, e.g. gemini-4-neon-medium).
-# In agy's Auto mode, --settings grants sandbox paths and command prefixes for orch-signal-agy and selected gh subcommands.
 case ${ZSH_EVAL_CONTEXT:-} in *:file*) echo "run it, do not source it" >&2; return 1 ;; esac
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
@@ -78,65 +77,9 @@ orch_need_cmd jq
 cwd=$("$herdr_bin" pane get "$pane" | jq -er '.result.pane.cwd') || { echo "gemini-start.sh: cannot read the directory of pane $pane" >&2; exit 1; }
 case "$cwd" in /*) ;; *) echo "gemini-start.sh: pane $pane has no absolute directory: '$cwd'" >&2; exit 1 ;; esac
 
-# agy asks for trust unless trustedWorkspaces holds the folder's exact path.
-"$ORCH_LOADER_PYTHON" -I - "$HOME/.gemini/antigravity-cli/settings.json" "$cwd" <<'PY'
-import fcntl, json, os, stat, sys, tempfile
-
-shown = sys.argv[1]
-path, folder = os.path.realpath(shown), os.path.realpath(sys.argv[2])
-
-
-def refuse(why):
-    sys.exit(f"gemini-start.sh: {shown} {why}; fix it, then start again")
-
-
-def trust():
-    try:
-        with open(path, "rb") as stream:
-            mode = stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
-            raw = stream.read()
-    except FileNotFoundError:
-        mode, raw = 0o600, b"{}"
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except ValueError:
-        refuse("is not valid JSON")
-    if not isinstance(data, dict):
-        refuse("is not a JSON object")
-    trusted = data.setdefault("trustedWorkspaces", [])
-    if not isinstance(trusted, list):
-        refuse("has a trustedWorkspaces that is not a list")
-    if folder in trusted:
-        return
-    trusted.append(folder)
-    fd, temp = tempfile.mkstemp(prefix=".settings.", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            os.fchmod(stream.fileno(), mode)
-            json.dump(data, stream, indent=2, ensure_ascii=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp, path)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
-
-
-try:
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    # Serializes concurrent starts; agy does not take this lock.
-    with open(path + ".orch-lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        trust()
-except OSError as error:
-    sys.exit(f"gemini-start.sh: cannot write {shown}: {error}")
-PY
+"$ORCH_LOADER_PYTHON" -I "$checkout/lib/agy_settings.py" trust "$cwd"
 
 slots=${ORCH_HEAVY_SLOTS_DIR:-"$HOME/.claude/heavy-slots"}
 mkdir -p "$report_dir" "$slots"
-sandbox=$("$ORCH_LOADER_PYTHON" -I "$root/agy-sandbox-settings.py" --cwd "$cwd" \
-  --read "$(orch_config_path)" --read "$reports" \
-  --write "$report_dir" --write "$slots" --signal-wrapper "$wrapper") || { echo "gemini-start.sh: could not build the agy sandbox settings" >&2; exit 1; }
 
-exec "$herdr_bin" agent start "$name" --kind agy --pane "$pane" -- --model "$model" --mode auto --settings "$sandbox"
+exec "$herdr_bin" agent start "$name" --kind agy --pane "$pane" -- --model "$model" --mode auto

@@ -29,6 +29,7 @@ bin orch-signal-agy
 bin ask-user-question
 bin orch-agents
 bin orch-doctor
+bin orch-gate
 bin orch-settings
 bin orch-usage
 bin orch-sweep

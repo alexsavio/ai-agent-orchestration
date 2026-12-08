@@ -18,6 +18,7 @@ printf '%s\n' "$*" >>"$TMP/review-herdr.calls"
 case "$1 $2" in
   'pane close') [ -z "${PANE_CLOSE_FAILS:-}" ] || exit 1 ;;
   'pane split') printf '%s\n' '{"result":{"pane":{"pane_id":"w9-p2"}}}' ;;
+  'agent get') echo '{"result":{"agent":{"agent":"codex","agent_session":{"value":"reviewer-session"}}}}' ;;
   'agent prompt')
     if [ -n "${PROMPT_REJECTED:-}" ]; then echo '{"error":{"code":"agent_blocked"}}' >&2; exit 1; fi
     printf '%s' "$4" >"$TMP/review.prompt"
@@ -44,7 +45,7 @@ case "$*" in
   'api --paginate --slurp repos/acme/app/issues/7/comments') echo '[[]]' ;;
   'api -X POST repos/acme/app/pulls/7/reviews --input -')
     cat >"$TMP/post-review.json"
-    echo '{"html_url":"https://github.com/acme/app/pull/7#review-posted"}' ;;
+    echo '{"html_url":"https://github.com/acme/app/pull/7#review-posted","node_id":"PRR_fixture"}' ;;
 
   'api repos/acme/app/pulls/7 --jq .base.ref') [ -z "${BASE_READ_FAILS:-}" ] || exit 1; echo main ;;
   'api repos/acme/app/pulls/7 --jq [.head.repo.owner.login // "-", .head.repo.name // "-", .head.ref // "-"] | @tsv')
@@ -1898,10 +1899,10 @@ for state in ("pending", "blocked"):
   git -C "$TMP/app" -c user.name=t -c user.email=t@example.invalid commit -qm opt-out
   SHA=$(git -C "$TMP/app" rev-parse HEAD)
   export SHA
-  dispatch
+  ORCH_SWEEP_RECORD_BIN="$ROOT/orch-sweep-record" dispatch
   [ "$status" -eq 0 ]
   [ ! -e "$TMP/sweep.calls" ]
-  [ ! -e "$TMP/gate.calls" ]
+  contains "$output" 'SWEEP_DISABLED'
 }
 
 @test "lasting sweep exit one blocks while preflight tool errors release" {
@@ -1995,35 +1996,14 @@ PYTEST
   [ "$status" -eq 0 ]
 }
 
-@test "a personal opt-out reaches the actual post-review command without pane inheritance" {
+@test "dispatch runs a required sweep despite a global finalize opt-out" {
   stub_review_tools
-  : >"$TMP/none.toml"
-  echo .orchestration.local.toml >>"$TMP/app/.git/info/exclude"
-  printf '[review]\nfinalize_commands = []\n' >"$TMP/app/.orchestration.local.toml"
-  ORCH_SWEEP_BIN="$ROOT/orch-sweep" dispatch
+  printf '[review]\nfinalize_commands = []\n' >"$TMP/none.toml"
+  ORCH_SWEEP_RECORD_BIN="$ROOT/orch-sweep-record" GH_NO_REVIEW=1 dispatch
   [ "$status" -eq 0 ]
-  [ ! -e "$TMP/sweep.calls" ]
-  run python3 - "$TMP/review.prompt" "$TMP/app" "$ROOT/orch-sweep" <<'PYTEST'
-import json, os, re, shlex, subprocess, sys
-prompt, clone, helper = sys.argv[1:]
-head = subprocess.check_output(["git", "-C", clone, "rev-parse", "HEAD"], text=True).strip()
-command = re.search(r"no temp files or cleanup: (.*?) --pr ", open(prompt).read()).group(1)
-parts = shlex.split(command)
-setting, value = parts.pop(0).split("=", 1)
-assert setting == "ORCH_REVIEW_FINALIZE_COMMANDS" and value == "", command
-env = dict(os.environ)
-env.pop(setting, None)
-args = [helper, "post-review", "--pr", "https://github.com/acme/app/pull/7", "--head", head, "--event", "APPROVE", "--input", "-"]
-control = subprocess.run(args, cwd=clone, env=env, input=json.dumps({"body":"ready"}), text=True, capture_output=True)
-assert control.returncode == 1 and "no full orch-sweep comment" in control.stderr, control
-assert not os.path.exists(os.path.join(os.environ["TMP"], "post-review.json"))
-env[setting] = value
-posted = subprocess.run([*parts, *args[2:]], cwd=clone, env=env, input=json.dumps({"body":"ready"}), text=True, capture_output=True)
-assert posted.returncode == 0, posted
-assert json.load(open(os.path.join(os.environ["TMP"], "post-review.json")))["commit_id"] == head
-PYTEST
-  echo "$output"
-  [ "$status" -eq 0 ]
+  contains "$output" 'no full orch-sweep comment'
+  [ -s "$TMP/sweep.calls" ]
+  contains "$(cat "$TMP/review.prompt")" 'Sweep: reuse the newest acceptable orch-sweep comment'
 }
 
 @test "reuse prompt supplies the selected id accepted forms and refusal policy" {
