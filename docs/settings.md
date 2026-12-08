@@ -6,7 +6,7 @@ Settings come from three places. Each setting has one scope and lives in only on
 - **Repo** settings (big-repo guard, legacy scan, focus report, merge gate checks) live at the root of each repo: `.orchestration.toml` is committed and shared, `.orchestration.local.toml` is personal. [`config/repo.orchestration.toml.example`](../config/repo.orchestration.toml.example) lists them.
 - `review.finalize_commands` and `review.finalize_comment` are repo settings the global file also accepts. The global value is the default for every repo, a repo file overrides it, and `finalize_commands = []` opts a repo out.
 - When the resolved `review.finalize_commands` names `/finalize-change-footprint` or `/finalize-code-comments` and not `/finalize-sweep`, `orch-settings` and the repo loader print one `WARNING:` line on stderr naming the file (or the `ORCH_REVIEW_FINALIZE_COMMANDS` variable) that set it. `/finalize-sweep` replaces those commands. The warning goes to stderr only; it does not affect the exit code or stdout.
-- An **exported** `ORCH_*` variable wins over both files, for every setting.
+- The settings loader gives **exported** `ORCH_*` variables precedence over both files. The acceptance gate reads its settings from the committed live base.
 
 A repo key in the global file (except the two `review.*` keys above), a global key in a repo file, an unknown key, a value of the wrong type, a list entry that is empty or contains its separator (whitespace, `,`, `|` or `:`) and invalid TOML are errors that name the file and the key. A script that lacks a setting or a command prints `ERROR: …` and exits with status 2. Reading TOML needs Python 3.11 or newer: the loader takes `ORCH_PYTHON3` from the environment, then `python3` on `PATH`, then the Homebrew paths.
 
@@ -20,7 +20,7 @@ A repo key in the global file (except the two `review.*` keys above), a global k
 
 With the herdr env, `prefix+shift+s` opens a popup titled "Settings Orchestrator" that edits the global file. `herdr.settings_popup = false` plus a run of `install.sh` removes the key and the plugin; `python3 ~/.claude/coordinator/settings-view.py` runs the same editor in any terminal.
 
-It lists every setting the global file accepts by its short name, such as `codex_worker`, under the relevant tab, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The Doctor and Update tabs show diagnostics and actions. The last tab, Advanced, shows the settings file path followed by the `install` and `doctor` settings.
+It lists every setting the global file accepts by its short name, such as `codex_worker`, under the relevant tab, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The Doctor and Update tabs show diagnostics and actions. The last tab, Advanced, shows the settings file path, the `install` and `doctor` settings, and the Status line editor.
 
 | Tab | Sections |
 |---|---|
@@ -31,7 +31,7 @@ It lists every setting the global file accepts by its short name, such as `codex
 | Herdr | `herdr`, `user_todo`, `user_questions`, `remote_control` |
 | Doctor | [Doctor checks and advice](#doctor) |
 | Update | [Orchestrator updates](#-update-from-the-popup) |
-| Advanced | `install`, `doctor` |
+| Advanced | `install`, `doctor`, `statusline` |
 
 Enter edits a value in its row or opens the list editor. Enter confirms a value, `s` confirms a list, and Esc cancels the field or list edit. Confirmed changes stay in the popup until Apply writes them to the file. An on/off setting or a fixed set of values shows `‹ value ›`, and ← and → change it.
 
@@ -42,6 +42,7 @@ Enter edits a value in its row or opens the list editor. Enter confirms a value,
 | a list of fixed values (providers) | Enter, Space to tick, `s` to confirm |
 | text and numbers | Enter, type, Enter. Ctrl-U clears the field |
 | other lists | Enter, then `a` add, Enter edit, `x` delete, `J`/`K` move, `s` confirm |
+| status line (`statusline.blocks`) | On the Advanced tab: ↑ and ↓ select, Space toggles on/off, Shift+↑ and Shift+↓ move, `s` saves, `r` resets to the default order |
 
 On a selected setting, `u` selects its default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups matches by tab name. Clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter. Opening Settings again keeps an existing popup and its edits. Esc or `q` from the settings list closes the popup immediately when it is clean. With unsaved changes, `a` applies and closes, `s` discards and closes, and Esc returns to the editor. Clicking a row selects it, and clicking its value opens the editor for that setting.
 
@@ -122,6 +123,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 |---|---|---|---|
 | `doctor.ai` | `ORCH_DOCTOR_AI` | `true` | Enable Ask AI in the Doctor tab and orch-doctor --ai |
 | `doctor.timeout_s` | `ORCH_DOCTOR_TIMEOUT_S` | `60` | Maximum seconds for the Claude advice request |
+| `statusline.blocks` | `ORCH_STATUSLINE_BLOCKS` | `["model", "context", "repo", "worktree", "branch", "style", "usage"]` | Status line blocks to show, in display order (model, context, repo, worktree, branch, style, usage) |
 | `pr.author` | `ORCH_PR_AUTHOR` | empty | GitHub login whose open PRs the audit watches in the repos of the open workspaces ("@me" works); required by the audit watcher |
 | `pr.since` | `ORCH_PR_SINCE` | empty | Only PRs updated on or after this date (YYYY-MM-DD); empty means no date filter |
 | `pr.bot_reviewer_login` | `ORCH_BOT_REVIEWER_LOGIN` | empty | Optional bot whose "Needs a closer look" review raises a COPILOT line; empty disables bot-review events |
@@ -179,6 +181,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 | `herdr.todo_pane` | `ORCH_HERDR_TODO_PANE` | `true` | The Coordinator opens a to-do pane beside its own at start and after a recycle; `false` makes `todo-pane.sh` open none and close every pane labelled To-do. The to-do popup is separate |
 | `herdr.settings_popup` | `ORCH_HERDR_SETTINGS_POPUP` | `true` | install.sh links a Herdr plugin that opens a settings editor for this file in a popup on prefix+shift+s, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env |
 | `herdr.usage_popup` | `ORCH_HERDR_USAGE_POPUP` | `true` | install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin |
+| `herdr.usage_auto_refresh` | `ORCH_HERDR_USAGE_AUTO_REFRESH` | `true` | Automatically refresh AI usage in the background watcher and while the popup is open. With `false`, the usage watcher skips collection and the popup refreshes only on open and r. `herdr.quota_popup` probes independently. Disable both settings to stop automatic provider probes |
 | `herdr.update_popup` | `ORCH_HERDR_UPDATE_POPUP` | `true` | install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env |
 | `herdr.quota_popup` | `ORCH_HERDR_QUOTA_POPUP` | `true` | Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset |
 | `user_todo.status_dir` | `ORCH_USER_TODO_STATUS_DIR` | empty | To-do status directory; empty means ~/.claude/coordinator/status |
@@ -214,6 +217,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 |---|---|---|---|
 | `guard.big_repo` | `ORCH_BIG_REPO` | `false` | Broad Git reads (git grep, cat-file over all objects) are blocked in this repo |
 | `audit.merge_gate_checks` | `ORCH_MERGE_GATE_CHECKS` | empty | Check names that only run on a full CI run; an approved PR on a non-default base reports "full CI ran" or "full CI not run" |
+| `review.acceptance_gate` | `ORCH_REVIEW_ACCEPTANCE_GATE` | `true` | Require acceptance evidence before github-write marks a PR ready or merges it. The wrapper reads the setting from the committed live base. |
 | `review.finalize_commands` | `ORCH_REVIEW_FINALIZE_COMMANDS` | `["/finalize-sweep"]` | Slash commands workers run before calling a PR done or ready, and again after every merge or rebase of the base; empty skips this step. The global file sets it for every repo; a repo file overrides it |
 | `review.finalize_comment` | `ORCH_REVIEW_FINALIZE_COMMENT` | `true` | After the approved findings are applied and pushed, the worker posts one PR comment with every finding. The global file sets it for every repo; a repo file overrides it |
 | `legacy.scan` | `ORCH_LEGACY_SCAN` | `false` | Open PRs of this repo are scanned for added lines that legacy.rules count (LEGACY line) |
@@ -233,7 +237,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 
 ### ♊ gemini workers (agy)
 
-`models.gemini_worker` and `models.gemini_smart` are agy model ids, for example `gemini-4-neon-medium` and `gemini-4-neon-high`. Check ids with `agy models`. Both default to empty; empty means the gemini family is off. Per agy's docs, agy sends the code a worker reads and the prompts it gets to Google, and there is no per-repo opt-in like `[pi] deepseek`: once a gemini model is set, every repo may use Gemini, so set one only if you accept that. With at least one set (and `providers.enabled` empty, or `"gemini"` in the list), architects start workers with `~/.claude/coordinator/gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, which runs `herdr agent start --kind agy` with `--model`, `--mode auto` and `--settings` (sandbox paths and session command rules), takes no other arguments, and refuses while the agy plugin `install.sh` builds is missing (see `docs/workers.md`). One filled model serves both tiers, like Codex. A gemini worker runs in agy's Auto mode. The installed plugin runs the shared Bash guard through the agy adapter. The launcher loads native session grants from the settings generator. Personal Antigravity rules are configured separately under `permissions` in `~/.gemini/antigravity-cli/settings.json`. [Session settings generator](../coordinator/agy-sandbox-settings.py)
+`models.gemini_worker` and `models.gemini_smart` are agy model ids, for example `gemini-4-neon-medium` and `gemini-4-neon-high`. Check ids with `agy models`. Both default to empty; empty means the gemini family is off. Per agy's docs, agy sends the code a worker reads and the prompts it gets to Google, and there is no per-repo opt-in like `[pi] deepseek`: once a gemini model is set, every repo may use Gemini, so set one only if you accept that. With at least one set (and `providers.enabled` empty, or `"gemini"` in the list), architects start workers with `~/.claude/coordinator/gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, which runs `herdr agent start --kind agy` with `--model` and `--mode auto`, takes no other arguments, and refuses while the agy plugin `install.sh` builds is missing (see `docs/workers.md`). One filled model serves both tiers, like Codex. A gemini worker runs in agy's Auto mode. The installed plugin runs the shared Bash guard through the agy adapter. The adapter auto-approves commands the guard passes, which skips Auto’s default permission prompts. Antigravity loads native permissions from `~/.gemini/antigravity-cli/settings.json`. During a full install, the installer appends missing worker rules to `permissions.allow` and preserves existing rules in order, along with all other values. It warns and skips the file if the JSON or allow-list structure is invalid. [Gemini terminal sandbox paths](workers.md#terminal-sandbox-paths)
 
 DeepSeek sends the code to a remote API, so it is off for every repo. A repo opts in with `[pi] deepseek = true` in its personal `.orchestration.local.toml` (the main checkout's file also applies to its linked worktrees). The key in a committed `.orchestration.toml` is ignored with a warning, because a committed file would opt in every clone. The same key in a git-tracked `.orchestration.local.toml` is ignored too, and so is it when git cannot say whether the file is tracked (a broken index or a timeout), with a warning. DeepSeek counts as named when `deepseek` appears, in any case, in the provider or in the model id (`openrouter/deepseek/…`); every other provider, LM Studio included, needs no opt-in. `coordinator/pi-start.sh` enforces this when it starts a pi worker: it refuses an empty provider, ignores an exported `ORCH_PI_DEEPSEEK` and `GIT_*` variables, and its refusal tells the session to ask the user rather than edit the file. The Bash guard denies the ways around it; `docs/bash-guard.md` lists what stays open.
 

@@ -1,5 +1,6 @@
 # Repo settings. Commit this as .orchestration.toml at the repo root; personal overrides go in
-# .orchestration.local.toml next to it (git-ignored). An exported ORCH_* variable wins over both.
+# .orchestration.local.toml next to it (git-ignored). The settings loader gives exported ORCH_*
+# values precedence. The acceptance gate reads its settings from the committed live base.
 
 [guard]
 # Broad Git reads (git grep, cat-file over all objects) are blocked in this repo
@@ -10,6 +11,8 @@ big_repo = false
 merge_gate_checks = []
 
 [review]
+# Require acceptance evidence before github-write marks a PR ready or merges it. The wrapper reads the setting from the committed live base.
+acceptance_gate = true
 # Slash commands workers run before calling a PR done or ready, and again after every merge or rebase of the base; empty skips this step. The global file sets it for every repo; a repo file overrides it
 finalize_commands = ["/finalize-sweep"]
 # After the approved findings are applied and pushed, the worker posts one PR comment with every finding. The global file sets it for every repo; a repo file overrides it

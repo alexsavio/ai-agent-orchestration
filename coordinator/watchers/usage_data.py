@@ -1,7 +1,11 @@
 """Read the quota, cost and live worker records for the AI usage popup."""
 
+from __future__ import annotations
+
+import fcntl
 import heapq
 import json
+import logging
 import os
 import select
 import sqlite3
@@ -13,6 +17,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import question_remind
+from reminder_picker import RESET
 from usage_records import (
     FRESH_S,
     LedgerUnreadable,
@@ -31,6 +37,22 @@ PROBE_TIMEOUT = 6
 TAIL_BYTES = 256 * 1024
 ROLLOUTS_MAX = 48
 PROVIDERS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
+PROVIDER_TAGS = (("claude", "C"), ("codex", "X"), ("gemini", "G"))
+PALETTE = {
+    "claude": "\033[38;2;184;87;58m",
+    "codex": "\033[38;2;0;125;139m",
+    "gemini": "\033[38;2;56;128;74m",
+    "good": "\033[38;2;56;128;74m",
+    "tight": "\033[38;2;151;110;16m",
+    "short": "\033[38;2;202;67;63m",
+    "secondary": "\033[38;2;117;117;117m",
+    "divider": "\033[2m",
+    "active": "\033[1;7m",
+    "heading": "\033[1m",
+}
+REFRESH_INTERVAL = 60
+GEMINI_REFRESH_INTERVAL = 5 * 60
+AUTO_REFRESH_SETTING = "ORCH_HERDR_USAGE_AUTO_REFRESH"
 OVERVIEW = {
     "claude": ("Weekly",),
     "codex": ("Weekly",),
@@ -146,40 +168,36 @@ def read_chunks(proc, deadline, cancelled):
         yield chunk
 
 
-def stop_child(proc):
-    if proc.poll() is None:
-        proc.kill()
-
-
 def json_command(args, cancelled, **kwargs):
+    from watcher_runtime import probe_process
+
     if cancelled():
         return None
     deadline = time.monotonic() + PROBE_TIMEOUT
     try:
-        with subprocess.Popen(
+        with probe_process(
             args,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             **kwargs,
         ) as proc:
-            try:
-                raw = b"".join(read_chunks(proc, deadline, cancelled))
-                if proc.wait(timeout=max(0, deadline - time.monotonic())) == 0:
-                    return json.loads(raw)
-            finally:
-                stop_child(proc)
+            raw = b"".join(read_chunks(proc, deadline, cancelled))
+            if proc.wait(timeout=max(0, deadline - time.monotonic())) == 0:
+                return json.loads(raw)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
     return None
 
 
 def codex_rpc(cancelled):
+    from watcher_runtime import probe_process
+
     if cancelled():
-        return {}
+        return None
     deadline = time.monotonic() + PROBE_TIMEOUT
     try:
-        with subprocess.Popen(
+        with probe_process(
             ["codex", "app-server", "--listen", "stdio://"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -192,29 +210,27 @@ def codex_rpc(cancelled):
                 )
                 proc.stdin.flush()
 
-            try:
-                send(
-                    id=1,
-                    method="initialize",
-                    params={"clientInfo": {"name": "orch-usage", "version": "1"}},
-                )
-                pending = b""
-                for chunk in read_chunks(proc, deadline, cancelled):
-                    *lines, pending = (pending + chunk).split(b"\n")
-                    for line in lines:
-                        reply = mapping(json.loads(line))
-                        if reply.get("id") == 1:
-                            if "result" not in reply:
-                                return {}
-                            send(method="initialized")
-                            send(id=2, method="account/rateLimits/read")
-                        elif reply.get("id") == 2:
-                            return mapping(reply.get("result"))
-            finally:
-                stop_child(proc)
+            send(
+                id=1,
+                method="initialize",
+                params={"clientInfo": {"name": "orch-usage", "version": "1"}},
+            )
+            pending = b""
+            for chunk in read_chunks(proc, deadline, cancelled):
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    reply = mapping(json.loads(line))
+                    if reply.get("id") == 1:
+                        if "result" not in reply:
+                            return None
+                        send(method="initialized")
+                        send(id=2, method="account/rateLimits/read")
+                    elif reply.get("id") == 2:
+                        result = reply.get("result")
+                        return result if isinstance(result, dict) else None
     except (OSError, ValueError):
         pass
-    return {}
+    return None
 
 
 def codex_windows(bucket, observed, limit_id, *, rollout=False):
@@ -330,9 +346,21 @@ def rollout_limits(codex_home, now):
     ]
 
 
-def codex_limits(codex_home, cancelled):
+def codex_limits(codex_home, cancelled, *, cached=()):
     result = codex_rpc(cancelled)
     observed = time.time()
+    if result is None:
+        if cancelled():
+            return None
+        fallback = {}
+        readings = cached_readings(
+            [*cached, *rollout_limits(codex_home, observed)], observed
+        )
+        for limit in readings:
+            key = (limit.bucket_id, limit.duration)
+            if key not in fallback or limit.observed > fallback[key].observed:
+                fallback[key] = limit
+        return list(fallback.values()) or None
     buckets = mapping(result.get("rateLimitsByLimitId"))
     if not buckets:
         buckets = {"codex": result.get("rateLimits")}
@@ -389,10 +417,15 @@ def gemini_limits(cancelled):
 def gemini_windows(report, now):
     report = mapping(report)
     command = mapping(report.get("command"))
-    if report.get("status") != "SUCCESS" or command.get("name") != "usage":
-        return []
+    groups = mapping(command.get("data")).get("groups")
+    if (
+        report.get("status") != "SUCCESS"
+        or command.get("name") != "usage"
+        or not isinstance(groups, list)
+    ):
+        return None
     limits = []
-    for group in array(mapping(command.get("data")).get("groups")):
+    for group in groups:
         group = mapping(group)
         name = group.get("name")
         if not isinstance(name, str) or not name:
@@ -457,22 +490,195 @@ def weekly_costs(path, now):
     return sorted(result, key=lambda row: (-(row[1] or 0), row[0]))
 
 
-def collect_limits(home, codex_home, cancelled, now):
+def cache_path(home):
+    return Path(home) / ".claude/coordinator/usage-cache.json"
+
+
+def window_to_dict(item):
     return {
-        "claude": claude_limits(home, now),
-        "codex": codex_limits(codex_home, cancelled),
-        "gemini": gemini_limits(cancelled),
+        "label": item.label,
+        "used": item.used,
+        "reset": item.reset,
+        "duration": item.duration,
+        "observed": item.observed,
+        "bucket_id": item.bucket_id,
+        "quota_group": item.quota_group,
     }
 
 
-def collect(cancelled):
+def window_from_dict(raw):
+    entry = mapping(raw)
+    label = entry.get("label")
+    if not isinstance(label, str) or not label:
+        return None
+    span = entry.get("duration")
+    observed = entry.get("observed")
+    bucket_id = entry.get("bucket_id")
+    quota_group = entry.get("quota_group")
+    return window(
+        label,
+        entry.get("used"),
+        entry.get("reset"),
+        span if number(span) and span > 0 else None,
+        observed if number(observed) and 0 <= observed < 253402300799 else None,
+        bucket_id=bucket_id if isinstance(bucket_id, str) else None,
+        quota_group=quota_group if isinstance(quota_group, str) else None,
+    )
+
+
+def read_cache(path, *, missing_ok=True):
+    try:
+        payload = mapping(json.loads(Path(path).read_text()))
+    except FileNotFoundError:
+        if not missing_ok:
+            raise
+        return {}, None
+    except (OSError, ValueError):
+        return {}, None
+    raw_limits = mapping(payload.get("limits"))
+    limits = {}
+    for provider in PROVIDERS:
+        if provider not in raw_limits:
+            continue
+        limits[provider] = [
+            item
+            for raw in array(raw_limits.get(provider))
+            if (item := window_from_dict(raw)) is not None
+        ]
+    return limits, epoch(payload.get("gemini_probed_at"))
+
+
+def write_cache(path, limits, gemini_probed_at):
+    payload = {
+        "gemini_probed_at": gemini_probed_at,
+        "limits": {
+            provider: [window_to_dict(item) for item in limits.get(provider, ())]
+            for provider in PROVIDERS
+        },
+    }
+    try:
+        question_remind.atomic_write(path, json.dumps(payload, sort_keys=True))
+    except OSError:
+        pass
+
+
+def weekly_window(limits, provider):
+    return next(
+        (
+            item
+            for item in limits.get(provider, ())
+            if item.label == "Weekly"
+            and item.bucket_id is None
+            and item.quota_group is None
+        ),
+        None,
+    )
+
+
+def current_reading(item, now):
+    return (
+        item is not None
+        and item.used is not None
+        and (item.reset is None or item.reset > now)
+        and item.observed is not None
+        and 0 <= now - item.observed <= FRESH_S
+    )
+
+
+def cached_readings(limits, now):
+    return [item for item in limits if current_reading(item, now)]
+
+
+def cached_fallback(path, now):
+    limits, _ = read_cache(path)
+    return {provider: cached_readings(items, now) for provider, items in limits.items()}
+
+
+def style(text, shade, color):
+    return PALETTE[shade] + text + RESET if color else text
+
+
+def summary_line(limits, now, *, color=False):
+    parts = []
+    for provider, tag in PROVIDER_TAGS:
+        letter = style(tag, provider, color)
+        item = weekly_window(limits, provider)
+        if not current_reading(item, now):
+            parts.append(f"{letter} {style('?', 'secondary', color)}")
+            continue
+        status, _ = pace(item, now)
+        shade = "secondary" if status == "unknown" else status
+        pct = style(f"{round(item.used)}%", shade, color)
+        arrow = style("↑", "short", color) if status == "short" else ""
+        parts.append(f"{letter} {pct}{arrow}")
+    return " · ".join(parts)
+
+
+def auto_refresh_enabled(environ):
+    import orch_settings
+
+    try:
+        settings = orch_settings.resolved_global(
+            orch_settings.config_path(environ), environ
+        )
+    except (orch_settings.ConfigError, OSError) as error:
+        logging.getLogger(__name__).warning(
+            "Skipping automatic usage collection: %s", error
+        )
+        return False
+    return settings.get(AUTO_REFRESH_SETTING, "1") != "0"
+
+
+def collect_limits(home, codex_home, cancelled, now, *, force=False):
+    cache = cache_path(home)
+    if cancelled():
+        return cached_fallback(cache, now)
+    lock_path = cache.with_suffix(".lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return cached_fallback(cache, now)
+            cached_limits, gemini_probed_at = read_cache(cache)
+            claude = claude_limits(home, now)
+            codex = codex_limits(
+                codex_home, cancelled, cached=cached_limits.get("codex", ())
+            )
+            gemini_fresh = (
+                not force
+                and "gemini" in cached_limits
+                and gemini_probed_at is not None
+                and 0 <= now - gemini_probed_at < GEMINI_REFRESH_INTERVAL
+            )
+            gemini = None
+            if not gemini_fresh and not cancelled():
+                gemini = gemini_limits(cancelled)
+                gemini_probed_at = now
+            limits = {
+                "claude": claude,
+                "codex": cached_limits.get("codex", []) if codex is None else codex,
+                "gemini": cached_limits.get("gemini", []) if gemini is None else gemini,
+            }
+            if not cancelled():
+                write_cache(cache, limits, gemini_probed_at)
+            for provider, sample in (("codex", codex), ("gemini", gemini)):
+                if sample is None:
+                    limits[provider] = cached_readings(limits[provider], now)
+            return limits
+    except OSError:
+        return cached_fallback(cache, now)
+
+
+def collect(cancelled, *, force=False):
     from usage_workers import live_workers
 
     home = Path.home()
     codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     now = time.time()
     return Snapshot(
-        collect_limits(home, codex_home, cancelled, now),
+        collect_limits(home, codex_home, cancelled, now, force=force),
         weekly_costs(home / ".claude/coordinator/usage-ledger.tsv", now),
         live_workers(
             home, codex_home, lambda args: json_command(args, cancelled), cancelled

@@ -50,11 +50,11 @@ codex_agent() {
   printf '%s\n' '{"type":"event_msg","payload":{"type":"agent_message","encrypted_content":"gAAAA..."}}' >>"$dir/rollout-2026-11-06T10-00-00-$thread_id.jsonl"
 }
 
-# agy_agent <id> [brief]: an agy conversation transcript.
+# agy_agent <id> [brief] [role]: an agy conversation transcript.
 agy_agent() {
   mkdir -p "$AGY_CONVERSATIONS_DIR"
   python3 - "$AGY_CONVERSATIONS_DIR/$1.db" "${2:-finalize-sweep validator $HEAD_SHA
-session: $SESSION}" <<'PY'
+session: $SESSION}" "${3:-user}" <<'PY'
 import sqlite3, sys
 
 def field(number, value):
@@ -69,10 +69,14 @@ def field(number, value):
     value = value if isinstance(value, bytes) else value.encode()
     return varint(number << 3 | 2) + varint(len(value)) + value
 
-database, brief = sys.argv[1:]
+database, brief, role = sys.argv[1:]
 connection = sqlite3.connect(database)
 connection.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)")
-connection.execute("INSERT INTO steps VALUES (0, ?)", (field(19, field(2, brief)),))
+if role == "system":
+    payload = b"\x08\x65" + field(114, field(1, brief))
+else:
+    payload = field(19, field(2, brief))
+connection.execute("INSERT INTO steps VALUES (0, ?)", (payload,))
 connection.commit()
 connection.close()
 PY
@@ -220,6 +224,35 @@ check() {
   check
   [ "$status" -eq 0 ]
   [ "$output" = "OK: $REC covers $HEAD_SHA" ]
+}
+
+@test "an agy subagent system message with the validator brief passes" {
+  local id=11111111-1111-1111-1111-111111111111
+  agy_agent "$id" "" system
+  record 2 "[\"$id\"]"
+  check
+  [ "$status" -eq 0 ]
+  [ "$output" = "OK: $REC covers $HEAD_SHA" ]
+}
+
+@test "an agy subagent system message without the markers fails the brief check" {
+  local id=11111111-1111-1111-1111-111111111111
+  agy_agent "$id" "ordinary task" system
+  record 2 "[\"$id\"]"
+  check
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator $id brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "a Claude system message cannot serve as a validator brief" {
+  local dir="$CLAUDE_CONFIG_DIR/projects/-some-project/$SESSION/subagents"
+  mkdir -p "$dir"
+  printf '{"type":"system","message":{"role":"system","content":"finalize-sweep validator %s\\nsession: %s"}}\n' \
+    "$HEAD_SHA" "$SESSION" >"$dir/agent-a1b2c3.jsonl"
+  record 2 '["a1b2c3"]'
+  check
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator a1b2c3 brief must include finalize-sweep validator and name $HEAD_SHA" ]
 }
 
 @test "an agy transcript without a validator brief fails clearly" {
