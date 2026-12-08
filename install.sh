@@ -870,7 +870,7 @@ merge_settings() {
     say "note" "$settings: guard hook has onFailure \"continue\" and fails open; delete that key and run install.sh again to fail closed"
   fi
   if [ "$notbash_note" = true ]; then
-    say "note" "$settings: guard hook is not under the matcher \"Bash\", so it fails open; move it under \"Bash\" and run install.sh again"
+    say "note" "$settings: guard entry this installer wrote is not under the matcher \"Bash\", so it gets no onFailure/timeout; move it under \"Bash\" and run install.sh again"
   fi
   current=$(jq -r '.statusLine.command // empty' "$settings")
   if [ -z "$current" ]; then

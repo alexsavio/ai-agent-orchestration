@@ -2491,9 +2491,11 @@ stub_claude_version() {
   settings="$HOME/.claude/settings.json"
   jq '.hooks.PreToolUse[0].matcher = "*"' "$settings" >"$TMP/star.json"
   cp "$TMP/star.json" "$settings"
+  install_ok
+  not_contains "$output" 'is not under the matcher "Bash"'
   stub_claude_version 2.1.339
   install_ok
-  contains "$output" 'guard hook is not under the matcher "Bash", so it fails open; move it under "Bash" and run install.sh again'
+  contains "$output" 'guard entry this installer wrote is not under the matcher "Bash", so it gets no onFailure/timeout; move it under "Bash" and run install.sh again'
   jq -e '[.hooks.PreToolUse[] | select(.matcher == "*") | .hooks[]] | length == 1 and all(has("onFailure") | not)' "$settings"
   before=$(find "$HOME/.claude/backups" -name 'settings.json*' 2>/dev/null | wc -l)
   install_ok
@@ -2507,6 +2509,7 @@ stub_claude_version() {
   jq -n '{hooks: {PreToolUse: [{matcher: "*", hooks: [{type: "command", command: "python3 ~/.claude/hooks/guard-bash.py"}]}]}}' >"$HOME/.claude/settings.json"
   fresh_install
   jq -e '[.hooks.PreToolUse[] | select(.matcher == "*") | .hooks[]] | length == 1 and all(.command | startswith("ORCH_CONFIG=")) and all(has("onFailure") | not) and all(has("timeout") | not)' "$HOME/.claude/settings.json"
+  contains "$output" 'guard entry this installer wrote is not under the matcher "Bash"'
 }
 
 # bats test_tags=guard-fail-closed
