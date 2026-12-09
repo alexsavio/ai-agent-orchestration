@@ -293,12 +293,13 @@ class BalanceTests(IsolatedTestCase):
 
             def signal(pid, sig):
                 self.assertEqual(sig, 0)
-                self.assertGreater(pid, 0)
-                if pid > 2**31 - 1:
+                target_id = abs(pid)
+                self.assertGreater(target_id, 0)
+                if target_id > 2**31 - 1:
                     raise OverflowError()
-                if pid == 102:
+                if target_id == 102:
                     raise ProcessLookupError()
-                if pid == 103:
+                if target_id == 103:
                     raise PermissionError()
 
             with patch("watcher_platform.os.kill", side_effect=signal):

@@ -171,7 +171,7 @@ Open Herdr’s Agents panel to see worker activity grouped by architect. [Read m
 - [Workers](docs/workers.md). Follow agents in their own panes and worktrees as they report progress or hand off work.
 - [PR reviews](docs/pr-reviews.md). Find PRs waiting for your review, dispatch reviews, and check the evidence behind a PR.
 - [Finalize sweep](docs/sweep-script.md). Check a PR’s diff and description, validate findings, and record the reviewed head.
-- [Heavy slots](docs/heavy-slot.md). Share a cap on concurrent test runs, browsers, and builds.
+- [Heavy slots](docs/heavy-slot.md). Share a cap on concurrent test runs, browsers, and builds with automatic cleanup of dead slot records.
 - [Watchers](docs/watchers.md). Get updates when PRs change, workers need attention, or the machine is under pressure.
 - [Bash guard](docs/bash-guard.md). Block risky shell commands in agent sessions.
 - [Installer](docs/installer.md). Set up or update the skills, hooks, services, and Herdr integration.
