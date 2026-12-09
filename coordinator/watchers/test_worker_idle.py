@@ -185,7 +185,7 @@ class WorkerIdleTests(IsolatedTestCase):
         self.assertEqual(self.step(AFTER, pr=None), [])
         self.assertEqual(self.step(AFTER + 60), [])
 
-    def test_architects_and_the_coordinator_never_alert(self):
+    def test_architects_and_the_coordinator_never_emit_worker_idle(self):
         for kind in (
             {"role": "architect"},
             {"role": "coordinator"},
@@ -194,7 +194,8 @@ class WorkerIdleTests(IsolatedTestCase):
             with self.subTest(kind=kind):
                 self.base = Path(self.tmp.name) / str(sorted(kind.items()))
                 self.step(0, **kind)
-                self.assertEqual(self.step(AFTER, pr=False, **kind), [])
+                lines = self.step(AFTER, pr=False, **kind)
+                self.assertFalse(any(line.startswith("WORKER IDLE ") for line in lines))
 
     def test_a_workspace_without_an_owner_tag_never_alerts(self):
         self.step(0, owner=None)

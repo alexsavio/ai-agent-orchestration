@@ -173,7 +173,7 @@ TABS = [
     ("Models", ("providers", "models", "pi")),
     ("Workers", ("workers", "recycle", "heavy_slots", "review", "guard", "focus")),
     ("GitHub", ("pr", "pr_tabs", "audit", "legacy")),
-    ("Watchers", ("watchers", "alerts", "hog", "host")),
+    ("Watchers", ("watchers", "architects", "alerts", "hog", "host")),
     ("Herdr", ("herdr", "user_todo", "user_questions", "remote_control")),
     ("Doctor", ()),
     ("Update", ()),

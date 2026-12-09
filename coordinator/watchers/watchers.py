@@ -728,6 +728,44 @@ def reduce_idle(previous, raw, present):
     return found, cleared + fired
 
 
+def reduce_architect_idle(previous, raw):
+    now = raw.get("observed_at")
+    if now is None:
+        return previous, []
+    threshold = int(os.environ.get("ORCH_ARCHITECT_IDLE_S", "1800"))
+    current, events = {}, []
+    for row in agents(raw):
+        if (row.get("tokens") or {}).get("role") != "architect" or row.get(
+            "agent_status"
+        ) not in IDLE_STATUSES:
+            continue
+        pane = row["pane_id"]
+        session = (row.get("agent_session") or {}).get("value")
+        seq = row.get("state_change_seq")
+        old = previous.get(pane, {})
+        old_session = old.get("session")
+        same_session = not (session and old_session and session != old_session)
+        old_seq = old.get("seq") if same_session else None
+        same_state = seq is None or old_seq is None or seq == old_seq
+        entry = dict(old) if old and same_session and same_state else dict(since=now)
+        entry["session"] = session or old_session
+        entry["seq"] = seq if seq is not None else old_seq
+        elapsed = now - entry["since"]
+        if not entry.get("fired") and elapsed >= threshold:
+            label = (
+                row.get("name")
+                or row.get("terminal_title_stripped")
+                or row.get("agent")
+            )
+            name = " ".join((label or "").split()) or "architect"
+            prefix, suffix = f"ARCHITECT IDLE {pane} ", f" {int(elapsed // 60)}m"
+            budget = max(1, alert_policy.LINE_LIMIT - len(prefix) - len(suffix))
+            events.append(prefix + name[:budget] + suffix)
+            entry["fired"] = True
+        current[pane] = entry
+    return current, events
+
+
 def worker_snapshot(raw, previous, bad):
     by_pane = {row["pane_id"]: key for key, row in previous.items()}
     rows = agents(raw)
@@ -977,6 +1015,9 @@ def reduce_workers(before, raw):
     unreadable.sort()
     events = readfail_changes("WORKER", previous.get("unreadable", []), unreadable)
     idle, idle_events = reduce_idle(previous.get("idle", {}), raw, present)
+    architect_idle, architect_idle_events = reduce_architect_idle(
+        previous.get("architect_idle", {}), raw
+    )
     for key in sorted(set(old_bad) | set(bad)):
         old, new = old_bad.get(key, {}), bad.get(key, {})
         pane = new.get("pane") or (present[key]["pane_id"] if key in present else None)
@@ -1036,6 +1077,7 @@ def reduce_workers(before, raw):
             "waiting_read_failures", previous.get("waiting_read_failures", [])
         ),
         idle=idle,
+        architect_idle=architect_idle,
     )
     if idle_done:
         result["idle_done_ids"] = sorted(idle_done)
@@ -1043,7 +1085,7 @@ def reduce_workers(before, raw):
         result["resumed_done_ids"] = sorted(resumed)
     if signal_ids:
         result["signal_ids"] = signal_ids
-    return result, events + idle_events
+    return result, events + idle_events + architect_idle_events
 
 
 def pull_owners(command, prs, failed=None, work=None):

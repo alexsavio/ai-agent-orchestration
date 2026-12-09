@@ -203,6 +203,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 | `workers.wait_s` | `ORCH_WAIT_S` | `600` | Seconds idle or done before WORKER WAITING |
 | `workers.wait_repeat_s` | `ORCH_WAIT_REPEAT_S` | `1800` | Seconds between repeated waiting alerts and to-do answer failure alerts (minimum 60) |
 | `workers.idle_s` | `ORCH_WORKER_IDLE_S` | `7200` | Seconds idle or done before WORKER IDLE (no open PR) |
+| `architects.idle_s` | `ORCH_ARCHITECT_IDLE_S` | `1800` | Seconds idle or done before ARCHITECT IDLE |
 | `pr_tabs.org` | `ORCH_PR_TABS_ORG` | empty | Organization the PR tabs extension manages; empty turns org actions off |
 | `pr_tabs.default_repo` | `ORCH_PR_TABS_DEFAULT_REPO` | empty | Repo name for bare PR numbers; number jumps are off when pr_tabs.repos is empty too |
 | `pr_tabs.repos` | `ORCH_PR_TABS_REPOS` | empty | Repo names in pr_tabs.org the popup can send a bare PR number to, besides default_repo; the popup shows a picker when there are two or more |

@@ -214,6 +214,10 @@ wait_repeat_s = 1800
 # Seconds idle or done before WORKER IDLE (no open PR)
 idle_s = 7200
 
+[architects]
+# Seconds idle or done before ARCHITECT IDLE
+idle_s = 1800
+
 [pr_tabs]
 # Organization the PR tabs extension manages; empty turns org actions off
 org = ""

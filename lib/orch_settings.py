@@ -754,6 +754,14 @@ SETTINGS = [
         "Seconds idle or done before WORKER IDLE (no open PR)",
     ),
     _g(
+        "architects.idle_s",
+        "ORCH_ARCHITECT_IDLE_S",
+        "int",
+        1800,
+        "Seconds idle or done before ARCHITECT IDLE",
+        minimum=1,
+    ),
+    _g(
         "pr_tabs.org",
         "ORCH_PR_TABS_ORG",
         "str",
