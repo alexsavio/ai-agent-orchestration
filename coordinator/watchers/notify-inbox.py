@@ -552,7 +552,7 @@ def snapshot_lines(mode, before):
         return [
             line
             for key, line in before.items()
-            if not key.startswith(w.WINDOW_WARN_PREFIX)
+            if key != w.RECYCLE_READINGS and not key.startswith(w.WINDOW_WARN_PREFIX)
         ]
     if mode == "hog":
         return list(before.values())
