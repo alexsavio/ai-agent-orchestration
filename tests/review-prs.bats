@@ -539,9 +539,9 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 
 @test "every Claude start and recycle line pins the effort flag placeholder next to --model" {
   # shellcheck disable=SC2016 # The backticks are literal skill text.
-  grep -qF -- '$ORCH_ARCHITECT_MODEL <effort flag> --name "<architect name>"` (`<effort flag>` from `ORCH_ARCHITECT_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- '$ORCH_ARCHITECT_MODEL <effort flag>` (`<effort flag>` from `ORCH_ARCHITECT_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
-  grep -qF -- '$ORCH_COORDINATOR_MODEL <effort flag> --name Coordinator --remote-control "Coordinator"` (`<effort flag>` from `ORCH_COORDINATOR_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- '$ORCH_COORDINATOR_MODEL <effort flag> --remote-control "Coordinator"` (`<effort flag>` from `ORCH_COORDINATOR_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
   grep -qF -- '`<effort flag>` after the model: worker `ORCH_WORKER_EFFORT`, reviewer `ORCH_REVIEWER_EFFORT`;' "$ROOT/skills/architect/references/dispatch.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
@@ -566,6 +566,15 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
   # The names appear only in the "never as ..." prose lines.
   cd "$ROOT"
   run bash -c "grep -rn -e CLAUDE_CODE_EFFORT_LEVEL -e effortLevel skills docs install.sh hooks lib | sed 's/never as \`CLAUDE_CODE_EFFORT_LEVEL\` or \`effortLevel\`//' | grep -e CLAUDE_CODE_EFFORT_LEVEL -e effortLevel"
+  [ "$status" -eq 1 ]
+}
+
+@test "architect and Coordinator recycles pass CLAUDE_CODE_SESSION_NAME without --name" {
+  grep -qF -- 'herdr tab create --workspace <workspace> --label "<tab>" --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --no-focus' "$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- 'herdr pane split <old pane> --direction down --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --no-focus' "$ROOT/skills/coordinate/references/recycle.md"
+  # shellcheck disable=SC2016 # $HERDR_WORKSPACE_ID is literal skill text.
+  grep -qF -- 'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --label Coordinator --env "CLAUDE_CODE_SESSION_NAME=Coordinator" --no-focus' "$ROOT/skills/coordinate/references/recycle.md"
+  run grep -nE -- '--name[[:space:]=]' "$ROOT/skills/coordinate/references/recycle.md"
   [ "$status" -eq 1 ]
 }
 
