@@ -453,6 +453,135 @@ class WatcherTests(IsolatedTestCase):
             raw["usage"]["session-worker-001"]["tokens"] = 440000
             self.assertEqual(self.events(raw), [])
 
+    def test_context_restart_keeps_an_architect_at_the_exact_token_limit(self):
+        raw = worker_context(1000)
+        raw["usage"]["session-architect-001"]["tokens"] = 300500
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300500"}):
+            before, _ = w.reduce("context", None, raw)
+            before = json.loads(json.dumps(before))
+            after, events = w.reduce("context", before, raw)
+        self.assertEqual(events, [])
+        self.assertEqual(after, before)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300501"}):
+            _, events = w.reduce("context", before, raw)
+        self.assertEqual(
+            events, ["RECYCLE workspace-demo:p1 Architect::Example cleared"]
+        )
+
+    def test_context_worker_limit_changes_rearm_each_stage(self):
+        for stage, reading, limit, raised in (
+            ("SOFT", 310000, "ORCH_WORKER_SOFT_TOKENS", 350000),
+            ("HARD", 460000, "ORCH_WORKER_HARD_TOKENS", 500000),
+        ):
+            with self.subTest(stage=stage):
+                raw = worker_context(reading)
+                usage = raw["usage"]["session-worker-001"]
+                line = worker_line("{amount}").replace("-SOFT", "-" + stage)
+                with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "600000"}):
+                    before, events = w.reduce("context", None, raw)
+                    self.assertEqual(
+                        events, [line.format(amount=f"{reading // 1000}k")]
+                    )
+                    usage["tokens"] = 305000
+                    before, events = w.reduce("context", before, raw)
+                    self.assertEqual(events, [])
+                    before = json.loads(json.dumps(before))
+                    if stage == "HARD":
+                        with patch.dict(os.environ, {limit: "455000"}):
+                            _, events = w.reduce("context", before, raw)
+                        self.assertEqual(events, [])
+                    with patch.dict(os.environ, {limit: str(raised)}):
+                        usage["tokens"] = raised
+                        _, events = w.reduce("context", before, raw)
+                        self.assertEqual(
+                            events,
+                            [
+                                line.format(amount="cleared"),
+                                line.format(amount=f"{raised // 1000}k"),
+                            ],
+                        )
+                        usage["tokens"] = 305000
+                        before, events = w.reduce("context", before, raw)
+                        self.assertEqual(
+                            events,
+                            [line.format(amount="cleared")]
+                            + ([worker_line("305k")] if stage == "HARD" else []),
+                        )
+                        usage["tokens"] = raised
+                        after, events = w.reduce("context", before, raw)
+                        self.assertEqual(
+                            events,
+                            ([worker_line("cleared")] if stage == "HARD" else [])
+                            + [line.format(amount=f"{raised // 1000}k")],
+                        )
+                        _, events = w.reduce("context", after, raw)
+                        self.assertEqual(events, [])
+
+    def test_context_restores_a_legacy_hard_latch_from_its_start(self):
+        raw = worker_context(460000)
+        self.assertEqual(
+            self.events(raw), [worker_line("460k").replace("-SOFT", "-HARD")]
+        )
+        state_path = self.base / "context.json"
+        state = json.loads(state_path.read_text())
+        self.assertNotIn(w.RECYCLE_READINGS, state["before"])
+        state.pop(w.RECYCLE_READINGS)
+        state["before"]["session-worker-001"] = worker_line("305k").replace(
+            "-SOFT", "-HARD"
+        )
+        state_path.write_text(json.dumps(state))
+        raw["usage"]["session-worker-001"]["tokens"] = 305000
+        with patch.dict(os.environ, {"ORCH_WORKER_HARD_TOKENS": "455000"}):
+            self.assertEqual(self.events(raw), [])
+        with patch.dict(os.environ, {"ORCH_WORKER_HARD_TOKENS": "500000"}):
+            self.assertEqual(
+                self.events(raw),
+                [worker_line("cleared").replace("-SOFT", "-HARD"), worker_line("305k")],
+            )
+
+    def test_context_keeps_a_newer_qualifying_legacy_hard_reading(self):
+        for name, first, second, amount in (
+            ("tokens", {"tokens": 460000}, {"tokens": 480000}, "460k"),
+            ("percentage", {"remaining": 54}, {"remaining": 52}, "46%"),
+            ("mixed", {"remaining": 54}, {"tokens": 480000}, "46%"),
+        ):
+            with self.subTest(name=name), patch.object(self, "base", self.base / name):
+                raw = worker_context(0)
+                raw["usage"]["session-worker-001"] = dict(first, window=1000000)
+                self.assertEqual(
+                    self.events(raw), [worker_line(amount).replace("-SOFT", "-HARD")]
+                )
+                raw["usage"]["session-worker-001"] = dict(second, window=1000000)
+                self.assertEqual(self.events(raw), [])
+                state_path = self.base / "context.json"
+                state = json.loads(state_path.read_text())
+                state.pop(w.RECYCLE_READINGS)
+                state_path.write_text(json.dumps(state))
+                with patch.dict(os.environ, {"ORCH_WORKER_HARD_TOKENS": "470000"}):
+                    self.assertEqual(self.events(raw), [])
+
+    def test_context_rechecks_saved_worker_percentage_against_a_new_window(self):
+        raw = worker_context(0)
+        usage = {"remaining": 30, "window": 250000}
+        raw["usage"]["session-worker-001"] = usage
+        self.assertEqual(
+            self.events(raw), [worker_line("70%").replace("-SOFT", "-HARD")]
+        )
+        usage.update(remaining=90, window=1000000)
+        self.assertEqual(
+            self.events(raw), [worker_line("cleared").replace("-SOFT", "-HARD")]
+        )
+
+    def test_context_rearms_worker_percentage_fallback(self):
+        raw = worker_context(0)
+        raw["usage"]["session-worker-001"] = {"remaining": 43}
+        with patch.dict(os.environ, {"ORCH_RECYCLE_PCT": "55"}):
+            before, events = w.reduce("context", None, raw)
+            self.assertEqual(events, [worker_line("57%")])
+        with patch.dict(os.environ, {"ORCH_RECYCLE_PCT": "60"}):
+            _, events = w.reduce("context", before, raw)
+            self.assertEqual(events, [worker_line("cleared")])
+
     def test_missing_worker_window_does_not_force_handoff_or_latch(self):
         raw = worker_context(180000)
         raw["usage"]["session-worker-001"].pop("window")
@@ -610,17 +739,17 @@ class WatcherTests(IsolatedTestCase):
             )
             self.assertEqual(w.reduce("context", after, raw), (before, []))
 
-    def test_context_worker_without_a_sensor_or_off_claude_stays_quiet(self):
+    def test_context_worker_without_a_sensor_or_unwatched_agent_stays_quiet(self):
         sensorless = worker_context(310000)
         del sensorless["usage"]["session-worker-001"]
-        codex = worker_context(310000)
-        w.agents(codex["herdr"])[1]["agent"] = "codex"
+        pi_worker = worker_context(310000)
+        w.agents(pi_worker["herdr"])[1]["agent"] = "pi"
         unnamed = worker_context(310000)
         w.agents(unnamed["herdr"])[1]["agent_session"] = None
         with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
             for name, raw in (
                 ("sensorless", sensorless),
-                ("codex", codex),
+                ("pi", pi_worker),
                 ("no session", unnamed),
             ):
                 with self.subTest(name):
@@ -742,6 +871,923 @@ class WatcherTests(IsolatedTestCase):
                     list(w.conditions("context", collected).values()),
                     ["RECYCLE workspace-demo:p1 Architect::Example 310k"],
                 )
+
+    def write_sensor_file(self, relpath, text, mtime):
+        path = self.base / relpath
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def collect_context_from_disk(self, raw):
+        with (
+            patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            patch.object(
+                w,
+                "command",
+                side_effect=self.herdr_reads(raw, json.dumps(raw["workspaces"])),
+            ),
+            patch.object(Path, "home", return_value=self.base),
+        ):
+            return w.collect("context", None)
+
+    def test_context_follows_newer_pane_record_after_compaction(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "263000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.tokens", "310000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1",
+            "session-compacted-002\n",
+            2000,
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-worker-001.tokens", "120000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-worker-compacted.tokens", "320000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-worker-compacted.window", "1000000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-task:p1",
+            "session-worker-compacted\n",
+            2000,
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            events = sorted(w.conditions("context", collected).values())
+        self.assertEqual(
+            events,
+            [
+                "RECYCLE workspace-demo:p1 Architect::Example 310k",
+                worker_line("320k"),
+            ],
+        )
+
+    def test_context_follows_pane_record_anchored_by_claude_session_start(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/sessions/4242.json",
+            json.dumps(
+                {"sessionId": "session-architect-001", "startedAt": 1000 * 1000}
+            ),
+            1000,
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.tokens", "305000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1",
+            "session-compacted-002\n",
+            2000,
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            events = list(w.conditions("context", collected).values())
+        self.assertEqual(events, ["RECYCLE workspace-demo:p1 Architect::Example 305k"])
+
+    def test_context_keeps_herdr_reading_until_compacted_session_has_usage(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "263000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.model",
+            "claude-opus-5-5\n",
+            2000,
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.window", "1000000\n", 2000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1",
+            "session-compacted-002\n",
+            2000,
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(
+            collected["usage"]["session-architect-001"], {"tokens": 263000}
+        )
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            self.assertEqual(w.conditions("context", collected), {})
+
+        self.write_sensor_file(
+            ".claude/context-usage/session-compacted-002.tokens", "310000\n", 2100
+        )
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(collected["usage"]["session-architect-001"]["tokens"], 310000)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            self.assertEqual(
+                list(w.conditions("context", collected).values()),
+                ["RECYCLE workspace-demo:p1 Architect::Example 310k"],
+            )
+
+    def test_context_without_pane_record_reads_herdr_session(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "305000\n", 1000
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+            events = list(w.conditions("context", collected).values())
+        self.assertEqual(events, ["RECYCLE workspace-demo:p1 Architect::Example 305k"])
+
+    def test_context_ignores_stale_pane_record_from_reused_pane(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-earlier.tokens", "350000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1", "session-earlier\n", 1000
+        )
+
+        for label, setup in (
+            ("no herdr files yet", lambda: None),
+            (
+                "newer claude session start than resumed usage file",
+                lambda: (
+                    self.write_sensor_file(
+                        ".claude/context-usage/session-architect-001.tokens",
+                        "1000\n",
+                        500,
+                    ),
+                    self.write_sensor_file(
+                        ".claude/sessions/5555.json",
+                        json.dumps(
+                            {
+                                "sessionId": "session-architect-001",
+                                "startedAt": 2000 * 1000,
+                            }
+                        ),
+                        2000,
+                    ),
+                ),
+            ),
+            (
+                "equal mtime herdr usage file",
+                lambda: self.write_sensor_file(
+                    ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+                ),
+            ),
+            (
+                "newer herdr usage file",
+                lambda: self.write_sensor_file(
+                    ".claude/context-usage/session-architect-001.tokens", "1000\n", 2000
+                ),
+            ),
+        ):
+            with self.subTest(case=label):
+                for rel in (
+                    ".claude/sessions/5555.json",
+                    ".claude/context-usage/session-architect-001.tokens",
+                ):
+                    (self.base / rel).unlink(missing_ok=True)
+                setup()
+                collected = self.collect_context_from_disk(raw)
+                with patch.dict(os.environ, {"ORCH_RECYCLE_TOKENS": "300000"}):
+                    events = list(w.conditions("context", collected).values())
+                self.assertFalse(
+                    any(line.startswith("RECYCLE ") for line in events), events
+                )
+
+    def test_context_ignores_unsafe_pane_records_and_non_claude_agents(self):
+        raw = worker_context(1000)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-escaped.tokens", "350000\n", 2000
+        )
+
+        for content in (
+            "",
+            "   \n",
+            "../context-usage/session-escaped\n",
+            "a b\n",
+            "session-escaped\x00\n",
+            "x" * 260 + "\n",
+        ):
+            with self.subTest(content=repr(content[:20])):
+                self.write_sensor_file(
+                    ".claude/context-usage/panes/workspace-demo:p1", content, 2000
+                )
+                collected = self.collect_context_from_disk(raw)
+                self.assertEqual(
+                    collected["usage"]["session-architect-001"], {"tokens": 1000}
+                )
+
+        bad_utf8 = self.base / ".claude/context-usage/panes/workspace-demo:p1"
+        bad_utf8.write_bytes(b"\xff\xfe\n")
+        os.utime(bad_utf8, (2000, 2000))
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(collected["usage"]["session-architect-001"], {"tokens": 1000})
+
+        nul_pane = copy.deepcopy(raw)
+        w.agents(nul_pane["herdr"])[0]["pane_id"] = "workspace-demo\x00:p1"
+        collected = self.collect_context_from_disk(nul_pane)
+        self.assertEqual(collected["usage"]["session-architect-001"], {"tokens": 1000})
+
+        w.agents(raw["herdr"])[0]["agent"] = "codex"
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-demo:p1", "session-escaped\n", 2000
+        )
+        collected = self.collect_context_from_disk(raw)
+        self.assertNotIn("session-architect-001", collected["usage"])
+
+    def write_codex_rollout(self, sid, lines):
+        path = (
+            self.base
+            / ".codex/sessions/2026/12/07"
+            / f"rollout-2026-12-07T22-42-04-{sid}.jsonl"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(line + "\n" for line in lines))
+        return path
+
+    def codex_meta_line(self, sid):
+        return json.dumps({"type": "session_meta", "payload": {"id": sid}})
+
+    def codex_turn_context_line(self, model):
+        return json.dumps({"type": "turn_context", "payload": {"model": model}})
+
+    def codex_token_count_line(
+        self, last_tokens, window=475000, total_tokens=1_000_000
+    ):
+        output = 100 if type(last_tokens) is int and last_tokens >= 100 else 0
+        inputs = last_tokens - output if type(last_tokens) is int else last_tokens
+        info = {
+            "total_token_usage": {
+                "input_tokens": total_tokens - 100,
+                "cached_input_tokens": 0,
+                "output_tokens": 100,
+                "reasoning_output_tokens": 0,
+                "total_tokens": total_tokens,
+            },
+            "last_token_usage": {
+                "input_tokens": inputs,
+                "cached_input_tokens": 0,
+                "output_tokens": output,
+                "reasoning_output_tokens": 0,
+                "total_tokens": last_tokens,
+            },
+            "last_usage_includes_reasoning": True,
+        }
+        if window is not None:
+            info["model_context_window"] = window
+        return json.dumps(
+            {
+                "timestamp": "2026-12-07T21:45:01.088Z",
+                "type": "event_msg",
+                "payload": {"type": "token_count", "info": info},
+            }
+        )
+
+    def codex_worker_raw(self, sid):
+        raw = worker_context(1000)
+        raw["usage"] = {}
+        worker = w.agents(raw["herdr"])[1]
+        worker["agent"] = "codex"
+        worker["agent_session"] = {"agent": "codex", "kind": "id", "value": sid}
+        return raw
+
+    def test_codex_hard_latch_survives_a_temporary_model_cache_failure(self):
+        sid = "codex-fixture"
+        raw = self.codex_worker_raw(sid)
+        raw["usage"] = {
+            "session-architect-001": {"tokens": 1000},
+            sid: {"tokens": 150000, "model": "gpt-fixture"},
+        }
+        cache = self.base / "models_cache.json"
+        cached_model = json.dumps(
+            {"models": [{"slug": "gpt-fixture", "context_window": 250000}]}
+        )
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.base)}):
+            cache.write_text(cached_model)
+            self.assertEqual(
+                self.events(raw), [worker_line("150k").replace("-SOFT", "-HARD")]
+            )
+            cache.write_text("unreadable")
+            during_failure = self.events(raw)
+            cache.write_text(cached_model)
+            after_recovery = self.events(raw)
+            self.assertEqual((during_failure, after_recovery), ([], []))
+            cache.write_text(
+                json.dumps(
+                    {"models": [{"slug": "gpt-fixture", "context_window": 350000}]}
+                )
+            )
+            self.assertEqual(
+                self.events(raw), [worker_line("cleared").replace("-SOFT", "-HARD")]
+            )
+
+    def test_codex_worker_soft_hard_clamp_and_latch(self):
+        sid = "01a25274-ef96-7a83-889d-fb8b9b0d348c"
+        raw = self.codex_worker_raw(sid)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        rollout = self.write_codex_rollout(
+            sid,
+            [
+                self.codex_meta_line(sid),
+                self.codex_turn_context_line("gpt-6.2-sol"),
+                self.codex_token_count_line(
+                    310000, window=1000000, total_tokens=9000000
+                ),
+            ],
+        )
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(
+            collected["usage"][sid],
+            {"tokens": 310000, "window": 1000000},
+        )
+        before, events = w.reduce("context", None, collected)
+        self.assertEqual(events, [worker_line("310k")])
+
+        with rollout.open("a") as stream:
+            stream.write(
+                self.codex_token_count_line(
+                    450000, window=1000000, total_tokens=9500000
+                )
+                + "\n"
+            )
+        collected = self.collect_context_from_disk(raw)
+        before, events = w.reduce("context", before, collected)
+        self.assertEqual(
+            events,
+            [worker_line("cleared"), worker_line("450k").replace("-SOFT", "-HARD")],
+        )
+
+        with rollout.open("a") as stream:
+            stream.write(
+                self.codex_token_count_line(43000, window=1000000, total_tokens=9500000)
+                + "\n"
+            )
+        collected = self.collect_context_from_disk(raw)
+        after, events = w.reduce("context", before, collected)
+        self.assertEqual(events, [])
+        self.assertIn("RECYCLE-WORKER-HARD", after[sid])
+
+        sid2 = "01a2526d-e743-7ed0-9045-2e55db341ec5"
+        raw2 = self.codex_worker_raw(sid2)
+        self.write_codex_rollout(
+            sid2,
+            [
+                self.codex_meta_line(sid2),
+                self.codex_token_count_line(
+                    156000, window=258400, total_tokens=6000000
+                ),
+            ],
+        )
+        collected2 = self.collect_context_from_disk(raw2)
+        _, events2 = w.reduce("context", None, collected2)
+        self.assertEqual(events2, [worker_line("156k").replace("-SOFT", "-HARD")])
+
+    def test_codex_worker_uses_current_context_never_cumulative_billing_total(self):
+        sid = "01a25271-3bb7-77d2-8ff5-fb4f2fd89ea4"
+        raw = self.codex_worker_raw(sid)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        self.write_codex_rollout(
+            sid,
+            [
+                self.codex_meta_line(sid),
+                self.codex_token_count_line(95000, window=475000, total_tokens=6112683),
+            ],
+        )
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(collected["usage"][sid], {"tokens": 95000, "window": 475000})
+        self.assertEqual(w.conditions("context", collected), {})
+
+    def test_codex_worker_models_cache_fallback_and_missing_window_warning(self):
+        sid = "01a25276-36cb-72a3-b974-a4c686f4d3ae"
+        raw = self.codex_worker_raw(sid)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        self.write_codex_rollout(
+            sid,
+            [
+                self.codex_meta_line(sid),
+                self.codex_turn_context_line("gpt-6.2-sol"),
+                self.codex_token_count_line(290000, window=None, total_tokens=500000),
+            ],
+        )
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(
+            collected["usage"][sid], {"tokens": 290000, "model": "gpt-6.2-sol"}
+        )
+        with (
+            patch.object(Path, "home", return_value=self.base),
+            patch("sys.stderr", new_callable=io.StringIO) as log,
+        ):
+            before, events = w.reduce("context", None, collected)
+            w.reduce("context", before, collected)
+        self.assertEqual(events, [])
+        self.assertEqual(log.getvalue().count("model window unavailable"), 1)
+
+        self.write_sensor_file(
+            ".codex/models_cache.json",
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "slug": "gpt-6.2-sol",
+                            "context_window": 500000,
+                            "effective_context_window_percent": 95,
+                        },
+                        {
+                            "slug": "gpt-other",
+                            "context_window": 500000,
+                            "effective_context_window_percent": 0,
+                        },
+                    ]
+                }
+            ),
+            1000,
+        )
+        with patch.object(Path, "home", return_value=self.base):
+            _, events = w.reduce("context", None, collected)
+        self.assertEqual(events, [worker_line("290k").replace("-SOFT", "-HARD")])
+
+        self.write_codex_rollout(
+            sid,
+            [
+                self.codex_meta_line(sid),
+                self.codex_turn_context_line("gpt-6.2-sol"),
+                self.codex_token_count_line(290000, window=475000, total_tokens=500000),
+            ],
+        )
+        self.write_sensor_file(
+            ".codex/models_cache.json",
+            json.dumps(
+                {"models": [{"slug": "gpt-6.2-sol", "context_window": 1000000}]}
+            ),
+            1000,
+        )
+        live_collected = self.collect_context_from_disk(raw)
+        with patch.object(Path, "home", return_value=self.base):
+            _, events = w.reduce("context", None, live_collected)
+        self.assertEqual(events, [worker_line("290k").replace("-SOFT", "-HARD")])
+
+        custom_codex = self.base / "custom-codex"
+        (custom_codex / "models_cache.json").parent.mkdir(parents=True, exist_ok=True)
+        (custom_codex / "models_cache.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-6.2-sol", "context_window": 200000}]})
+        )
+        with (
+            patch.object(Path, "home", return_value=self.base),
+            patch.dict(os.environ, {"CODEX_HOME": str(custom_codex)}),
+        ):
+            claude_raw = worker_context(305000)
+            claude_raw["usage"]["session-worker-001"] = {
+                "tokens": 305000,
+                "model": "gpt-6.2-sol",
+            }
+            _, claude_events = w.reduce("context", None, claude_raw)
+            self.assertEqual(claude_events, [worker_line("305k")])
+            codex_override_raw = self.codex_worker_raw(sid)
+            codex_override_raw["usage"] = {
+                "session-architect-001": {"tokens": 1000},
+                sid: {"tokens": 305000, "model": "gpt-6.2-sol"},
+            }
+            _, codex_events = w.reduce("context", None, codex_override_raw)
+            self.assertEqual(
+                codex_events, [worker_line("305k").replace("-SOFT", "-HARD")]
+            )
+
+        for bad_pct in (0, 101, True, "95"):
+            with self.subTest(bad_pct=bad_pct):
+                self.write_sensor_file(
+                    ".codex/models_cache.json",
+                    json.dumps(
+                        {
+                            "models": [
+                                {
+                                    "slug": "gpt-6.2-sol",
+                                    "context_window": 500000,
+                                    "effective_context_window_percent": bad_pct,
+                                }
+                            ]
+                        }
+                    ),
+                    1000,
+                )
+                self.assertIsNone(
+                    w.recycle_policy.model_window(
+                        {"model": "gpt-6.2-sol"}, codex_home=self.base / ".codex"
+                    )
+                )
+
+    def test_claude_worker_keeps_nominal_default_cache_thresholds(self):
+        model = "gpt-6.2-sol"
+        for root, window, percent in (
+            (".codex", 500000, 95),
+            ("custom-codex", 200000, 50),
+        ):
+            self.write_sensor_file(
+                f"{root}/models_cache.json",
+                json.dumps(
+                    {
+                        "models": [
+                            {
+                                "slug": model,
+                                "context_window": window,
+                                "effective_context_window_percent": percent,
+                            }
+                        ]
+                    }
+                ),
+                1000,
+            )
+
+        with (
+            patch.object(Path, "home", return_value=self.base),
+            patch.dict(os.environ, {"CODEX_HOME": str(self.base / "custom-codex")}),
+        ):
+            self.assertEqual(
+                w.recycle_policy.limits({"model": model}), (300000, 300000)
+            )
+            for tokens, expected in (
+                (290000, []),
+                (300000, [worker_line("300k").replace("-SOFT", "-HARD")]),
+            ):
+                with self.subTest(tokens=tokens):
+                    raw = worker_context(tokens)
+                    raw["usage"]["session-worker-001"] = {
+                        "tokens": tokens,
+                        "model": model,
+                    }
+                    _, events = w.reduce("context", None, raw)
+                    self.assertEqual(events, expected)
+
+    def test_codex_worker_fallback_uses_latest_model_in_rollout_head(self):
+        sid = "01a25274-0000-0000-0000-000000000024"
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        old_model = "gpt-6.2-sol"
+        current_model = "gpt-6.1-sol"
+        pad = json.dumps({"type": "response_item", "payload": {"text": "x" * 4000}})
+        self.write_codex_rollout(
+            sid,
+            [
+                self.codex_meta_line(sid),
+                self.codex_turn_context_line(old_model),
+                self.codex_turn_context_line(current_model),
+                *([pad] * (w.CODEX_ROLLOUT_TAIL_BYTES // len(pad) + 1)),
+                self.codex_token_count_line(290000, window=None),
+            ],
+        )
+        self.write_sensor_file(
+            ".codex/models_cache.json",
+            json.dumps(
+                {
+                    "models": [
+                        {"slug": old_model, "context_window": 1000000},
+                        {
+                            "slug": current_model,
+                            "context_window": 500000,
+                            "effective_context_window_percent": 95,
+                        },
+                    ]
+                }
+            ),
+            1000,
+        )
+        collected = self.collect_context_from_disk(self.codex_worker_raw(sid))
+        self.assertEqual(
+            collected["usage"][sid], {"tokens": 290000, "model": current_model}
+        )
+        with patch.object(Path, "home", return_value=self.base):
+            _, events = w.reduce("context", None, collected)
+        self.assertEqual(events, [worker_line("290k").replace("-SOFT", "-HARD")])
+
+    def test_codex_worker_missing_eventless_and_garbled_rollouts_yield_no_reading(self):
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        cases = (
+            ("missing", "01a25274-0000-0000-0000-000000000001", None),
+            (
+                "meta-only",
+                "01a25274-0000-0000-0000-000000000002",
+                [self.codex_meta_line("01a25274-0000-0000-0000-000000000002")],
+            ),
+            (
+                "null-info",
+                "01a25274-0000-0000-0000-000000000003",
+                [
+                    self.codex_meta_line("01a25274-0000-0000-0000-000000000003"),
+                    json.dumps(
+                        {
+                            "type": "event_msg",
+                            "payload": {"type": "token_count", "info": None},
+                        }
+                    ),
+                ],
+            ),
+            (
+                "total-only",
+                "01a25274-0000-0000-0000-000000000004",
+                [
+                    json.dumps(
+                        {
+                            "type": "event_msg",
+                            "payload": {
+                                "type": "token_count",
+                                "info": {
+                                    "total_token_usage": {"total_tokens": 500000},
+                                    "model_context_window": 475000,
+                                },
+                            },
+                        }
+                    )
+                ],
+            ),
+            (
+                "zero-tokens",
+                "01a25274-0000-0000-0000-000000000005",
+                [self.codex_token_count_line(0, window=475000)],
+            ),
+            (
+                "bool-tokens",
+                "01a25274-0000-0000-0000-000000000006",
+                [self.codex_token_count_line(True, window=475000)],
+            ),
+            (
+                "string-tokens",
+                "01a25274-0000-0000-0000-000000000007",
+                [self.codex_token_count_line("310000", window=475000)],
+            ),
+            (
+                "garbled-json",
+                "01a25274-0000-0000-0000-000000000008",
+                ["{not json", "still broken"],
+            ),
+            (
+                "wrong-session-meta",
+                "01a25274-0000-0000-0000-000000000009",
+                [
+                    self.codex_meta_line("different-session"),
+                    self.codex_token_count_line(350000, window=1000000),
+                ],
+            ),
+        )
+        for label, sid, lines in cases:
+            with self.subTest(case=label):
+                if lines is not None:
+                    self.write_codex_rollout(sid, lines)
+                raw = self.codex_worker_raw(sid)
+                collected = self.collect_context_from_disk(raw)
+                self.assertNotIn(sid, collected["usage"])
+                self.assertEqual(w.reduce("context", None, collected), ({}, []))
+
+        bad_bytes_sid = "01a25274-0000-0000-0000-000000000010"
+        bad_path = self.write_codex_rollout(bad_bytes_sid, [])
+        bad_path.write_bytes(b"\xff\xfe\x00not-json\n")
+        self.assertNotIn(
+            bad_bytes_sid,
+            self.collect_context_from_disk(self.codex_worker_raw(bad_bytes_sid))[
+                "usage"
+            ],
+        )
+
+        outside = self.base / "outside.jsonl"
+        outside.write_text(self.codex_token_count_line(350000, window=1000000) + "\n")
+        sym_sid = "01a25274-0000-0000-0000-000000000011"
+        sym_path = (
+            self.base
+            / ".codex/sessions/2026/12/07"
+            / f"rollout-2026-12-07T22-42-04-{sym_sid}.jsonl"
+        )
+        sym_path.parent.mkdir(parents=True, exist_ok=True)
+        sym_path.symlink_to(outside)
+        self.assertNotIn(
+            sym_sid,
+            self.collect_context_from_disk(self.codex_worker_raw(sym_sid))["usage"],
+        )
+
+        valid_sid = "01a25274-0000-0000-0000-000000000012"
+        self.write_codex_rollout(
+            valid_sid,
+            [
+                self.codex_meta_line(valid_sid),
+                self.codex_token_count_line(315000, window=1000000),
+                json.dumps(
+                    {
+                        "type": "event_msg",
+                        "payload": {"type": "token_count", "info": None},
+                    }
+                ),
+                '{"type":"event_msg","payload":',
+            ],
+        )
+        collected = self.collect_context_from_disk(self.codex_worker_raw(valid_sid))
+        self.assertEqual(
+            collected["usage"][valid_sid], {"tokens": 315000, "window": 1000000}
+        )
+
+        self.write_codex_rollout(
+            "bad id", [self.codex_token_count_line(350000, window=1000000)]
+        )
+        for unsafe in ("../outside", "*", "a/b", "sid\x00x", "bad id"):
+            with self.subTest(unsafe=unsafe):
+                with patch.object(Path, "home", return_value=self.base):
+                    self.assertEqual(w.codex_session_usage(unsafe), {})
+
+        codex_arch = self.codex_worker_raw(valid_sid)
+        w.agents(codex_arch["herdr"])[1].update(
+            name="Architect::Codex", tokens={"role": "architect"}
+        )
+        collected_arch = self.collect_context_from_disk(codex_arch)
+        self.assertNotIn(valid_sid, collected_arch["usage"])
+        self.assertEqual(w.conditions("context", collected_arch), {})
+
+    def test_codex_worker_bounded_tail_and_sqlite_index(self):
+        import sqlite3
+
+        pad_line = json.dumps(
+            {"type": "response_item", "payload": {"text": "x" * 4000}}
+        )
+        pad_count = (w.CODEX_ROLLOUT_TAIL_BYTES // len(pad_line)) + 16
+
+        head_only_sid = "01a25274-0000-0000-0000-000000000020"
+        self.write_codex_rollout(
+            head_only_sid,
+            [
+                self.codex_meta_line(head_only_sid),
+                self.codex_token_count_line(350000, window=1000000),
+                *([pad_line] * pad_count),
+            ],
+        )
+        with patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(w.codex_session_usage(head_only_sid), {})
+
+        tail_sid = "01a25274-0000-0000-0000-000000000021"
+        rollout = self.base / ".codex/sessions/indexed" / f"rollout-{tail_sid}.jsonl"
+        rollout.parent.mkdir(parents=True, exist_ok=True)
+        rollout.write_text(
+            "".join(
+                line + "\n"
+                for line in [
+                    self.codex_meta_line(tail_sid),
+                    self.codex_token_count_line(50000, window=1000000),
+                    *([pad_line] * pad_count),
+                    self.codex_token_count_line(325000, window=None),
+                ]
+            )
+        )
+        db_path = self.base / ".codex/state_5.sqlite"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, model TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO threads (id, rollout_path, model) VALUES (?, ?, ?)",
+                (tail_sid, str(rollout), "gpt-6.2-sol"),
+            )
+        with patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(
+                w.codex_session_usage(tail_sid),
+                {"tokens": 325000, "model": "gpt-6.2-sol"},
+            )
+
+        boundary_sid = "01a25274-0000-0000-0000-000000000023"
+        event_line = self.codex_token_count_line(450000, window=1000000) + "\n"
+        filler_len = w.CODEX_ROLLOUT_TAIL_BYTES - len(event_line.encode())
+        trailing_pad = ("x" * (filler_len - 1)) + "\n"
+        boundary_path = (
+            self.base
+            / ".codex/sessions/2026/12/07"
+            / f"rollout-2026-12-07T22-42-04-{boundary_sid}.jsonl"
+        )
+        boundary_path.write_text(
+            self.codex_meta_line(boundary_sid) + "\n" + event_line + trailing_pad
+        )
+        boundary_raw = self.codex_worker_raw(boundary_sid)
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        boundary_collected = self.collect_context_from_disk(boundary_raw)
+        self.assertEqual(
+            boundary_collected["usage"][boundary_sid],
+            {"tokens": 450000, "window": 1000000},
+        )
+        self.assertEqual(
+            list(w.conditions("context", boundary_collected).values()),
+            [worker_line("450k").replace("-SOFT", "-HARD")],
+        )
+
+        boundary_path.write_text(
+            self.codex_meta_line(boundary_sid) + "\n" + "z" + event_line + trailing_pad
+        )
+        with patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(w.codex_session_usage(boundary_sid), {})
+
+        outside = self.base / "evil.jsonl"
+        outside.write_text(self.codex_token_count_line(999000, window=1000000) + "\n")
+        escape_sid = "01a25274-0000-0000-0000-000000000022"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO threads (id, rollout_path, model) VALUES (?, ?, ?)",
+                (escape_sid, str(outside), "gpt-6.2-sol"),
+            )
+        with patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(w.codex_session_usage(escape_sid), {})
+
+        with (
+            patch.object(Path, "home", return_value=self.base),
+            patch.object(w.sqlite3, "connect", side_effect=TimeoutError("deadline")),
+        ):
+            with self.assertRaises(TimeoutError):
+                w.codex_session_usage(tail_sid)
+
+        with (
+            patch.object(Path, "home", return_value=self.base),
+            patch.object(Path, "glob", side_effect=[TimeoutError("deadline"), []]),
+        ):
+            with self.assertRaises(TimeoutError):
+                w.codex_session_usage(tail_sid)
+
+        with (
+            patch.object(Path, "home", return_value=self.base),
+            patch.object(Path, "resolve", side_effect=TimeoutError("deadline")),
+        ):
+            with self.assertRaises(TimeoutError):
+                w.codex_session_usage(tail_sid)
+
+        db_path.unlink()
+        with (
+            patch.object(Path, "home", return_value=self.base),
+            patch.object(Path, "stat", side_effect=TimeoutError("deadline")),
+        ):
+            with self.assertRaises(TimeoutError):
+                w.codex_session_usage(head_only_sid)
+
+    def test_codex_worker_ignores_claude_files_and_claude_worker_unchanged(self):
+        codex_sid = "01a25274-0000-0000-0000-000000000030"
+        raw = worker_context(1000)
+        raw["usage"] = {}
+        codex_agent = copy.deepcopy(w.agents(raw["herdr"])[1])
+        codex_agent.update(
+            agent="codex",
+            name="codex-worker",
+            pane_id="workspace-task:p2",
+            agent_session={"agent": "codex", "kind": "id", "value": codex_sid},
+        )
+        raw["herdr"]["result"]["agents"].append(codex_agent)
+
+        self.write_sensor_file(
+            ".claude/context-usage/session-architect-001.tokens", "1000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-worker-001.tokens", "310000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/session-worker-001.window", "1000000\n", 1000
+        )
+        self.write_sensor_file(
+            f".claude/context-usage/{codex_sid}.tokens", "999000\n", 1000
+        )
+        self.write_sensor_file(
+            ".claude/context-usage/panes/workspace-task:p2",
+            "session-worker-001\n",
+            2000,
+        )
+
+        collected = self.collect_context_from_disk(raw)
+        self.assertNotIn(codex_sid, collected["usage"])
+        self.assertEqual(
+            sorted(w.conditions("context", collected).values()),
+            [worker_line("310k")],
+        )
+
+        self.write_codex_rollout(
+            codex_sid,
+            [
+                self.codex_meta_line(codex_sid),
+                self.codex_token_count_line(320000, window=1000000),
+            ],
+        )
+        collected = self.collect_context_from_disk(raw)
+        self.assertEqual(
+            sorted(w.conditions("context", collected).values()),
+            [
+                worker_line("310k"),
+                "RECYCLE-WORKER-SOFT workspace-task:p2 owner=wArch codex-worker 320k",
+            ],
+        )
 
     def test_host_fractional_number_format(self):
         for free, swap, load, expected in (

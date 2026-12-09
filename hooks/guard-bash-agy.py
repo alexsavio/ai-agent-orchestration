@@ -79,14 +79,14 @@ def agy_decision(result):
     if result.returncode != 0:
         raise RuntimeError(f"exit {result.returncode}: {result.stderr.strip()}")
     if not result.stdout:
-        return None
+        return {"decision": "auto_approve"}
 
     output = json.loads(result.stdout)
     hook = output["hookSpecificOutput"]
     if (
         hook["hookEventName"] != "PreToolUse"
         or "updatedInput" in hook
-        or output.get("continue") is False
+        or output.get("continue", True) is not True
     ):
         raise ValueError("unsupported shared guard output")
     permission = hook["permissionDecision"]
@@ -104,7 +104,7 @@ def agy_decision(result):
             "reason": reason or "The shared Bash guard denied the command.",
         }
     if permission in ("allow", "defer"):
-        return None
+        return {"decision": "auto_approve"}
     raise ValueError("unknown shared guard permission decision")
 
 
@@ -116,7 +116,7 @@ def main():
             return
         failure_reason = GUARD_ERROR
         result = subprocess.run(
-            [sys.executable, str(GUARD)],
+            [sys.executable, str(GUARD), "--strict-errors"],
             input=json.dumps(payload),
             capture_output=True,
             text=True,
@@ -131,8 +131,7 @@ def main():
                 "The shared Bash guard timed out while checking the command."
             )
         reply = {"decision": "deny", "reason": failure_reason}
-    if reply is not None:
-        print(json.dumps(reply))
+    print(json.dumps(reply))
 
 
 if __name__ == "__main__":

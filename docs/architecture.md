@@ -113,21 +113,24 @@ sequenceDiagram
     participant N as Architect (successor)
     S->>W: tokens used per session
     W->>C: RECYCLE at ORCH_RECYCLE_TOKENS (300000)
-    C->>A: write handoff, reply with path, stop
+    C->>A: edit initiative page, write handoff, reply with path, stop
     A-->>C: path to handoff_<initiative>.md
+    C->>C: initiative-check.py (REFUSE sends the architect back)
     C->>N: start in a fresh pane, same names and tags
-    N->>N: read only the handoff
+    N->>N: read initiative page, handoff, linked rules, decisions log; re-verify claims
     N->>N: take over workers by pane id
     N->>A: close-pane.sh (successor closes the ancestor)
 ```
 
-- The status line writes tokens used to `~/.claude/context-usage/<session-id>.tokens`. When that file is absent the fallback is `ORCH_RECYCLE_PCT` (55) percent of context.
+- The status line writes tokens used to `~/.claude/context-usage/<session-id>.tokens` and, when `HERDR_PANE_ID` is set, writes the current session id atomically to `~/.claude/context-usage/panes/<pane-id>`. For a Claude pane, the context watcher reads the session id from that pane record once that session has a usage reading and its pane record's modification time is strictly newer than the latest usage file or `~/.claude/sessions/*.json` start time of Herdr's reported session, and otherwise reads Herdr's session id. When the `.tokens` file is absent the fallback is `ORCH_RECYCLE_PCT` (55) percent of context.
 - The status line also writes `~/.claude/context-usage/<session-id>.usage`: one JSON object with only the fields the input has (`model`, `cost_usd`, `seven_day_pct`, `seven_day_resets_at`, `five_hour_pct`, `five_hour_resets_at`, `spend_limit_pct`, `spend_limit_resets_at`). `close-pane.sh`, the path every planned pane close takes, appends one line per closed agent to `~/.claude/coordinator/usage-ledger.tsv` (`closed_at`, `owner`, `workspace_label`, `agent_name`, `pane`, `session_id`, `model`, `cost_usd`). `orch-usage` prints the weekly limit % and the cost per workspace label. A session that ends without `close-pane.sh` (closed by the user, a crash) leaves no ledger line. `/clear` starts a new session id, so cost from before it never reaches the ledger. `cost_usd` is cumulative within a session id, so a session resumed with `claude --resume` appears twice and `orch-usage` counts its last line.
-- The handoff is overwritten, never appended, and stays under about 4,000 characters. Architect template: open PRs (number, head SHA, state, what each waits on), workers (pane id, worktree, model), standing user decisions, open user questions, Coordinator session name.
+- The architect first edits `initiative_<initiative>.md`, the initiative's big-picture page in its memory (what we build and why, architecture, what is live where, current stage, settled user decisions with dates, links). It is edited, never overwritten, and gets a dated line in the same step as every user decision or stage change and at every recycle. The Coordinator runs `coordinator/watchers/initiative-check.py` on the handoff and refuses it when the page or the handoff was not written since the architect's session started or the handoff's "Big picture changes since last handoff" line is missing, empty or still the unchanged template placeholder.
+- The handoff is overwritten, never appended, and stays under about 12,000 characters. Architect template: big picture changes since last handoff (what changed in `initiative_<initiative>.md`, or none), open PRs (full GitHub URL, head SHA, state, what each waits on), workers (pane id, worktree, model), standing decisions (`decision · decided by (user + date + short quote, or architect) · why · how to re-check`), link to append-only `decisions_<initiative>.md` in the same memory folder for long reasons (written in the same step as each decision: decision, who, why, evidence, date), rules that bit us (one line per rule linking its feedback memory file or doc), open user questions, Coordinator session name. When active decisions or rule links would push the handoff past ~12,000 characters, move the overflow into `decisions_<initiative>.md` (or a rules index) behind one compact link.
+- After `orch-settings` and `bind-self.py`, the successor reads in order (never the old transcript): `initiative_<initiative>.md`, the handoff, every file linked under "Rules that bit us" before its first action (including any linked rules index), the linked `decisions_<initiative>.md` (including any overflow active decisions), and `~/.claude/coordinator/notes.md`. User decisions stand as given; any decision made by an architect, predecessor, or worker is a claim that the successor re-checks read-only before building on it, noting the result.
 - The successor keeps the session name, Herdr agent name, tab name, and `owner` and `role` tags, so `ListAgents`, Radar and the user see one continuous session.
 - One architect recycles at a time, and never one that holds a heavy slot.
 - The Coordinator recycles the same way with `handoff_coordinator.md`. Its successor stops inherited Monitors, arms the feed Monitor, re-runs `bind-self.py`, and closes the ancestor.
-- With `recycle.park_idle = true` an architect with no open PR, running worker or watcher writes its handoff and exits; the Coordinator restarts it from that handoff when work arrives.
+- With `recycle.park_idle = true` an architect with no open PR, running worker or watcher writes its handoff, runs `initiative-check.py` on it, sends `PARKED <path>` and exits after the Coordinator's ack; the Coordinator restarts it from that accepted handoff when work arrives.
 
 The procedures are in [`skills/coordinate/references/recycle.md`](../skills/coordinate/references/recycle.md) and, for workers, [`skills/architect/references/worker-recycle.md`](../skills/architect/references/worker-recycle.md).
 
@@ -177,7 +180,7 @@ Many sessions share one machine, and running out of open file handles has crashe
 - At most `ORCH_HEAVY_SLOTS_MAX` heavy jobs at once (default 4), across all sessions. Heavy means test runners, browser tests, Storybook, Playwright or screenshot runs, dev servers, local front-end builds. One test file run by one worker is not heavy.
 - Every heavy command runs through [`heavy-slot`](../heavy-slot): `heavy-slot take <architect>-<job> [--note <what the job is>] -- <command> [args...]`. It admits the job atomically, so two jobs cannot both take the last slot.
 - A slot is a file `~/.claude/heavy-slots/<owner>-<job>` holding the pid of the child. The helper writes it and removes it on completion or a handled signal. A slot is a file, never a directory.
-- `heavy-slot count` and `heavy-slot list` show live slots, with names, pids, ages, notes and stale records.
+- `heavy-slot count` prunes dead records and prints the number of live slots. `heavy-slot list` shows names, PIDs, ages, notes and stale records. Run `heavy-slot prune` to remove dead records directly.
 - [`heavy-slot stop <name>`](heavy-slot.md#stopping-a-job) stops one slot job; it refuses a pid whose start time does not match.
 - When the cap is full, `take` waits up to 1800 seconds and then prints `NEED SLOT`. The worker ends its turn with a plain `NEED SLOT: …` line and stops; `SLOT: go` from the architect means run now. A worker never opens an interactive question box.
 - A worker takes its slot itself. It does not wait for the architect.
@@ -224,7 +227,7 @@ The Coordinator session is the user's remote channel. An instruction it relays a
 | Merge | architect | The user named that PR, directly or relayed by the Coordinator |
 | Merge, undraft, assign reviewers, deploy, push | Coordinator | Never |
 
-- A merge uses `gh pr merge <n> --squash` or `gh pr merge <n> --squash --auto`; never a merge commit or a rebase merge. The named PR must be approved, green and not draft when it merges.
+- A merge uses `github-write --timeout 60 pr merge <pr-url> --squash` with optional `--auto`. The named PR must be approved, green and ready when it merges.
 - An approval is not merge authorization. The Coordinator relays every approval and merge to its owner.
 - Acceptance gate before an architect calls work done: output diffs against base where rendering changed, a mutation table, run by the author and verified by the reviewer, who never changes the reviewed tree, with a kill per guard and a unique kill per test, no spec edits in a pure refactor, linter and formatter both run, CI green on the actual head, any claim that decides behavior on live pages verified by the architect itself from the code, an independent review by the other family (or, when no other family is on, a fresh Sonnet pane of the author's family (Opus for an Opus author), a stronger allowed tier only for credentials, security, shared config, money, installer or watchers, or a HIGH finding; with no stronger allowed tier, a fresh pane of the strongest allowed tier that did not write the code), a removal audit when a PR deletes a public surface, and `/pr-defend` run on the current head.
 - A ready PR has a human reviewer. When there is none, the architect asks the user at once.

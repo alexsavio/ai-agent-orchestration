@@ -14,17 +14,17 @@ Run it inside a clean checkout whose `HEAD` is `--head`. It stops with one `ERRO
 
 The transcript check catches skipped sweeps and evidence reused from another head, run or worker; it does not defend against a worker deliberately forging a CLI session, matching the legacy subagent path's trust boundary. At run time the script reads the live worker session from Herdr and puts that session, the swept SHA, base, PR URL and a fresh nonce in every sweep agent's and validator's initial real user message; the checker uses the architect-supplied `--session`, requires matching persisted transcripts newer than the commit for every sweep agent (including zero-finding records) and validator, checks the complete, indexed sweep job set and its aggregate findings, and compares every recorded finding with the initial brief and every verdict, class and reason with the validator's final answer. Without a live worker session the run fails unless `--no-transcripts` explicitly selects CI attestation, which cannot satisfy the transcript gate.
 
-For a manual record, an agy validator's id is its conversation id. The conversation database must not be older than the swept commit, and its initial user message must contain the validator marker, the swept SHA and the exact line `session: <worker-session-id>`. Manual records, like the other legacy transcript formats, do not verify a structured final answer.
+For a manual record, an agy validator's id is its conversation id. The conversation database must not be older than the swept commit, and the initial brief (a user message or the step-zero system message) must contain the validator marker, the swept SHA and the exact line `session: <worker-session-id>`. Manual records, like the other legacy transcript formats, do not verify a structured final answer.
 
 An automated dispatcher inherits its invoking worker's Herdr pane context. Run `/review-prs` from a live Herdr worker so `run` can resolve that worker's session; a plain shell with no owning agent cannot supply transcript evidence. `--no-transcripts` remains CI attestation and cannot replace that session at the architect gate.
 
-When Herdr identifies a Gemini worker without a session ID, `orch-sweep` resolves the pane directory to a single conversation in Gemini's local store. For transcript-verified sweeps, a missing or ambiguous conversation stops the run before agents start. The worker can use either supported sweep-agent runtime.
+For a Gemini worker, use the verified pane's Herdr session ID for `--session`. When Herdr omits the session ID, use `agy-pane-` followed by the lowercase SHA-256 hex digest of the pane ID's UTF-8 bytes. The worker can use either supported sweep-agent runtime.
 
 `ORCH_HERDR_SESSION_TIMEOUT_S` is how many seconds that Herdr session lookup may take; the default is 10, and it must be an integer from 1 to 86400.
 
 ## Agents
 
-Each slice starts one `finalize-code-comments` agent and one `finalize-change-footprint` agent; one more agent checks the PR title and body. Then one validator per 40 findings (at least 1 with findings, at most 12) gives each finding a verdict and a class, `fix` or `nit`. The prompts carry the sub-skill text and the report-only rules.
+Each slice starts one `finalize-code-comments` agent and one `finalize-change-footprint` agent; one more agent checks the PR title and body. Then one validator per 40 findings (at least 1 with findings, at most 12) gives each finding a verdict and a class, `fix` or `nit`. The prompts carry the sub-skill text and the report-only rules; when the repo sets `guard.big_repo = true` (or `ORCH_BIG_REPO=1`), every agent prompt also tells the agent to search with `rg` scoped to the directories the diff touches and never run `git grep` or whole-tree `git cat-file` batch reads.
 
 | Runtime | Command |
 |---|---|
@@ -68,9 +68,9 @@ The gate emits `RECORD_COMMENT <id>` for its selected validated comment, includi
 
 Disputes are visible review-body lines: `Sweep dispute <sweep-comment-id>/<finding-id>: <specific code reason>`. List markers and indentation are accepted; fenced code, blockquotes and HTML comments are skipped. Reasons without a letter or digit, different sweep comments and reviews of other heads do not count. `post-review` evaluates only the body it is sending with APPROVE; dispute lines in a REQUEST_CHANGES, COMMENT or earlier review do not count toward it. Later gate checks read the reviewer's latest submitted review at that head.
 
-`review.finalize_commands = []` from the base settings (or dispatch's resolved value) skips record checks, while review posting still pins and checks the requested head. Dispatch checks for reusable evidence before starting agents, does not rerun a sweep merely because its findings need assessment. The independent review supplies that assessment.
+`review.finalize_commands = []` in the committed live base skips record checks, while review posting still pins and checks the requested head. Dispatch checks for reusable evidence before starting agents, does not rerun a sweep merely because its findings need assessment. The independent review supplies that assessment.
 
-`orch-sweep post-review` reads `{body, comments}` on stdin, gates APPROVE and pins `commit_id` to `--head`. An undisputed-fix refusal exits 3, posts nothing and ends its ERROR line with `undisputed: <sweep-comment-id>/<finding-id>, ...`; process/evidence refusals exit 1 and mean NOT POSTED, not REQUEST_CHANGES. Dispatch passes its resolved finalize setting in the post command. Tool failures, including uncertain review-POST outcomes, exit 2; do not post a replacement verdict or replay an uncertain request.
+`orch-sweep post-review` reads `{body, comments}` on stdin, gates APPROVE and pins `commit_id` to `--head`. An undisputed-fix refusal exits 3, posts nothing and ends its ERROR line with `undisputed: <sweep-comment-id>/<finding-id>, ...`; process/evidence refusals exit 1 and mean NOT POSTED, not REQUEST_CHANGES. Tool failures exit 2. When the response confirms a posted review and a failed local save, report the review URL and the missing local record. Leave an uncertain POST for outcome verification.
 
 ## Capacity
 

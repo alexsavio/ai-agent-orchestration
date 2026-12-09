@@ -2,11 +2,14 @@
 """The weekly limit read from the status line files, then session count and cost per workspace label from the ledger."""
 
 import math
+import os
 import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "lib"))
+sys.path.insert(0, str(ROOT / "coordinator/watchers"))
 from usage_records import LedgerUnreadable, cost_of, ledger_sessions, quota_sample  # noqa: E402
 
 
@@ -58,8 +61,30 @@ def ledger_lines(ledger):
     return out
 
 
-def main():
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args in (["-h"], ["--help"]):
+        print("usage: orch-usage [--line [--color]]")
+        return 0
     home = Path.home()
+    if args in (["--line"], ["--line", "--color"], ["--color", "--line"]):
+        import usage_data
+
+        try:
+            limits, _ = usage_data.read_cache(
+                usage_data.cache_path(home), missing_ok=False
+            )
+        except FileNotFoundError:
+            return 0
+        color = "--color" in args and not os.environ.get("NO_COLOR")
+        print(usage_data.summary_line(limits, time.time(), color=color))
+        return 0
+    if args:
+        print(
+            f"usage: orch-usage [--line [--color]] (unknown: {' '.join(args)})",
+            file=sys.stderr,
+        )
+        return 2
     print(weekly(home / ".claude/context-usage", time.time()))
     print("\n".join(ledger_lines(home / ".claude/coordinator/usage-ledger.tsv")))
     return 0

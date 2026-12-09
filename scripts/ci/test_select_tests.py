@@ -112,7 +112,7 @@ class SelectionTests(unittest.TestCase):
             "coordinator/todo-panel.js": ["todo-panel", "watchers"],
             "coordinator/todo-panel.html": ["watchers"],
             "coordinator/todo-panel.py": ["watchers"],
-            "coordinator/agy-sandbox-settings.py": ["bats:gemini-start"],
+            "lib/agy_settings.py": ["bats:gemini-start", "bats:install"],
             "coordinator/gemini-start.sh": ["bats:gemini-start"],
             "coordinator/settings-view.py": ["watchers"],
             "coordinator/update-view.py": ["watchers"],

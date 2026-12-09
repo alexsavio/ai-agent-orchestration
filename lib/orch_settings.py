@@ -46,6 +46,7 @@ class Setting:
         minimum=0,
         maximum=None,
         above=None,
+        unique=False,
     ):
         self.key, self.env, self.kind, self.default = key, env, kind, default
         self.scope, self.doc, self.sep, self.paths = scope, doc, sep, paths
@@ -56,6 +57,7 @@ class Setting:
             why,
         )
         self.nonempty = nonempty
+        self.unique = unique
         self.shared = shared
         self.pattern, self.pattern_doc = pattern, pattern_doc
         # Number range for settings edits.
@@ -112,6 +114,15 @@ PROVIDERS = [
 REQUIRED_PROVIDERS = ["claude"]
 CLAUDE_TIERS = ["haiku", "sonnet", "opus", "fable"]
 EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"]
+STATUSLINE_BLOCKS = [
+    "model",
+    "context",
+    "repo",
+    "worktree",
+    "branch",
+    "style",
+    "usage",
+]
 
 DEFAULT_PATH = [
     "~/.local/bin",
@@ -138,6 +149,16 @@ SETTINGS = [
         60,
         "Maximum seconds for the Claude advice request",
         minimum=1,
+    ),
+    _g(
+        "statusline.blocks",
+        "ORCH_STATUSLINE_BLOCKS",
+        "list",
+        list(STATUSLINE_BLOCKS),
+        "Status line blocks to show, in display order (model, context, repo, worktree, branch, style, usage)",
+        sep=",",
+        choices=STATUSLINE_BLOCKS,
+        unique=True,
     ),
     _g(
         "pr.author",
@@ -577,6 +598,13 @@ SETTINGS = [
         "install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin",
     ),
     _g(
+        "herdr.usage_auto_refresh",
+        "ORCH_HERDR_USAGE_AUTO_REFRESH",
+        "bool",
+        True,
+        "Automatically refresh AI usage in the background watcher and while the popup is open. With `false`, the usage watcher skips collection and the popup refreshes only on open and r. `herdr.quota_popup` probes independently. Disable both settings to stop automatic provider probes",
+    ),
+    _g(
         "herdr.update_popup",
         "ORCH_HERDR_UPDATE_POPUP",
         "bool",
@@ -726,6 +754,14 @@ SETTINGS = [
         "Seconds idle or done before WORKER IDLE (no open PR)",
     ),
     _g(
+        "architects.idle_s",
+        "ORCH_ARCHITECT_IDLE_S",
+        "int",
+        1800,
+        "Seconds idle or done before ARCHITECT IDLE",
+        minimum=1,
+    ),
+    _g(
         "pr_tabs.org",
         "ORCH_PR_TABS_ORG",
         "str",
@@ -766,7 +802,7 @@ SETTINGS = [
         "ORCH_BIG_REPO",
         "bool",
         False,
-        "Broad Git reads (git grep, cat-file over all objects) are blocked in this repo",
+        "Broad Git reads (git grep, cat-file over all objects) are blocked in this repo, and orch-sweep prompts steer agents to directory-scoped rg",
     ),
     _r(
         "audit.merge_gate_checks",
@@ -775,6 +811,13 @@ SETTINGS = [
         [],
         'Check names that only run on a full CI run; an approved PR on a non-default base reports "full CI ran" or "full CI not run"',
         sep="|",
+    ),
+    _r(
+        "review.acceptance_gate",
+        "ORCH_REVIEW_ACCEPTANCE_GATE",
+        "bool",
+        True,
+        "Require acceptance evidence before github-write marks a PR ready or merges it. The wrapper reads the setting from the committed live base.",
     ),
     _r(
         "review.finalize_commands",
@@ -859,13 +902,19 @@ class ConfigError(ValueError):
 
 
 def list_problem(setting, items):
-    """Why items break the setting's choices, required entries or nonempty rule, else None."""
+    """Why items break the setting's choices, uniqueness, required entries or nonempty rule, else None."""
     if setting.nonempty and not items:
         return f"must name at least one of {', '.join(setting.choices)}"
     if setting.choices is not None:
         unknown = [item for item in items if item not in setting.choices]
         if unknown:
             return f"unknown entry {json.dumps(unknown[0])}; known: {', '.join(setting.choices)}"
+    if setting.unique:
+        seen = set()
+        for item in items:
+            if item in seen:
+                return f"duplicate entry {json.dumps(item)}"
+            seen.add(item)
     missing = [item for item in setting.required if item not in items]
     if items and missing:
         return f"must include {json.dumps(missing[0])}" + (
@@ -904,6 +953,30 @@ def claude_tiers(values):
     if problem:
         raise ConfigError(f"{setting.key} ({setting.env}): {problem}")
     return [t for t in CLAUDE_TIERS if t in names]
+
+
+def statusline_blocks(values):
+    """The status line blocks resolved ORCH_* values enable, in configured order."""
+    setting = BY_KEY["statusline.blocks"]
+    text = values.get(setting.env, "")
+    if text == "":
+        return []
+    known = set(STATUSLINE_BLOCKS)
+    seen = set()
+    blocks = []
+    unknown = []
+    for name in text.split(setting.sep):
+        if name in known:
+            if name not in seen:
+                seen.add(name)
+                blocks.append(name)
+        elif name not in unknown:
+            unknown.append(name)
+    if unknown:
+        warn(
+            f"{setting.key} ({setting.env}): ignoring unknown entries {', '.join(json.dumps(x) for x in unknown)}"
+        )
+    return blocks
 
 
 def required_models(values):
@@ -1126,7 +1199,43 @@ def resolved_global(path, environ):
     }
     values[BY_KEY["providers.enabled"].env] = ",".join(enabled_providers(values))
     values[BY_KEY["providers.claude"].env] = ",".join(claude_tiers(values))
+    values[BY_KEY["statusline.blocks"].env] = ",".join(statusline_blocks(values))
     return values
+
+
+def default_config_path(environ=None):
+    home = Path((environ or os.environ).get("HOME") or Path.home())
+    return home / ".claude/orchestration.toml"
+
+
+def statusline_config_stamp(path):
+    st = Path(path).stat()
+    sec, nsec = divmod(st.st_mtime_ns, 1_000_000_000)
+    return f"{sec}.{nsec:09d} {st.st_size}"
+
+
+def statusline_cache_path(environ=None):
+    home = Path((environ or os.environ).get("HOME") or Path.home())
+    return home / ".claude/coordinator/statusline-blocks"
+
+
+def write_statusline_cache(blocks, environ=None, *, source):
+    """Atomically writes source stamp and one block name per line to ~/.claude/coordinator/statusline-blocks."""
+    default_cfg = default_config_path(environ)
+    if Path(source).resolve() != default_cfg.resolve():
+        return
+    stamp = statusline_config_stamp(source)
+    target = statusline_cache_path(environ)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".statusline-blocks.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(f"# {stamp}\n")
+            if blocks:
+                stream.write("\n".join(blocks) + "\n")
+        os.replace(name, target)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def quota_state_path(environ):
@@ -1492,7 +1601,8 @@ def example(scope):
     else:
         header = (
             f"# Repo settings. Commit this as {REPO_FILE} at the repo root; personal overrides go in\n"
-            f"# {LOCAL_FILE} next to it (git-ignored). An exported ORCH_* variable wins over both.\n"
+            f"# {LOCAL_FILE} next to it (git-ignored). The settings loader gives exported ORCH_*\n"
+            "# values precedence. The acceptance gate reads its settings from the committed live base.\n"
         )
     return render(values, lines, header)
 
@@ -2481,13 +2591,16 @@ def main(argv):
             )
         elif command == "check" and len(argv) == 2:
             check_resolved_env(os.environ)
+        elif command == "default" and len(argv) == 3 and argv[2] in BY_ENV:
+            setting = BY_ENV[argv[2]]
+            print(env_value(setting, setting.default))
         elif command == "names" and len(argv) == 2:
             print(" ".join(env_names()))
         else:
             print(
                 "usage: orch_settings.py global <file> | print [<file>] | repo <dir> | migrate <env> <toml> <snippet-dir> "
                 "| upgrade [--watched <global-file>] <repo-file>... [--clones <dir>...] | set <file> <ORCH_NAME> <value>... | drop <file> | keys <file> | providers [<file>] | fill-models [<file>] "
-                "| example global|repo | table global|repo | check | names",
+                "| example global|repo | table global|repo | check | default <ORCH_NAME> | names",
                 file=sys.stderr,
             )
             return 2

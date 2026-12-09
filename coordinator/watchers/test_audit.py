@@ -12,6 +12,7 @@ from test_support import IsolatedTestCase, open_work
 import audit
 import watchers as w
 from test_watchers import reader
+from watcher_platform import live_slots
 
 PR = json.loads((w.ROOT / "fixtures/audit-pr.json").read_text())
 LABEL = "owner/product#7 Fix menu"
@@ -423,6 +424,23 @@ class AuditTests(IsolatedTestCase):
         with patch.object(Path, "iterdir", side_effect=PermissionError("denied")):
             raw = audit.collect(self.fake, self.base / "slots")
         self.assertEqual(raw["unreadable"], {"slots": "READFAIL slots: denied"})
+
+    def test_surviving_slot_groups_count_as_live_in_balance_and_audit(self):
+        slots = self.base / "slots"
+        slots.mkdir()
+        (slots / "implicit").write_text("999999")
+        (slots / "explicit").write_text("999998 999997\n")
+
+        def probe(target, _signal):
+            if target not in (-999999, -999997):
+                raise ProcessLookupError
+
+        with patch("watcher_platform.os.kill", side_effect=probe):
+            self.assertEqual(live_slots(slots), (2, []))
+            self.assertEqual(
+                audit.slot_sources(slots),
+                ({"slots": [], "slot:explicit": [], "slot:implicit": []}, {}),
+            )
 
     def repo_counts(self, packs, worktrees):
         common = self.base / "common"

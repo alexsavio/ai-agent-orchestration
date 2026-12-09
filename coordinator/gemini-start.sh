@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Starts a Gemini (agy) worker in an existing herdr pane:
-#   gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir>
-# <report-dir> is a direct subfolder of ~/.claude/worker-reports, the one folder there the worker may write unless the heavy-slot dir overlaps worker-reports.
+#   gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir> [--add-dir <linked-worktree>]...
+# <report-dir> is a direct subfolder of ~/.claude/worker-reports, created when missing.
 # It adds the pane's folder to trustedWorkspaces in agy's settings, so agy shows no trust prompt.
 # The model comes from models.gemini_worker or models.gemini_smart (agy model ids, e.g. gemini-4-neon-medium).
-# In agy's Auto mode, --settings grants sandbox paths and command prefixes for orch-signal-agy and selected gh subcommands.
 case ${ZSH_EVAL_CONTEXT:-} in *:file*) echo "run it, do not source it" >&2; return 1 ;; esac
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
@@ -12,10 +11,9 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 . "$root/watchers/coord-lib.sh"
 
-[ $# -ge 4 ] || { echo "usage: gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir>" >&2; exit 2; }
+[ $# -ge 4 ] || { echo "usage: gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir> [--add-dir <linked-worktree>]..." >&2; exit 2; }
 name=$1 pane=$2 tier=$3 report_dir=$4 report_arg=$4
 shift 4
-[ $# -eq 0 ] || { echo "gemini-start.sh: takes no extra arguments" >&2; exit 2; }
 case "$tier" in worker | smart) ;; *) echo "gemini-start.sh: tier must be worker or smart, not '$tier'" >&2; exit 2 ;; esac
 orch_validate_worker_name gemini-start.sh "$name"
 
@@ -46,6 +44,34 @@ if ! orch_provider_enabled gemini; then
   exit 1
 fi
 case "$model" in "" | "<"*">") echo "$not_configured" >&2; exit 1 ;; esac
+
+linked_worktree() {
+  local entry
+  {
+    # The first record names the main worktree.
+    IFS= read -r -d '' entry || return 1
+    while IFS= read -r -d '' entry; do
+      [ "$entry" != "worktree $1" ] || return 0
+    done
+  } < <(git -C "$1" worktree list --porcelain -z 2>/dev/null)
+  return 1
+}
+
+agent_args=(--model "$model" --mode accept-edits --sandbox)
+while [ "$#" -gt 0 ]; do
+  if [ "$1" != --add-dir ] || [ "$#" -lt 2 ]; then
+    echo "gemini-start.sh: expected --add-dir <absolute-linked-worktree>" >&2
+    exit 2
+  fi
+  case "$2" in /*) ;; *) echo "gemini-start.sh: --add-dir needs an absolute path" >&2; exit 2 ;; esac
+  dir=$(cd -P -- "$2" && pwd -P) || exit 2
+  if ! linked_worktree "$dir"; then
+    echo "gemini-start.sh: --add-dir needs the root of a linked Git worktree: '$2'" >&2
+    exit 2
+  fi
+  agent_args+=(--add-dir "$dir")
+  shift 2
+done
 
 plugin="$HOME/.gemini/config/plugins/ai-agent-orchestration"
 for f in plugin.json rules/AGENTS.md rules/orch-agy-sandbox.md; do
@@ -78,65 +104,9 @@ orch_need_cmd jq
 cwd=$("$herdr_bin" pane get "$pane" | jq -er '.result.pane.cwd') || { echo "gemini-start.sh: cannot read the directory of pane $pane" >&2; exit 1; }
 case "$cwd" in /*) ;; *) echo "gemini-start.sh: pane $pane has no absolute directory: '$cwd'" >&2; exit 1 ;; esac
 
-# agy asks for trust unless trustedWorkspaces holds the folder's exact path.
-"$ORCH_LOADER_PYTHON" -I - "$HOME/.gemini/antigravity-cli/settings.json" "$cwd" <<'PY'
-import fcntl, json, os, stat, sys, tempfile
-
-shown = sys.argv[1]
-path, folder = os.path.realpath(shown), os.path.realpath(sys.argv[2])
-
-
-def refuse(why):
-    sys.exit(f"gemini-start.sh: {shown} {why}; fix it, then start again")
-
-
-def trust():
-    try:
-        with open(path, "rb") as stream:
-            mode = stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
-            raw = stream.read()
-    except FileNotFoundError:
-        mode, raw = 0o600, b"{}"
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except ValueError:
-        refuse("is not valid JSON")
-    if not isinstance(data, dict):
-        refuse("is not a JSON object")
-    trusted = data.setdefault("trustedWorkspaces", [])
-    if not isinstance(trusted, list):
-        refuse("has a trustedWorkspaces that is not a list")
-    if folder in trusted:
-        return
-    trusted.append(folder)
-    fd, temp = tempfile.mkstemp(prefix=".settings.", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            os.fchmod(stream.fileno(), mode)
-            json.dump(data, stream, indent=2, ensure_ascii=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp, path)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
-
-
-try:
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    # Serializes concurrent starts; agy does not take this lock.
-    with open(path + ".orch-lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        trust()
-except OSError as error:
-    sys.exit(f"gemini-start.sh: cannot write {shown}: {error}")
-PY
+"$ORCH_LOADER_PYTHON" -I "$checkout/lib/agy_settings.py" trust "$cwd"
 
 slots=${ORCH_HEAVY_SLOTS_DIR:-"$HOME/.claude/heavy-slots"}
 mkdir -p "$report_dir" "$slots"
-sandbox=$("$ORCH_LOADER_PYTHON" -I "$root/agy-sandbox-settings.py" --cwd "$cwd" \
-  --read "$(orch_config_path)" --read "$reports" \
-  --write "$report_dir" --write "$slots" --signal-wrapper "$wrapper") || { echo "gemini-start.sh: could not build the agy sandbox settings" >&2; exit 1; }
 
-exec "$herdr_bin" agent start "$name" --kind agy --pane "$pane" -- --model "$model" --mode auto --settings "$sandbox"
+exec "$herdr_bin" agent start "$name" --kind agy --pane "$pane" -- "${agent_args[@]}"

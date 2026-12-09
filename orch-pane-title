@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 || -z $1 || -z $2 || $2 == *[[:cntrl:]]* ]]; then
+  printf 'Usage: orch-pane-title <pane-id> <title>\n' >&2
+  exit 2
+fi
+
+shell_pid=$(herdr pane process-info --pane "$1" | jq -er '.result.process_info.shell_pid | numbers')
+read -r tty_name <<<"$(ps -p "$shell_pid" -o tty=)"
+tty_path="/dev/${tty_name#/dev/}"
+if [[ -z $tty_name || ! -c $tty_path ]]; then
+  printf 'orch-pane-title: pane %s has no local terminal\n' "$1" >&2
+  exit 1
+fi
+
+printf '\033]0;%s\007' "$2" >"$tty_path"

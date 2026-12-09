@@ -103,6 +103,41 @@ class RuntimeTests(IsolatedTestCase):
             self.assertEqual(prs.gh("api", "fixture"), "ok")
         run.assert_called_once_with(["gh", "api", "fixture"])
 
+    def test_probe_delivers_shutdown_after_cleanup(self):
+        result = self.child(
+            "import signal, sys, watcher_runtime as runtime\n"
+            "from unittest.mock import patch\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))\n"
+            "stop = runtime.stop_probe\n"
+            "wait = runtime.wait_group_gone\n"
+            "def wait_with_marker(process, seconds):\n"
+            "    if wait(process, seconds):\n"
+            "        print('group gone', flush=True)\n"
+            "def stop_with_signal(process):\n"
+            "    signal.raise_signal(signal.SIGTERM)\n"
+            "    stop(process)\n"
+            "with (patch.object(runtime, 'stop_probe', stop_with_signal),\n"
+            "      patch.object(runtime, 'wait_group_gone', wait_with_marker)):\n"
+            "    with runtime.probe_process([sys.executable, '-c', 'pass']):\n"
+            "        pass\n"
+        )
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertEqual(result.stdout, "group gone\n")
+
+    def test_probe_delivers_deadline_when_spawn_fails(self):
+        result = self.child(
+            "import signal, sys, watcher_runtime as runtime\n"
+            "from unittest.mock import patch\n"
+            "signal.signal(signal.SIGALRM, lambda *_: sys.exit(70))\n"
+            "def failed_spawn(*args, **kwargs):\n"
+            "    signal.raise_signal(signal.SIGALRM)\n"
+            "    raise FileNotFoundError\n"
+            "with patch.object(runtime.subprocess, 'Popen', failed_spawn):\n"
+            "    with runtime.probe_process(['missing-provider']):\n"
+            "        pass\n"
+        )
+        self.assertEqual(result.returncode, 70, result.stderr)
+
     def test_timeout_stops_descendant_with_inherited_pipe(self):
         with tempfile.TemporaryDirectory() as tmp:
             marker, forked, armed = (

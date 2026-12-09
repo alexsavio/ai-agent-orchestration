@@ -3209,9 +3209,30 @@ pkill -f vite
         "herdr agent start fix-login-bug --kind claude --pane w1:p2",
     )
     case(
+        "herdr allows the Coordinator to open an architect tab with CLAUDE_CODE_SESSION_NAME",
+        'herdr tab create --workspace w1 --label "Tooling" '
+        '--env "CLAUDE_CODE_SESSION_NAME=Architect::Tooling" '
+        "--env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus",
+    )
+    case(
+        "herdr allows the Coordinator to split an architect pane with CLAUDE_CODE_SESSION_NAME",
+        'herdr pane split w1:p1 --direction down --env "CLAUDE_CODE_SESSION_NAME=Architect::Tooling" '
+        "--env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus",
+    )
+    case(
+        "herdr allows the Coordinator to open its own successor tab",
+        'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --label Coordinator '
+        '--env "CLAUDE_CODE_SESSION_NAME=Coordinator" '
+        "--env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus",
+    )
+    case(
+        "allows setting the architect successor terminal title",
+        'orch-pane-title w1:p2 "Architect::Tooling"',
+    )
+    case(
         "herdr allows the Coordinator to start an architect successor",
         "herdr agent start agent-tooling --kind claude --pane w1:p2 -- --model m "
-        '--name "Architect::Tooling" --remote-control "Architect::Tooling"',
+        '--remote-control "Architect::Tooling"',
     )
     case(
         "herdr allows a tab label containing agent start",

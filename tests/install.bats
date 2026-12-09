@@ -1255,7 +1255,7 @@ CASES
 @test "the installer links the startup helpers into the managed bin" {
   fresh_install
   install_ok --env herdr
-  for helper in github-write orch-agents orch-doctor orch-settings orch-sweep orch-sweep-record orch-usage; do
+  for helper in github-write orch-agents orch-doctor orch-pane-title orch-settings orch-sweep orch-sweep-record orch-usage; do
     [ -L "$HOME/.local/bin/$helper" ]
     [ "$HOME/.local/bin/$helper" -ef "$CLONE/$helper" ]
   done
@@ -1563,10 +1563,11 @@ PY
 @test "a key install cannot drop is named and install goes on" {
   fresh_install
   cfg="$HOME/.claude/orchestration.toml"
-  printf '%s\n' 'pr = { repos = ["acme/web"], author = "me" }' >"$cfg"
+  expected=$'pr = { repos = ["acme/web"], author = "me" }\n[statusline]\nblocks = ["model"]'
+  printf '%s\n' "$expected" >"$cfg"
   install_ok
   contains "$output" "cannot drop pr.repos in place; edit it by hand"
-  [ "$(cat "$cfg")" = 'pr = { repos = ["acme/web"], author = "me" }' ]
+  [ "$(cat "$cfg")" = "$expected" ]
   run grep 'fill in.*WARNING' <<<"$output"
   [ "$status" -eq 1 ]
 }
@@ -1605,6 +1606,30 @@ PY
   contains "$(cat "$services/orch.coord-watcher-inbox-context.$suffix")" 'audit'
   not_contains "$(cat "$audit")" '@ORCH_'
   contains "$output" 'coord-watcher-audit'
+}
+
+# bats test_tags=macos
+@test "usage watcher service uses the default cadence and skips when usage_auto_refresh is false" {
+  fresh_install
+  config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET '/tmp/socket'
+  install_ok
+  case "$(uname -s)" in
+    Darwin) adapter=macos; suffix=plist ;;
+    Linux) adapter=linux; suffix=service ;;
+  esac
+  services="$HOME/.claude/coordinator/watchers/service/$adapter"
+  usage="$services/orch.coord-watcher-usage.$suffix"
+  [ -f "$usage" ]
+  contains "$(cat "$usage")" 'coord-usage-watch.sh'
+  contains "$(cat "$usage")" '--loop'
+  not_contains "$(cat "$usage")" '--interval'
+  not_contains "$(cat "$usage")" '@ORCH_'
+
+  rm -f "$usage"
+  config_set ORCH_HERDR_USAGE_AUTO_REFRESH '0'
+  install_ok
+  contains "$output" 'orch.coord-watcher-usage watcher (herdr.usage_auto_refresh is false)'
+  [ ! -f "$usage" ]
 }
 
 @test "installed audit entrypoint exports own-PR config to the collector" {
@@ -1855,6 +1880,51 @@ TOML
   not_contains "$output" 'repos and architects come from the open work'
 }
 
+@test "installer seeds statusline.blocks once when absent and keeps a user value" {
+  fresh_install
+  cfg="$HOME/.claude/orchestration.toml"
+  python3 - "$cfg" <<'PY'
+import re, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+text = re.sub(r"(?ms)^\[statusline\]\n.*?(?=^\[|\Z)", "", p.read_text())
+p.write_text(text)
+PY
+  run grep '^\[statusline\]' "$cfg"
+  [ "$status" -ne 0 ]
+
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == ["model", "context", "repo", "worktree", "branch", "style", "usage"]' "$cfg"
+  [ "$status" -eq 0 ]
+
+  cp "$cfg" "$TMP/after-seed.toml"
+  install_ok
+  cmp "$TMP/after-seed.toml" "$cfg"
+
+  python3 - "$cfg" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace(
+    'blocks = ["model", "context", "repo", "worktree", "branch", "style", "usage"]',
+    'blocks = ["repo", "model"]',
+))
+PY
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == ["repo", "model"]' "$cfg"
+  [ "$status" -eq 0 ]
+
+  python3 - "$cfg" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace('blocks = ["repo", "model"]', 'blocks = []'))
+PY
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == []' "$cfg"
+  [ "$status" -eq 0 ]
+}
+
 @test "--print-repo-path prints the configured clone folder and does nothing else" {
   mkdir -p "$HOME/.claude"
   printf '[install]\nrepo_path = "%s/custom-clone"\n' "$TMP" >"$HOME/.claude/orchestration.toml"
@@ -1905,10 +1975,50 @@ TOML
   done
   # shellcheck disable=SC2016 # The backticks are literal skill text.
   check_doc_contains skills/architect/SKILL.md '**`/pr-defend` ran on the current head**'
-  check_doc_contains skills/architect/SKILL.md 'is not part of the default worker brief'
-  check_doc_contains skills/architect/SKILL.md 'joins the running turn'
+  check_doc_contains skills/architect/references/brief.md 'is not part of the default worker brief'
+  check_doc_contains skills/architect/references/brief.md 'joins the running turn'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/references/handoff.md 'Standing decisions: one line each — `decision · decided by (user + date + short quote, or architect) · why · how to re-check`.'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/references/handoff.md 'Decisions log: link to `decisions_<initiative>.md`'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/references/handoff.md 'When active decisions or rule links would push the handoff past ~12,000 characters, move the overflow into `decisions_<initiative>.md` (or a rules index) behind one compact link.'
+  check_doc_contains skills/architect/SKILL.md 'including any linked rules index'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/references/handoff.md 'Big picture changes since last handoff: <what changed in `initiative_<initiative>.md`, or none>'
+  check_doc_contains skills/architect/references/handoff.md 'Rules that bit us: one line per rule, each linking the feedback memory file (or doc) that holds it.'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/SKILL.md '(1) `initiative_<initiative>.md`, (2) `handoff_<initiative>.md`'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/SKILL.md '(5) `~/.claude/coordinator/notes.md`'
+  check_doc_contains skills/architect/SKILL.md 'User decisions stand as given; any decision made by an architect, predecessor, or worker is a claim'
+  run grep -qiF 'standing user decisions' "$ROOT/skills/architect/SKILL.md" "$ROOT/skills/architect/references/handoff.md" "$ROOT/docs/architecture.md"
+  [ "$status" -eq 1 ]
+  check_doc_contains skills/coordinate/references/recycle.md "every file linked under 'Rules that bit us' before your first action"
+  check_doc_contains skills/coordinate/references/recycle.md 'decisions_<initiative>.md'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/coordinate/references/recycle.md '(1) `initiative_<initiative>.md` next to the handoff'
+  check_doc_contains skills/coordinate/references/recycle.md 'initiative-check.py --handoff <path>'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/coordinate/references/recycle.md '(5) `~/.claude/coordinator/notes.md`'
+  check_doc_contains skills/coordinate/references/recycle.md 're-verify read-only any architect-made or worker-made decision'
+  check_doc_contains skills/coordinate/references/recycle.md 'including any linked rules index'
+  check_doc_contains skills/coordinate/references/recycle.md "keep entries under a legacy 'Standing user decisions' heading as user decisions (the heading is their attribution), treat unclassified entries elsewhere without 'decided by' as claims unless they quote the user"
+  check_doc_contains skills/coordinate/SKILL.md 'Rules that bit us'
+  check_doc_contains skills/coordinate/SKILL.md 'decisions_<initiative>.md'
+  check_doc_contains skills/coordinate/SKILL.md 'architect-made, predecessor-made, or worker-made decision'
+  check_doc_contains docs/architecture.md 'standing decisions ('
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains docs/architecture.md 'When active decisions or rule links would push the handoff past ~12,000 characters, move the overflow into `decisions_<initiative>.md` (or a rules index) behind one compact link.'
+  check_doc_contains docs/architecture.md 'including any linked rules index'
+  # shellcheck disable=SC2016 # The backticks are literal doc text.
+  check_doc_contains docs/architecture.md 'and `~/.claude/coordinator/notes.md`'
+  check_doc_contains docs/architecture.md 'Rules that bit us'
+  check_doc_contains docs/workers.md 'architect-made, predecessor-made, or worker-made decision'
+  check_doc_contains docs/workers.md 'notes the result'
   check_doc_contains skills/finalize-sweep/SKILL.md '## Report-only mode'
   check_doc_contains skills/finalize-sweep/SKILL.md 'max-slices=<n>'
+  check_doc_contains docs/workers.md '](../snippets/agy-sandbox.md)'
   for doc in skills/architect/references/worker-close.md skills/architect/SKILL.md skills/coordinate/SKILL.md docs/architecture.md; do
     check_doc_contains "$doc" 'composer-state.py'
   done
@@ -2231,4 +2341,65 @@ STEP_PLAN='@step plan Link shared files
   contains "$output" '@step failed Set up background services'
   not_contains "$output" '@step done Set up background services'
   [ "$(progress_lines "$output" | tail -n 1)" = '@step done Update agent rules' ]
+}
+
+@test "install appends agy worker rules once and keeps personal settings" {
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  mkdir -p "$(dirname "$settings")"
+  printf '%s\n' '{"permissions":{"allow":["command(mise)","command(git commit)","command(mise)"],"deny":["command(git clean)"],"ask":["command(git push)"]},"trustedWorkspaces":["/work"]}' >"$settings"
+  chmod 640 "$settings"
+  export ORCH_HEAVY_SLOTS_DIR="$TMP/custom-\$HOME-slots"
+  fresh_install
+  local agy_home slots
+  agy_home=$(python3 -c 'from pathlib import Path; print(Path.home())')
+  slots=$(python3 -c 'import os; print(os.path.abspath(os.environ["ORCH_HEAVY_SLOTS_DIR"]))')
+  jq -e --arg home "$agy_home" --arg clone "$(cd "$CLONE" && pwd -P)" --arg slots "$slots" '
+    .trustedWorkspaces == ["/work"] and
+    .permissions.deny == ["command(git clean)"] and
+    .permissions.ask == ["command(git push)"] and
+    (.permissions.allow as $allow |
+      $allow[:3] == ["command(mise)","command(git commit)","command(mise)"] and
+      ([$allow[] | select(. == "command(git commit)")] | length) == 1 and
+      ([
+        "read_file(\($clone))",
+        "read_file(\($home)/.claude/coordinator)",
+        "read_file(\($home)/.claude/worker-reports)",
+        "read_file(\($home)/.claude/orchestration.toml)",
+        "write_file(\($home)/.claude/worker-reports)",
+        "write_file(\($home)/.claude/coordinator/worker-signals)",
+        "write_file(\($slots))",
+        "command(gh pr view)",
+        "command(docker buildx build)"
+      ] + ([ "orch-signal-agy", "github-write", "heavy-slot" ] |
+        map(. as $tool | ["command(\($tool))", "command(~/.local/bin/\($tool))", "command(\($home)/.local/bin/\($tool))"]) |
+        add) | . - $allow) == [])
+  ' "$settings"
+  [ "$(python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$settings")" = 0o640 ]
+  cp "$settings" "$TMP/agy-before"
+  install_ok
+  cmp "$TMP/agy-before" "$settings"
+}
+
+@test "install warns and leaves malformed agy JSON intact" {
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  mkdir -p "$(dirname "$settings")"
+  printf '%s\n' '{"permissions":' >"$TMP/agy-before"
+  cp "$TMP/agy-before" "$settings"
+  fresh_install
+  contains "$output" "/.gemini/antigravity-cli/settings.json is not valid JSON; skipped agy permission rules"
+  cmp "$TMP/agy-before" "$settings"
+}
+
+
+@test "install warns and skips a relative agy heavy-slot write grant" {
+  mkdir -p "$HOME/.claude"
+  printf '[heavy_slots]\ndir = "-slots"\n' >"$HOME/.claude/orchestration.toml"
+  fresh_install
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  jq -e '
+    .permissions.allow as $allow |
+    ($allow | index("command(heavy-slot)") != null) and
+    all($allow[]; endswith("/-slots)") | not)
+  ' "$settings"
+  contains "$output" "heavy_slots.dir must be absolute; skipped agy write rule for '-slots'"
 }

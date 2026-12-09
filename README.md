@@ -58,7 +58,14 @@ To sync and link newly shared files without changing `settings.json`, starting s
 
 ### 🧭 Start the Coordinator
 
-There is one Coordinator per machine. In a Herdr pane of its own, start Claude Code and run:
+There is one Coordinator per machine. Start it in its own Herdr pane:
+
+```sh
+orch-pane-title "$HERDR_PANE_ID" Coordinator &&
+  CLAUDE_CODE_SESSION_NAME=Coordinator CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude --remote-control Coordinator
+```
+
+In Claude Code, run:
 
 ```text
 /coordinate
@@ -68,7 +75,17 @@ It lists the `Architect::<area>` sessions, introduces itself, tags its pane `rol
 
 ### 📐 Start an architect
 
-When `remote_control.architects` is on (the default), start with `claude --remote-control "Architect::<area>"`; otherwise start Claude normally. Name the session `Architect::<area>`, run `/architect`, and give it the initiative:
+In the architect's Herdr pane, substitute the area and start Claude Code:
+
+```sh
+title='Architect::<area>'
+orch-pane-title "$HERDR_PANE_ID" "$title" &&
+  CLAUDE_CODE_SESSION_NAME="$title" CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude --remote-control "$title"
+```
+
+Omit `--remote-control "$title"` when `remote_control.architects` is off. The startup commands set the name Herdr shows and preserve its blocked question indicator. `--name` and `/rename` add a divider that can hide the indicator.
+
+Run `/architect` and give it the initiative:
 
 ```text
 /architect Move the acme/webapp billing page to the new API
@@ -154,7 +171,7 @@ Open Herdr’s Agents panel to see worker activity grouped by architect. [Read m
 - [Workers](docs/workers.md). Follow agents in their own panes and worktrees as they report progress or hand off work.
 - [PR reviews](docs/pr-reviews.md). Find PRs waiting for your review, dispatch reviews, and check the evidence behind a PR.
 - [Finalize sweep](docs/sweep-script.md). Check a PR’s diff and description, validate findings, and record the reviewed head.
-- [Heavy slots](docs/heavy-slot.md). Share a cap on concurrent test runs, browsers, and builds.
+- [Heavy slots](docs/heavy-slot.md). Share a cap on concurrent test runs, browsers, and builds with automatic cleanup of dead slot records.
 - [Watchers](docs/watchers.md). Get updates when PRs change, workers need attention, or the machine is under pressure.
 - [Bash guard](docs/bash-guard.md). Block risky shell commands in agent sessions.
 - [Installer](docs/installer.md). Set up or update the skills, hooks, services, and Herdr integration.

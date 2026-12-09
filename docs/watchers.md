@@ -6,12 +6,14 @@ The watchers write alerts to files. One notifier turns them into a feed at `~/.c
 |---|---|
 | audit | Your open PRs in the repos of the open workspaces (red CI, open threads, a review comment, conflicts, missing reviewer, approved), blocked workers, stale heavy slots, git pile-ups in those clones |
 | pulls | PR events (`APPROVED`, `RED`, `CHANGES`, `THREADS`, `COPILOT`, `COMMENTED`, `MERGED`, `CLOSED`), sent straight to the owning architect |
-| context | Session token use; sends `RECYCLE` (architect, to the Coordinator) and `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD` (worker, to the owning architect) |
+| context | Session token use (Claude panes via `~/.claude/context-usage/`, following `panes/<pane-id>` when strictly newer than Herdr's session; Codex workers via the newest usable `token_count` in their `$CODEX_HOME/sessions/` rollout tail, defaulting to `~/.codex/sessions/`); sends `RECYCLE` (architect, to the Coordinator) and `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD` (worker, to the owning architect) |
 | host | Memory, swap, processes, open files, load |
 | hog | Big processes and long or big `git` processes |
 | balance | Worktree CPU and memory against the heavy-slot cap |
-| workers | `WORKER QUESTION` (pane, question, options, ask id and answer command; see [Workers](workers.md)) and `WORKER DONE` pushed to the owner architect through the shared notifier/outbox; `WORKER REVIEW` for completed workers waiting on requested review. Blocked, errored or vanished agents; finished workers waiting on their architect; sends `WORKER IDLE` (worker idle or done for `workers.idle_s`, 2 h by default, with no open PR) to the owning architect |
+| workers | `WORKER QUESTION` (pane, question, options, ask id and answer command; see [Workers](workers.md)) and `WORKER DONE` pushed to the owner architect through the shared notifier/outbox; `WORKER REVIEW` for completed workers waiting on requested review. Blocked, errored or vanished agents; finished workers waiting on their architect; sends `WORKER IDLE` (worker idle or done for `workers.idle_s`, 2 h by default, with no open PR) to the owning architect and `ARCHITECT IDLE` (architect idle or done for `architects.idle_s`, 30 minutes by default) to the Coordinator feed |
 | user-todo | What waits on you (see [The to-do pane](todo.md)) |
+
+On each successful scan, the context watcher checks saved recycle readings against the current limits. A reading below its limit clears the condition and allows a fresh alert on the next crossing. A current architect reading below its limit also clears the condition, including after compaction. A restart with the same limits keeps qualifying conditions open.
 
 ## 🔔 With services
 

@@ -10,6 +10,10 @@ ai = true
 # Maximum seconds for the Claude advice request
 timeout_s = 60
 
+[statusline]
+# Status line blocks to show, in display order (model, context, repo, worktree, branch, style, usage)
+blocks = ["model", "context", "repo", "worktree", "branch", "style", "usage"]
+
 [pr]
 # GitHub login whose open PRs the audit watches in the repos of the open workspaces ("@me" works); required by the audit watcher
 author = ""
@@ -153,6 +157,8 @@ todo_pane = true
 settings_popup = true
 # install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin
 usage_popup = true
+# Automatically refresh AI usage in the background watcher and while the popup is open. With `false`, the usage watcher skips collection and the popup refreshes only on open and r. `herdr.quota_popup` probes independently. Disable both settings to stop automatic provider probes
+usage_auto_refresh = true
 # install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env
 update_popup = true
 # Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset
@@ -207,6 +213,10 @@ wait_s = 600
 wait_repeat_s = 1800
 # Seconds idle or done before WORKER IDLE (no open PR)
 idle_s = 7200
+
+[architects]
+# Seconds idle or done before ARCHITECT IDLE
+idle_s = 1800
 
 [pr_tabs]
 # Organization the PR tabs extension manages; empty turns org actions off

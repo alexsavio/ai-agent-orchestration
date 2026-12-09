@@ -1,5 +1,4 @@
 #!/bin/bash -p
-# Agy's session allowlist names this wrapper's full path.
 # -p ignores BASH_ENV and exported functions.
 set -euo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin
@@ -15,7 +14,7 @@ text() {
   case "$1" in -*) refuse "a value must not start with -" ;; esac
 }
 
-# HOME comes from the invoked path, which the allow rule fixes, not from the caller.
+# The absolute invocation path determines HOME.
 self=${BASH_SOURCE[0]}
 case "$self" in /*/.local/bin/orch-signal-agy) home=${self%/.local/bin/orch-signal-agy} ;; *) refuse "run it as <home>/.local/bin/orch-signal-agy" ;; esac
 

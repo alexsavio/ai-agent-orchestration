@@ -2,17 +2,18 @@
 
 - A **worker** does one task in its own pane and worktree, and writes a report to the path in its brief. You can watch it and type into its pane.
 - Every worker carries an `owner` tag naming its architect. Herdr groups panes by repo, so without the tag a worker shows under the wrong architect. Radar groups workers under their architects from the tags.
-- A **recycle** replaces a session that has used `ORCH_RECYCLE_TOKENS` tokens. An architect writes a bounded handoff file to its memory, a fresh session starts from that file, and the watchers keep sending to the new session once it runs `bind-self.py` again. A worker never recycles itself: its owning architect gets `RECYCLE-WORKER-SOFT` (300k) to ask NOW or FINISH in tokens, then `RECYCLE-WORKER-HARD` (450k, capped at 60% of a known model window) to order a handoff at the next call boundary. An unknown window leaves hard unclamped and never below soft. Silence means re-ask at idle/done; a live heavy slot delays even HARD until release. The architect orders the handoff to `<report dir>/<name>-handoff.md` and starts the successor ([`worker-recycle.md`](../skills/architect/references/worker-recycle.md)); workers do not bind. With `ORCH_PARK_IDLE="1"`, an idle architect writes its handoff and exits, and the Coordinator restarts it when work arrives.
+- A **recycle** replaces a session that has used `ORCH_RECYCLE_TOKENS` tokens. An architect edits its `initiative_<initiative>.md` big-picture page and writes a bounded handoff file to its memory (linking its "Rules that bit us" files and append-only `decisions_<initiative>.md`), a fresh session reads the initiative page, then the handoff, then those linked files (rules and decisions log) and `~/.claude/coordinator/notes.md` in order, re-checks read-only any architect-made, predecessor-made, or worker-made decision it is about to build on (user decisions stand as given) and notes the result, and the watchers keep sending to the new session once it runs `bind-self.py` again. A worker never recycles itself: its owning architect gets `RECYCLE-WORKER-SOFT` (300k) to ask NOW or FINISH in tokens, then `RECYCLE-WORKER-HARD` (450k, capped at 60% of a known model window) to order a handoff at the next call boundary. An unknown window leaves hard unclamped and never below soft. Silence means re-ask at idle/done; a live heavy slot delays even HARD until release. The architect orders the handoff to `<report dir>/<name>-handoff.md` and starts the successor ([`worker-recycle.md`](../skills/architect/references/worker-recycle.md)); workers do not bind. With `ORCH_PARK_IDLE="1"`, an idle architect validates its handoff, sends `PARKED <path>`, waits for the Coordinator's ack and exits; the Coordinator restarts it from that validated path when work arrives ([`recycle.md`](../skills/coordinate/references/recycle.md), "Parked architect").
 - A worker that is done is closed by its architect with `close-worker.sh`, which leaves a recovery line (pane, task, report, branch, worktree, and the resume command of its agent: `claude --resume <id>`, `codex resume <id>`, `cursor-agent --resume <id>`, `agy --conversation <id>`, else `session <id>`) in the architect's status file. After `workers.idle_s` seconds (2 h) idle or done with no open PR, the architect gets `WORKER IDLE <pane> owner=<workspace>` and checks the worker ([`worker-close.md`](../skills/architect/references/worker-close.md)).
 - Claude worker and reviewer panes set `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` before the start, so they show no prompt suggestions; architect and Coordinator sessions keep theirs.
 - To switch models, recycle onto the new model. A live session is never switched.
 - A worker runs each `review.finalize_commands` command (by default the shipped `/finalize-sweep`) over the complete PR diff before calling its PR done or ready, and again after every merge or rebase of the base into the PR branch. It sends the architect each findings table, waits for approval, and applies only the approved findings. With commands set, a PR, and `review.finalize_comment` not `false`, it then posts one PR comment with one table per configured command (every finding, approved or rejected, what changed, the commit SHA) ending with the tool's attribution trailer. `/finalize-sweep` writes a record with `head`, `base`, `findings`, and `validator_ids`; the worker reports its path and `orch-sweep-record check --record <path> --head <sha> [--base <sha>] --session <worker-session-id>` must pass. Its validator contract is defined in `/finalize-sweep` sections 5 (Validate) and 6 (Report, steps 4–5). The session id is `.result.agent.agent_session.value` from `herdr agent get "$HERDR_PANE_ID"`. `--no-transcripts` is CI attestation only. A worker can use `orch-sweep` for the headless script flow described in [the sweep script](sweep-script.md); its script record is checked in full, including every sweep-agent transcript even when there are no findings.
+- After opening a draft PR or pushing a new head, record the author from the writing pane with `orch-gate record-author <pr-url> --head <pushed-sha>`. See the [acceptance gate command](orch-gate.md).
 
 How the roles fit together: [`architecture.md`](architecture.md).
 
 ## Explicit worker signals
 
-`orch-signal` works for Claude, Codex, pi and cursor; Gemini workers call it through `orch-signal-agy` using its full installed path, which matches the session grant for running outside agy’s terminal sandbox (see the Gemini workers section). The Herdr env adapter
+`orch-signal` works for Claude, Codex, pi and cursor; Gemini workers call it through `orch-signal-agy` using its full installed path, which has an installed command rule for running outside agy’s terminal sandbox (see the Gemini workers section). The Herdr env adapter
 verifies the caller's process ancestry against live pane foreground processes,
 then reads the pane's workspace and its `owner` token. Inherited pane IDs only
 prioritize the lookup: cached shell environments and session IDs can belong to
@@ -116,7 +117,7 @@ Pruning uses the existing answers lock, so answer publication cannot race cancel
 successful `ask` prints only its answer to stdout; timeout exits nonzero with one
 clear line. The architect should use `list` to recover pending IDs after recycle.
 
-Codex has no automatic watcher usage sensor; its architect checks native context readings at idle/done and before new work, and sends asks through `codex queue`. Model-window lookup and the complete decision procedure are in [`worker-recycle.md`](../skills/architect/references/worker-recycle.md).
+Codex workers are watched by the context watcher via the newest usable `token_count` in their `$CODEX_HOME/sessions/` rollout tail (`last_token_usage.total_tokens` and `model_context_window`, with `$CODEX_HOME/models_cache.json` fallback for `gpt-`-prefixed models; both default to `~/.codex/`); asks go through `codex queue`. Model-window lookup and the complete decision procedure are in [`worker-recycle.md`](../skills/architect/references/worker-recycle.md).
 
 ## Codex global rules and skills
 
@@ -132,17 +133,15 @@ While Codex is enabled, `orch-doctor` checks the override, the skill links and t
 
 ## Gemini workers (agy)
 
-A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings, `--mode auto` and `--settings` (the session's sandbox paths and command rules, below). Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, with no other arguments; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.
+A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings and `--mode accept-edits --sandbox`. Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir> [--add-dir <linked-worktree>]...`; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.
 
-Gemini workers use `--mode auto` with the terminal sandbox. Commands that need the network, a Unix socket or Git index writes can request `BypassSandbox: true`. Antigravity applies its native permissions and safety checks to those requests. Matching session grants skip Auto’s check. The settings generator defines the session grants. [Session settings generator](../coordinator/agy-sandbox-settings.py)
-
-Personal Antigravity allow, ask and deny rules are set separately in the `permissions` section of `~/.gemini/antigravity-cli/settings.json`. Personal ask and deny rules take precedence over session grants. [Antigravity CLI permissions](https://antigravity.google/docs/permissions?tab=cli)
+Gemini workers load native allow, ask and deny rules from `permissions` in `~/.gemini/antigravity-cli/settings.json`. The installer appends worker rules to `permissions.allow` while preserving existing entries, explicit ask and deny rules, and other settings. The installed hook auto-approves commands that pass the shared Bash guard. Antigravity still applies explicit permission rules and the terminal sandbox. [Antigravity CLI permissions](https://antigravity.google/docs/permissions?tab=cli)
 
 Inside and outside the sandbox, the Gemini adapter forwards commands to the Bash guard shared with Claude and Codex. It translates valid decisions and blocks a command if it cannot obtain one. [Bash guard](bash-guard.md)
 
 Run RSpec, `bundle exec`, Bats, Vitest, Yarn/npm tests, pytest, Python tests and `mise exec` inside the terminal sandbox. Use `heavy-slot take` for tests that need a slot. Mise needs its tools installed and its configuration already trusted. Use `github-write` for GitHub writes and follow the shared Git and deployment rules.
 
-Auto mode requires a sandbox-capable host and a supported personal account. When Auto mode is unavailable, agy can fall back to a mode that asks before edits.
+For a multi-repository brief, pass one `--add-dir` per additional assigned worktree. Each argument must name an existing linked Git worktree root by absolute path. agy includes those folders in the same session workspace.
 
 For `close_worker.py`, `herdr integration install antigravity-cli` supplies the fallback session ID when local agy conversation lookup cannot decide.
 
@@ -150,21 +149,20 @@ At any permission prompt from a gemini worker, the user presses "Yes, run comman
 
 ### Terminal sandbox paths
 
-agy's terminal sandbox blocks the user's home folder except a few caches, keeps `.git` read-only even in the workspace, and has no network or Unix sockets. `gemini-start.sh` passes `--settings` with `read_file(...)` and `write_file(...)` rules, which agy adds to the sandbox's read-only and read-write path lists, and the `command(...)` allow rules, all for that session only; they are never written to agy's settings files, and your own `deny` rules still apply. The generator skips missing paths and grants a symlinked path at both the link and its target. [Session settings generator](../coordinator/agy-sandbox-settings.py)
+The terminal sandbox restricts access to home, keeps `.git` read-only in the workspace, and blocks network and Unix sockets. The installer adds these file rules to the user's Antigravity settings. A symlinked path gets a rule at both the link and its target.
 
 | Rule | Path | For |
 |---|---|---|
-| `read_file` | the orch checkout | running `heavy-slot` and other orch scripts in the sandbox |
-| `read_file` | `orchestration.toml` | orch settings |
-| `read_file` | `~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`, `$GIT_CONFIG_GLOBAL`; every file included by the XDG config or the `git config --global` files, empty ones too (an `includeIf` file only when its condition holds in the pane's folder), and their `core.excludesFile` (also when set in an include); with `GIT_CONFIG_GLOBAL` set, `--global` is that file alone, so `~/.gitconfig` gets a rule but its includes and `core.excludesFile` are not collected (git ignores it then); git's `ignore` and `attributes` in `$XDG_CONFIG_HOME/git` | `git status`, `diff`, `log` |
-| `read_file` | the git common dir of the worker's pane (a worktree's main `.git`) | the same, in a worktree |
-| `read_file` | `~/.claude/worker-reports` | briefs, earlier reports and `machine-rules.md` |
-| `write_file` | `<report-dir>`, the worker's subfolder of `~/.claude/worker-reports` | the report, written without a prompt |
-| `write_file` | the heavy-slot dir (`heavy_slots.dir`, default `~/.claude/heavy-slots`) | `heavy-slot take` |
+| `read_file` | the orch checkout and `~/.claude/coordinator` | orch tools and coordinator files |
+| `read_file` | the orch configuration file | loading worker settings |
+| `read_file` | existing global and XDG Git configuration, global includes reachable from those files (conditional includes active during installation), and Git ignore and attributes files | reading user Git settings |
+| `read_file`, `write_file` | `~/.claude/worker-reports` | reading briefs and writing reports |
+| `write_file` | `~/.claude/coordinator/worker-signals` | recording worker heartbeat and status |
+| `write_file` | the heavy-slot directory (`heavy_slots.dir`, default `~/.claude/heavy-slots`) | reserving a test slot |
 
-Sandbox limit: a file that only a repo's own `.git/config` includes gets no read rule, so repo config cannot choose which home files the sandbox reads; sandboxed git exits 128 on such an include when the sandbox blocks the file.
+Use the same absolute heavy-slot directory at full install and when running Gemini workers. To use a different directory, run a full install with that path or add its `write_file(...)` rule to your Antigravity settings.
 
-Sandboxed commands can use the two write grants above. If the slot path overlaps `worker-reports`, it also grants writes to the overlapping files. A report path outside the worker's report folder requires approval.
+The installer adds command rules for routine `git`, `gh`, and `docker` commands, and for bare, tilde-prefixed, and absolute forms of the installed `orch-signal-agy`, `heavy-slot`, and `github-write` commands. Use `BypassSandbox: true` with Git commands that need the common Git directory outside the worker's worktree or need to write the index. The shared Bash guard checks those commands. [Worker guidance for commands that need network or socket access](../snippets/agy-sandbox.md)
 
 agy reads global skills and rules only from `~/.gemini/config/`, not from `~/.claude` or `~/.agents/skills`. `install.sh` builds the plugin `~/.gemini/config/plugins/ai-agent-orchestration/` with the orch skills, your `~/.claude/CLAUDE.md` as `rules/AGENTS.md`, and each `~/.claude/rules/<name>.md` without `paths:` as an always-on include (see the [file table](installer.md#-files-linked-into-claude)), so a gemini worker gets the orch skills and your global rules in every repo. The plugin's `hooks.json` runs the [Bash guard](bash-guard.md) on every agy shell command and on text sent to a running command, so its rules apply to gemini workers too; agy 1.5.18 runs it from this plugin layout (a live run). `install.sh` also links `snippets/agy-sandbox.md` as `rules/orch-agy-sandbox.md`. `gemini-start.sh` refuses to start while `plugin.json`, `rules/AGENTS.md`, `rules/orch-agy-sandbox.md` or `hooks.json` is missing or dangling; run `install.sh`.
 
@@ -174,7 +172,7 @@ agy loads a plugin rule through its link (a live worker followed `rules/orch-agy
 
 ### `orch-signal-agy`
 
-`install.sh` links `orch-signal-agy` to `~/.local/bin`. Use that full path to match the session’s native command grant and request `BypassSandbox: true` so the wrapper can reach the Herdr socket. `gemini-start.sh` checks that the installed link points to the checkout’s executable wrapper and that its path contains no whitespace.
+`install.sh` links `orch-signal-agy` to `~/.local/bin`. Request `BypassSandbox: true` so the wrapper can reach the Herdr socket. `gemini-start.sh` checks that the installed link points to the checkout’s executable wrapper and that its path contains no whitespace.
 
 The wrapper:
 
