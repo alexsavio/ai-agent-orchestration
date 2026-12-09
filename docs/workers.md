@@ -133,15 +133,15 @@ While Codex is enabled, `orch-doctor` checks the override, the skill links and t
 
 ## Gemini workers (agy)
 
-A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings and `--mode auto`. Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, with no other arguments; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.
+A gemini worker runs the `agy` CLI through `gemini-start.sh`, which starts `herdr agent start --kind agy` with `--model` from settings and `--mode accept-edits --sandbox`. Usage: `gemini-start.sh <name> <pane> <worker|smart> <report-dir> [--add-dir <linked-worktree>]...`; `<report-dir>` is a direct subfolder of `~/.claude/worker-reports`, not a link, and is created when missing. It never passes `--dangerously-skip-permissions` (no gate at all), `--remote-agent` or `--remote-control`. agy sends the code a worker reads and the prompts it gets to Google; see docs/settings.md.
 
-Gemini workers load native allow, ask and deny rules from `permissions` in `~/.gemini/antigravity-cli/settings.json`. The installer appends worker rules to `permissions.allow` while preserving existing entries, explicit ask and deny rules, and other settings. Guard-approved commands skip Auto’s default permission prompts. Antigravity still applies explicit permission rules and the terminal sandbox. [Antigravity CLI permissions](https://antigravity.google/docs/permissions?tab=cli)
+Gemini workers load native allow, ask and deny rules from `permissions` in `~/.gemini/antigravity-cli/settings.json`. The installer appends worker rules to `permissions.allow` while preserving existing entries, explicit ask and deny rules, and other settings. The installed hook auto-approves commands that pass the shared Bash guard. Antigravity still applies explicit permission rules and the terminal sandbox. [Antigravity CLI permissions](https://antigravity.google/docs/permissions?tab=cli)
 
 Inside and outside the sandbox, the Gemini adapter forwards commands to the Bash guard shared with Claude and Codex. It translates valid decisions and blocks a command if it cannot obtain one. [Bash guard](bash-guard.md)
 
 Run RSpec, `bundle exec`, Bats, Vitest, Yarn/npm tests, pytest, Python tests and `mise exec` inside the terminal sandbox. Use `heavy-slot take` for tests that need a slot. Mise needs its tools installed and its configuration already trusted. Use `github-write` for GitHub writes and follow the shared Git and deployment rules.
 
-Auto mode requires a sandbox-capable host and a supported personal account. When Auto mode is unavailable, agy can fall back to a mode that asks before edits.
+For a multi-repository brief, pass one `--add-dir` per additional assigned worktree. Each argument must name an existing linked Git worktree root by absolute path. agy includes those folders in the same session workspace.
 
 For `close_worker.py`, `herdr integration install antigravity-cli` supplies the fallback session ID when local agy conversation lookup cannot decide.
 

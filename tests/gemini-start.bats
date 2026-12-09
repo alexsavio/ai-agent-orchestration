@@ -23,6 +23,7 @@ if [ "$1 $2" = "pane get" ]; then
 fi
 [ ! -f "$HOME/.gemini/antigravity-cli/settings.json" ] || cp "$HOME/.gemini/antigravity-cli/settings.json" "$HERDR_CALLS.settings-at-start"
 printf '%s\n' "$*" >>"$HERDR_CALLS"
+printf '%s\n' "$@" >"$HERDR_CALLS.argv"
 SH
   chmod +x "$TMP/bin/herdr"
   # Version-manager shims fail under a temp HOME, so system copies come first.
@@ -55,23 +56,23 @@ teardown() {
   rm -rf "$TMP"
 }
 
-@test "worker tier starts agy with --model and --mode auto" {
+@test "worker tier accepts workspace edits with the terminal sandbox enabled" {
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode accept-edits --sandbox" ]
 }
 
 @test "smart tier starts agy with the smart model" {
   run "$SCRIPT" w1 pane1 smart "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode accept-edits --sandbox" ]
 }
 
 @test "one set Gemini model serves both tiers" {
   printf '[models]\ngemini_worker = ""\ngemini_smart = "gemini-4-neon-high"\n' >"$ORCH_CONFIG"
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode accept-edits --sandbox" ]
 }
 
 @test "an empty tier setting with no fallback means gemini is not configured" {
@@ -94,8 +95,37 @@ teardown() {
   for arg in --model --model=x --mode --mode=plan --dangerously-skip-permissions --remote-agent --remote-control --sandbox --continue --conversation --settings --unknown; do
     run "$SCRIPT" w1 pane1 worker "$REPORTS" "$arg"
     [ "$status" -eq 2 ]
-    [[ "$output" == *"takes no extra arguments"* ]] || false
+    [[ "$output" == *"expected --add-dir"* ]] || false
   done
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "additional linked worktree roots reach agy as separate arguments" {
+  git init -q "$TMP/main"
+  git -C "$TMP/main" -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m Fixture
+  git -C "$TMP/main" worktree add -q --detach "$TMP/one tree"
+  git -C "$TMP/main" worktree add -q --detach "$TMP/two"
+  run "$SCRIPT" w1 pane1 worker "$REPORTS" --add-dir "$TMP/one tree" --add-dir "$TMP/two"
+  [ "$status" -eq 0 ]
+  tail -4 "$HERDR_CALLS.argv" >"$TMP/args"
+  printf '%s\n' --add-dir "$TMP/one tree" --add-dir "$TMP/two" >"$TMP/expected"
+  cmp "$TMP/expected" "$TMP/args"
+}
+
+@test "additional directories must be absolute linked worktree roots" {
+  git init -q "$TMP/main"
+  mkdir "$TMP/substitute"
+  git -C "$TMP/main" -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m Fixture
+  git -C "$TMP/main" worktree add -q --detach "$TMP/registered"
+  cp "$TMP/registered/.git" "$TMP/substitute/.git"
+  mkdir "$TMP/registered/subdir"
+  for dir in . "$TMP" "$TMP/main" "$TMP/missing" "$TMP/substitute" "$TMP/registered/subdir"; do
+    run "$SCRIPT" w1 pane1 worker "$REPORTS" --add-dir "$dir"
+    [ "$status" -eq 2 ]
+    [ ! -e "$HERDR_CALLS" ]
+  done
+  run "$SCRIPT" w1 pane1 worker "$REPORTS" --add-dir
+  [ "$status" -eq 2 ]
   [ ! -e "$HERDR_CALLS" ]
 }
 
@@ -128,7 +158,7 @@ teardown() {
   printf '[models]\ngemini_worker = "gemini-4-neon-medium"\n' >"$ORCH_CONFIG"
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode accept-edits --sandbox" ]
 }
 
 @test "a missing agy plugin manifest is refused" {
@@ -665,5 +695,5 @@ SH
 @test "a normal job name starts" {
   run "$SCRIPT" fix-login-bug pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode accept-edits --sandbox" ]
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts a Gemini (agy) worker in an existing herdr pane:
-#   gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir>
+#   gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir> [--add-dir <linked-worktree>]...
 # <report-dir> is a direct subfolder of ~/.claude/worker-reports, created when missing.
 # It adds the pane's folder to trustedWorkspaces in agy's settings, so agy shows no trust prompt.
 # The model comes from models.gemini_worker or models.gemini_smart (agy model ids, e.g. gemini-4-neon-medium).
@@ -11,10 +11,9 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 . "$root/watchers/coord-lib.sh"
 
-[ $# -ge 4 ] || { echo "usage: gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir>" >&2; exit 2; }
+[ $# -ge 4 ] || { echo "usage: gemini-start.sh <agent-name> <pane-id> <worker|smart> <report-dir> [--add-dir <linked-worktree>]..." >&2; exit 2; }
 name=$1 pane=$2 tier=$3 report_dir=$4 report_arg=$4
 shift 4
-[ $# -eq 0 ] || { echo "gemini-start.sh: takes no extra arguments" >&2; exit 2; }
 case "$tier" in worker | smart) ;; *) echo "gemini-start.sh: tier must be worker or smart, not '$tier'" >&2; exit 2 ;; esac
 orch_validate_worker_name gemini-start.sh "$name"
 
@@ -45,6 +44,34 @@ if ! orch_provider_enabled gemini; then
   exit 1
 fi
 case "$model" in "" | "<"*">") echo "$not_configured" >&2; exit 1 ;; esac
+
+linked_worktree() {
+  local entry
+  {
+    # The first record names the main worktree.
+    IFS= read -r -d '' entry || return 1
+    while IFS= read -r -d '' entry; do
+      [ "$entry" != "worktree $1" ] || return 0
+    done
+  } < <(git -C "$1" worktree list --porcelain -z 2>/dev/null)
+  return 1
+}
+
+agent_args=(--model "$model" --mode accept-edits --sandbox)
+while [ "$#" -gt 0 ]; do
+  if [ "$1" != --add-dir ] || [ "$#" -lt 2 ]; then
+    echo "gemini-start.sh: expected --add-dir <absolute-linked-worktree>" >&2
+    exit 2
+  fi
+  case "$2" in /*) ;; *) echo "gemini-start.sh: --add-dir needs an absolute path" >&2; exit 2 ;; esac
+  dir=$(cd -P -- "$2" && pwd -P) || exit 2
+  if ! linked_worktree "$dir"; then
+    echo "gemini-start.sh: --add-dir needs the root of a linked Git worktree: '$2'" >&2
+    exit 2
+  fi
+  agent_args+=(--add-dir "$dir")
+  shift 2
+done
 
 plugin="$HOME/.gemini/config/plugins/ai-agent-orchestration"
 for f in plugin.json rules/AGENTS.md rules/orch-agy-sandbox.md; do
@@ -82,4 +109,4 @@ case "$cwd" in /*) ;; *) echo "gemini-start.sh: pane $pane has no absolute direc
 slots=${ORCH_HEAVY_SLOTS_DIR:-"$HOME/.claude/heavy-slots"}
 mkdir -p "$report_dir" "$slots"
 
-exec "$herdr_bin" agent start "$name" --kind agy --pane "$pane" -- --model "$model" --mode auto
+exec "$herdr_bin" agent start "$name" --kind agy --pane "$pane" -- "${agent_args[@]}"
