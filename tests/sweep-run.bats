@@ -1527,6 +1527,89 @@ classes=(root/"skills/review-prs/references/finding-classes.txt").read_text().st
 assert classes in validator and "redundant but not misleading" in classes' "$ROOT" "$TMP/prompts"
 }
 
+@test "big_repo adds the directory-scoped rg search rule to every agent prompt and omits it otherwise" {
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" not in text, path.name
+        assert "git cat-file" not in text, path.name
+PYTEST
+
+  rm -rf "$TMP/prompts"
+  printf '[guard]\nbig_repo = true\n' >"$REPO/.orchestration.toml"
+  commit big-repo
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" in text, path.name
+        assert "`rg` scoped to the directories the diff touches" in text, path.name
+        assert "`git grep`" in text, path.name
+        assert "`git cat-file`" in text, path.name
+        assert "--batch-all-objects" in text, path.name
+        assert "`git show <ref>:<path>`" in text, path.name
+PYTEST
+
+  rm -rf "$TMP/prompts"
+  ORCH_BIG_REPO=0 FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        assert "Big repo search" not in path.read_text(), path.name
+PYTEST
+}
+
+@test "big_repo from the main checkout personal settings applies inside a detached worktree" {
+  printf '[guard]\nbig_repo = true\n' >"$REPO/.orchestration.local.toml"
+  printf '.orchestration.local.toml\n' >>"$REPO/.git/info/exclude"
+  git -C "$REPO" worktree add -q --detach "$TMP/wt" "$HEAD_SHA"
+  cd "$TMP/wt"
+  FAKE_FINDINGS=1 run --separate-stderr "$ROOT/orch-sweep" run --pr "$PR" --head "$HEAD_SHA" --base-ref main --record "$TMP/record.json" --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" in text, path.name
+        assert "`rg` scoped to the directories the diff touches" in text, path.name
+PYTEST
+}
+
+@test "invalid repo settings stop the sweep before starting any agent" {
+  printf '[guard]\nbig_repo = "yes"\n' >"$REPO/.orchestration.toml"
+  commit bad-repo-config
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  run_sweep --no-comment
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"ERROR: settings:"*"guard.big_repo"* ]]
+  [ ! -e "$TMP/agent.calls" ]
+}
+
 @test "a signal during GitHub spawn registration stops the newly created child" {
   printf '#!/usr/bin/env bash\nsleep 30\n' >"$TMP/bin/gh"
   run --separate-stderr python3 -c 'import os,signal,subprocess,sys,time

@@ -24,7 +24,7 @@ For a Gemini worker, use the verified pane's Herdr session ID for `--session`. W
 
 ## Agents
 
-Each slice starts one `finalize-code-comments` agent and one `finalize-change-footprint` agent; one more agent checks the PR title and body. Then one validator per 40 findings (at least 1 with findings, at most 12) gives each finding a verdict and a class, `fix` or `nit`. The prompts carry the sub-skill text and the report-only rules.
+Each slice starts one `finalize-code-comments` agent and one `finalize-change-footprint` agent; one more agent checks the PR title and body. Then one validator per 40 findings (at least 1 with findings, at most 12) gives each finding a verdict and a class, `fix` or `nit`. The prompts carry the sub-skill text and the report-only rules; when the repo sets `guard.big_repo = true` (or `ORCH_BIG_REPO=1`), every agent prompt also tells the agent to search with `rg` scoped to the directories the diff touches and never run `git grep` or whole-tree `git cat-file` batch reads.
 
 | Runtime | Command |
 |---|---|

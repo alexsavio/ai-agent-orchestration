@@ -216,7 +216,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 
 | Key | Variable | Default | Meaning |
 |---|---|---|---|
-| `guard.big_repo` | `ORCH_BIG_REPO` | `false` | Broad Git reads (git grep, cat-file over all objects) are blocked in this repo |
+| `guard.big_repo` | `ORCH_BIG_REPO` | `false` | Broad Git reads (git grep, cat-file over all objects) are blocked in this repo, and orch-sweep prompts steer agents to directory-scoped rg |
 | `audit.merge_gate_checks` | `ORCH_MERGE_GATE_CHECKS` | empty | Check names that only run on a full CI run; an approved PR on a non-default base reports "full CI ran" or "full CI not run" |
 | `review.acceptance_gate` | `ORCH_REVIEW_ACCEPTANCE_GATE` | `true` | Require acceptance evidence before github-write marks a PR ready or merges it. The wrapper reads the setting from the committed live base. |
 | `review.finalize_commands` | `ORCH_REVIEW_FINALIZE_COMMANDS` | `["/finalize-sweep"]` | Slash commands workers run before calling a PR done or ready, and again after every merge or rebase of the base; empty skips this step. The global file sets it for every repo; a repo file overrides it |

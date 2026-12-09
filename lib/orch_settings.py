@@ -802,7 +802,7 @@ SETTINGS = [
         "ORCH_BIG_REPO",
         "bool",
         False,
-        "Broad Git reads (git grep, cat-file over all objects) are blocked in this repo",
+        "Broad Git reads (git grep, cat-file over all objects) are blocked in this repo, and orch-sweep prompts steer agents to directory-scoped rg",
     ),
     _r(
         "audit.merge_gate_checks",

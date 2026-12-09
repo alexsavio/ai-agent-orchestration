@@ -3,7 +3,7 @@
 # values precedence. The acceptance gate reads its settings from the committed live base.
 
 [guard]
-# Broad Git reads (git grep, cat-file over all objects) are blocked in this repo
+# Broad Git reads (git grep, cat-file over all objects) are blocked in this repo, and orch-sweep prompts steer agents to directory-scoped rg
 big_repo = false
 
 [audit]
