@@ -569,12 +569,15 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
   [ "$status" -eq 1 ]
 }
 
-@test "architect and Coordinator recycles pass CLAUDE_CODE_SESSION_NAME without --name" {
-  grep -qF -- 'herdr tab create --workspace <workspace> --label "<tab>" --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --no-focus' "$ROOT/skills/coordinate/references/recycle.md"
-  grep -qF -- 'herdr pane split <old pane> --direction down --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --no-focus' "$ROOT/skills/coordinate/references/recycle.md"
+@test "architect and Coordinator recycles set the pane title without passing --name" {
+  local recycle="$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- 'herdr tab create --workspace <workspace> --label "<tab>" --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
+  grep -qF -- 'herdr pane split <old pane> --direction down --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
   # shellcheck disable=SC2016 # $HERDR_WORKSPACE_ID is literal skill text.
-  grep -qF -- 'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --label Coordinator --env "CLAUDE_CODE_SESSION_NAME=Coordinator" --no-focus' "$ROOT/skills/coordinate/references/recycle.md"
-  run grep -nE -- '--name[[:space:]=]' "$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- 'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --label Coordinator --env "CLAUDE_CODE_SESSION_NAME=Coordinator" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
+  grep -qF -- 'orch-pane-title <pane> "<architect name>"' "$recycle"
+  grep -qF -- 'orch-pane-title <pane> Coordinator' "$recycle"
+  run grep -nE -- '--name[[:space:]=]' "$recycle"
   [ "$status" -eq 1 ]
 }
 

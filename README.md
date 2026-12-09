@@ -58,7 +58,14 @@ To sync and link newly shared files without changing `settings.json`, starting s
 
 ### 🧭 Start the Coordinator
 
-There is one Coordinator per machine. In a Herdr pane of its own, start Claude Code with `CLAUDE_CODE_SESSION_NAME="Coordinator" claude --remote-control "Coordinator"` (without `--name`) and run:
+There is one Coordinator per machine. Start it in its own Herdr pane:
+
+```sh
+orch-pane-title "$HERDR_PANE_ID" Coordinator &&
+  CLAUDE_CODE_SESSION_NAME=Coordinator CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude --remote-control Coordinator
+```
+
+In Claude Code, run:
 
 ```text
 /coordinate
@@ -68,7 +75,17 @@ It lists the `Architect::<area>` sessions, introduces itself, tags its pane `rol
 
 ### 📐 Start an architect
 
-When `remote_control.architects` is on (the default), start with `CLAUDE_CODE_SESSION_NAME="Architect::<area>" claude --remote-control "Architect::<area>"`; otherwise start with `CLAUDE_CODE_SESSION_NAME="Architect::<area>" claude`. In either case, do not pass `--name` or run `/rename`. Run `/architect`, and give it the initiative:
+In the architect's Herdr pane, substitute the area and start Claude Code:
+
+```sh
+title='Architect::<area>'
+orch-pane-title "$HERDR_PANE_ID" "$title" &&
+  CLAUDE_CODE_SESSION_NAME="$title" CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude --remote-control "$title"
+```
+
+Omit `--remote-control "$title"` when `remote_control.architects` is off. The startup commands set the name Herdr shows and preserve its blocked question indicator. `--name` and `/rename` add a divider that can hide the indicator.
+
+Run `/architect` and give it the initiative:
 
 ```text
 /architect Move the acme/webapp billing page to the new API
