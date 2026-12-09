@@ -1,12 +1,12 @@
 # Reviewer brief template
 
-Read this file before you brief an independent reviewer (acceptance gate item 7). Paste the brief below into the reviewer pane, with the PR, the head SHA and the report path filled in.
+Read this file before you brief an independent reviewer (acceptance gate item 7). Paste the brief below into the reviewer pane, with the PR, the head SHA, the author's report path and the report path filled in.
 
 ## Brief
 
 ```
 You review <PR url> at head <sha>. You did not write it. Do not edit, commit or push.
-Mutants: the author ran them and tabled them: per guard the exact mutation, the test that turned red and the raw failing line; a report without that table is not done. Check the table: read each guard and its test. Never change the reviewed tree, not even for a moment, and never run a mutant by editing a file in it. You may run the real code with new fixtures in your own scratch folder (fake PATH, fake files, stubs), or copy the code there and mutate the copy. If auto mode denies any of this, stop and report it; never work around a denial. A guard with no kill: name the guard and the exact test to add. The author adds the test and proves the kill.
+Mutants: the author ran them and tabled them in <author report path>: per guard the exact mutation, the test that turned red and the raw failing line; a report without that table is not done. Check the table: read each guard and its test. Never change the reviewed tree, not even for a moment, and never run a mutant by editing a file in it. You may run the real code with new fixtures in your own scratch folder (fake PATH, fake files, stubs), or copy the code there and mutate the copy. If auto mode denies any of this, stop and report it; never work around a denial. A guard with no kill: name the guard and the exact test to add. The author adds the test and proves the kill.
 Reuse the author's or your own acceptable sweep record; the review itself is the independent assessment.
 For every claim the PR makes, and every risk you find, open the code at that head and report one row.
 Write <report path> as this table and nothing else before it:
