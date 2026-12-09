@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -196,3 +197,174 @@ assert sleeps == [1, 1], sleeps
         save.assert_not_called()
         self.assertEqual(lookup.call_count, 1)
         self.assertIn("cycle timed out", output.getvalue())
+
+    def test_inherited_call_expiring_first_leaves_the_outer_timer_armed(self):
+        deadline = load_prs().github_poll.call_deadline
+
+        class Outer(BaseException):
+            pass
+
+        class Inner(BaseException):
+            pass
+
+        wall_offset = [0.0]
+        real_time = time.time
+        armed_after_inner = None
+        previous_handler = signal.getsignal(signal.SIGALRM)
+        previous_timer = signal.setitimer(signal.ITIMER_REAL, 0)
+        try:
+            with patch.object(time, "time", lambda: real_time() + wall_offset[0]):
+                with deadline(2.0, expired_error=Outer):
+                    wall_offset[0] = 1.9
+                    with self.assertRaises(Inner):
+                        with deadline(10.0, expired_error=Inner):
+                            # The wall clock steps back, so only the inner clock has passed.
+                            wall_offset[0] = 0.0
+                            time.sleep(2)
+                    armed_after_inner = signal.getitimer(signal.ITIMER_REAL)[0]
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+            if previous_timer[0]:
+                signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+        self.assertGreater(armed_after_inner, 0, "the outer call has no timer left")
+
+    def test_alarm_error_during_restore_still_restores_the_previous_handler(self):
+        deadline = load_prs().github_poll.call_deadline
+
+        class Boom(BaseException):
+            pass
+
+        def previous(_signum, _frame):
+            pass
+
+        previous_handler = signal.getsignal(signal.SIGALRM)
+        previous_timer = signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        real_setitimer = signal.setitimer
+        disarms = []
+
+        def setitimer(which, seconds, interval=0.0):
+            if seconds == 0 and not disarms[2:]:
+                disarms.append(seconds)
+                if len(disarms) == 2:
+                    # The second disarm is the first step of restore().
+                    signal.raise_signal(signal.SIGALRM)
+            return real_setitimer(which, seconds, interval)
+
+        try:
+            with patch.object(signal, "setitimer", setitimer):
+                with self.assertRaises(Boom):
+                    with deadline(0.2, expired_error=Boom):
+                        time.sleep(2)
+            restored = signal.getsignal(signal.SIGALRM)
+        finally:
+            real_setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+            if previous_timer[0]:
+                real_setitimer(signal.ITIMER_REAL, *previous_timer)
+        self.assertIs(restored, previous)
+
+    def test_outer_alarm_inside_an_inner_restore_raises_the_outer_error_once(self):
+        deadline = load_prs().github_poll.call_deadline
+
+        class Outer(BaseException):
+            count = 0
+
+            def __init__(self, *args):
+                type(self).count += 1
+                super().__init__(*args)
+
+        class Inner(BaseException):
+            pass
+
+        wall_offset = [0.0]
+        real_time = time.time
+        real_setitimer = signal.setitimer
+        hook = {"armed": False, "done": False}
+        cleanup = []
+        previous_handler = signal.getsignal(signal.SIGALRM)
+        previous_timer = signal.setitimer(signal.ITIMER_REAL, 0)
+
+        def setitimer(which, seconds, interval=0.0):
+            if hook["armed"] and not hook["done"] and seconds != 0:
+                # The first re-arm after the inner body is restore() re-arming the outer tick.
+                hook["done"] = True
+                result = real_setitimer(which, seconds, interval)
+                wall_offset[0] = 100.0
+                signal.raise_signal(signal.SIGALRM)
+                return result
+            return real_setitimer(which, seconds, interval)
+
+        try:
+            with (
+                patch.object(time, "time", lambda: real_time() + wall_offset[0]),
+                patch.object(signal, "setitimer", setitimer),
+            ):
+                with self.assertRaises(Outer):
+                    with deadline(5.0, expired_error=Outer):
+                        try:
+                            with deadline(1.0, expired_error=Inner):
+                                hook["armed"] = True
+                        finally:
+                            cleanup.append("started")
+                            time.sleep(0.4)
+                            cleanup.append("finished")
+        finally:
+            real_setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+            if previous_timer[0]:
+                real_setitimer(signal.ITIMER_REAL, *previous_timer)
+        self.assertTrue(hook["done"])
+        self.assertEqual(Outer.count, 1)
+        self.assertEqual(cleanup, ["started", "finished"])
+
+    def run_late_tick_driver(self, body):
+        driver = (
+            "import sys, time\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import github_poll\n"
+            "github_poll.DEADLINE_TICK = 0.00002\n" + body
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", driver, str(ROOT / "lib")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            result.returncode, 0, f"exit {result.returncode}: {result.stderr}"
+        )
+
+    def test_tick_delivered_after_a_call_deadline_disarms_is_harmless(self):
+        self.run_late_tick_driver(
+            "for _ in range(1000):\n"
+            "    with github_poll.call_deadline(5):\n"
+            "        time.sleep(0.002)\n"
+            "    time.sleep(0.0005)\n"
+        )
+
+    def test_tick_delivered_after_the_supervisor_disarms_is_harmless(self):
+        self.run_late_tick_driver(
+            "for _ in range(300):\n"
+            "    code = github_poll.supervise(time.time() + 5, ['true'])\n"
+            "    assert code == 0, code\n"
+            "    time.sleep(0.0005)\n"
+        )
+
+    def test_default_handler_returns_with_a_timer_armed_before_the_call(self):
+        call_deadline = load_prs().github_poll.call_deadline
+        previous_handler = signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        previous_timer = signal.setitimer(signal.ITIMER_REAL, 50)
+        try:
+            with call_deadline(5):
+                pass
+            restored = signal.getsignal(signal.SIGALRM)
+            armed = signal.getitimer(signal.ITIMER_REAL)[0]
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+            if previous_timer[0]:
+                signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+        self.assertIs(restored, signal.SIG_DFL)
+        self.assertGreater(armed, 45)

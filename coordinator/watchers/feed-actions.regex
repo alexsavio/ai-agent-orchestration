@@ -2,13 +2,16 @@
 ^[^ ]+ host: HOST .* \(danger\)$
 ^[^ ]+ pulls: (APPROVED[A-Z-]*|RED|CHANGES|THREADS|COPILOT|COMMENTED|MERGED) .* \(start\)$
 ^[^ ]+ workers: WORKER [^ ]+ (blocked|error|dead/disappeared) \(start\)$
-^[^ ]+ workers: WORKER QUESTION TO USER .* \(start\)$
+^[^ ]+ workers: ARCHITECT IDLE .* \(start\)$
 ^[^ ]+ [a-z]+: STATE RESET .* \(start\)$
 ^[^ ]+ [a-z]+: [a-z]+ HEARTBEAT STALE \(start\)$
 ^[^ ]+ todo: TODO [0-9]+ new: .* \(start\)$
 ^[^ ]+ todo: TODO READFAIL .* \(start\)$
 ^[^ ]+ answers: ANSWER [^:]+: .* \(start\)$
+^[^ ]+ settings: SETTINGS APPLY [a-z0-9_]+\.[a-z0-9_]+(, [a-z0-9_]+\.[a-z0-9_]+)* \(start\)$
 ^[^ ]+ answers: DISMISSED [^ ]+ \(start\)$
 ^[^ ]+ answers: REMIND [^ ]+ [0-9-]+ [0-9:]+ \(start\)$
 ^[^ ]+ balance: SLOT (KILLED|RUNLONG) .*\(start\)$
 ^[^ ]+ bindings: BINDING STALE [^ ]+ [^ ]+ \(start\)$
+^[^ ]+ hog: (HOG|GITBIG|GITLONG) [0-9]+/.* \(start\)$
+^[^ ]+ balance: BALANCE LOAD5 [0-9.]+ \(start\)$

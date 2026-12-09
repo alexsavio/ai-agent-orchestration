@@ -3,15 +3,59 @@
 
 load test_helper
 
+setup() {
+  case "$BATS_TEST_DESCRIPTION" in
+    "Bash guard matcher variants retain custom config" | \
+    "herdr binary discovery ignores exported shell functions and upgrades relative PATH entries" | \
+    "invalid explicit ORCH_CONFIG paths fail across installer, shared loader, and update hook" | \
+    "install stops when no Python 3.11 or newer is found" | \
+    "documentation and skill wording checks read the checkout directly" | \
+    "Codex rule updater leaves looping symlinks and CR-only AGENTS.md intact")
+      ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
+      TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-light.XXXXXX")
+      # shellcheck disable=SC2034 # teardown_fixture reads FIXTURE_TMP.
+      FIXTURE_TMP=$TMP
+      export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config"
+      unset CODEX_HOME
+      mkdir -p "$HOME"
+      return 0
+      ;;
+  esac
+  setup_fixture
+}
+
+# bats test_tags=macos
 @test "fresh one-liner installs links and watchers runtime directories" {
   fresh_install
   [ -L "$HOME/.claude/coordinator/watchers/todo_answers.py" ]
   [ -L "$HOME/.local/bin/orch-signal" ]
   [ "$HOME/.local/bin/orch-signal" -ef "$CLONE/orch-signal" ]
+  [ -L "$HOME/.local/bin/orch-signal-agy" ]
+  [ "$HOME/.local/bin/orch-signal-agy" -ef "$CLONE/orch-signal-agy" ]
   [ -L "$HOME/.claude/skills/architect" ]
   [ -L "$HOME/.claude/coordinator/watchers/watchers.py" ]
+  [ ! -L "$HOME/.claude/coordinator/watchers/test_update_popup.py" ]
+  [ ! -L "$HOME/.claude/coordinator/watchers/fixtures/answers.json" ]
   [ -L "$HOME/.claude/coordinator/legacy-scan.sh" ]
   [ -d "$HOME/.claude/coordinator/watchers/bindings" ]
+
+  local next="$TMP/next"
+  printf 'fixture change\n' >>"$SRC/env/herdr/radar.pin"
+  git -C "$SRC" add env/herdr/radar.pin
+  git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm fixture-change
+  git -C "$SRC" push -q origin HEAD:refs/heads/fixture-change
+  [ "$(git -C "$ORIGIN" rev-parse fixture-change)" = "$(git -C "$SRC" rev-parse HEAD)" ]
+  printf 'fixture change\n' >>"$TMP/radar-source/README.md"
+
+  copy_installer_repos "$next"
+  run git -C "$next/origin.git" show-ref --verify --quiet refs/heads/fixture-change
+  [ "$status" -eq 1 ]
+  [ "$(git -C "$next/source" remote get-url origin)" = "$next/origin.git" ]
+  [ "$(git -C "$next/radar-source" remote get-url origin)" = "$next/radar.git" ]
+  git -C "$next/source" diff --exit-code
+  git -C "$next/radar-source" diff --exit-code
+  [ ! -e "$HOME/.claude/coordinator/watchers/service/macos/orch.coord-watcher-context.plist" ]
+  [ ! -e "$HOME/.claude/coordinator/watchers/service/linux/orch.coord-watcher-context.service" ]
 }
 
 @test "--links-only syncs links and removes stale links without touching settings or services" {
@@ -23,7 +67,7 @@ load test_helper
   fresh_install
   settings="$HOME/.claude/settings.json"
   cp "$settings" "$TMP/settings-before.json"
-  find "$HOME" -path "$CLONE" -prune -o -path "$HOME/.claude/.orch-links" -prune -o -type f -exec cksum {} \; | LC_ALL=C sort >"$TMP/home-before.cksum"
+  find "$HOME" -path "$CLONE" -prune -o -path "$HOME/.claude/.orch-links" -prune -o -path "$HOME/.gemini/config/plugins/ai-agent-orchestration/rules" -prune -o -path "*/home/.codex/AGENTS.md*" -prune -o -type f -exec cksum {} \; | LC_ALL=C sort >"$TMP/home-before.cksum"
   : >"$LAUNCHCTL_CALLS"
   : >"$SYSTEMCTL_CALLS"
   : >"$HERDR_CALLS"
@@ -39,8 +83,10 @@ load test_helper
   [ -L "$HOME/.claude/rules/links-only.md" ]
   [ "$HOME/.claude/rules/links-only.md" -ef "$CLONE/rules/links-only.md" ]
   [ ! -e "$HOME/.claude/rules/links-only-old.md" ]
+  [ -f "$HOME/.gemini/config/plugins/ai-agent-orchestration/rules/claude-links-only.md" ]
+  [ ! -e "$HOME/.gemini/config/plugins/ai-agent-orchestration/rules/claude-links-only-old.md" ]
   cmp "$TMP/settings-before.json" "$settings"
-  find "$HOME" -path "$CLONE" -prune -o -path "$HOME/.claude/.orch-links" -prune -o -type f -exec cksum {} \; | LC_ALL=C sort >"$TMP/home-after.cksum"
+  find "$HOME" -path "$CLONE" -prune -o -path "$HOME/.claude/.orch-links" -prune -o -path "$HOME/.gemini/config/plugins/ai-agent-orchestration/rules" -prune -o -path "*/home/.codex/AGENTS.md*" -prune -o -type f -exec cksum {} \; | LC_ALL=C sort >"$TMP/home-after.cksum"
   cmp "$TMP/home-before.cksum" "$TMP/home-after.cksum"
   [ ! -s "$LAUNCHCTL_CALLS" ]
   [ ! -s "$SYSTEMCTL_CALLS" ]
@@ -55,6 +101,64 @@ load test_helper
   [ "$status" -ne 0 ]
   contains "$output" 'run a full install first'
   [ ! -e "$HOME/.claude/settings.json" ]
+}
+
+@test "an upgrade removes excluded links from a previous installer" {
+  fresh_install
+  local watchers="$HOME/.claude/coordinator/watchers" source path
+  source="$(cd "$CLONE" && pwd -P)/coordinator/watchers"
+  mkdir -p "$watchers/fixtures"
+  for path in test_update_popup.py fixtures/answers.json; do
+    ln -s "$source/$path" "$watchers/$path"
+    printf '%s\n' "$watchers/$path" >>"$HOME/.claude/.orch-links"
+  done
+  ln -s "$source/fixtures/answers.json" "$watchers/local-fixture.json"
+
+  run /bin/bash "$CLONE/install.sh" --links-only
+  [ "$status" -eq 0 ]
+  for path in test_update_popup.py fixtures/answers.json; do
+    [ ! -L "$watchers/$path" ]
+    [ -f "$source/$path" ]
+  done
+  [ -L "$watchers/local-fixture.json" ]
+  [ -L "$watchers/watchers.py" ]
+}
+
+@test "a Git file list failure preserves the installer manifest and links" {
+  fresh_install
+  local manifest="$HOME/.claude/.orch-links" stale="$HOME/.claude/coordinator/watchers/removed.py"
+  ln -s "$(cd "$CLONE" && pwd -P)/coordinator/watchers/removed.py" "$stale"
+  printf '%s\n' "$stale" >>"$manifest"
+  cp "$manifest" "$TMP/links-before"
+  mv "$BIN/git" "$BIN/git-fixture"
+  cat >"$BIN/git" <<'EOF'
+#!/bin/bash
+case "$*" in *' ls-files -z '*) exit 42 ;; esac
+exec "${0%/*}/git-fixture" "$@"
+EOF
+  chmod +x "$BIN/git"
+
+  run /bin/bash "$CLONE/install.sh" --links-only
+  [ "$status" -ne 0 ]
+  contains "$output" 'cannot list coordinator files'
+  cmp "$TMP/links-before" "$manifest"
+  [ -L "$stale" ]
+  [ -L "$HOME/.claude/coordinator/watchers/watchers.py" ]
+}
+
+@test "a missing install manifest preserves managed links" {
+  fresh_install
+  local stale="$HOME/.claude/coordinator/watchers/removed.py"
+  ln -s "$(cd "$CLONE" && pwd -P)/coordinator/watchers/removed.py" "$stale"
+  printf '%s\n' "$stale" >>"$HOME/.claude/.orch-links"
+  git -C "$CLONE" update-index --skip-worktree install-paths
+  rm "$CLONE/install-paths"
+  [ -z "$(git -C "$CLONE" status --porcelain)" ]
+
+  run /bin/bash "$CLONE/install.sh" --links-only
+  [ "$status" -ne 0 ]
+  [ -L "$stale" ]
+  contains "$output" 'cannot list coordinator files'
 }
 
 @test "CLAUDE.md marked orchestration block is replaced without changing surrounding text" {
@@ -271,12 +375,6 @@ raise SystemExit(result.returncode)
   contains "$output" 'RECYCLE pane-1 Architect::fixture'
 }
 
-@test "watcher service key is off by default" {
-  fresh_install
-  [ ! -e "$HOME/.claude/coordinator/watchers/service/macos/orch.coord-watcher-context.plist" ]
-  [ ! -e "$HOME/.claude/coordinator/watchers/service/linux/orch.coord-watcher-context.service" ]
-}
-
 @test "second run preserves all managed links" {
   fresh_install
   before=$(find "$HOME/.claude" -type l -exec sh -c 'printf "%s -> %s\\n" "$1" "$(readlink "$1")"' sh {} \; | sort)
@@ -312,6 +410,7 @@ raise SystemExit(result.returncode)
   [ -z "$(find "$HOME/.claude/coordinator" -name '*.bak*')" ]
 }
 
+# bats test_tags=macos
 @test "settings merge keeps an existing hook and status line" {
   fresh_install
   printf '%s\n' '{"statusLine":{"command":"mine"},"hooks":{"Stop":[{"hooks":[{"command":"stop"}]}]}}' >"$HOME/.claude/settings.json"
@@ -319,11 +418,12 @@ raise SystemExit(result.returncode)
   jq -e '.statusLine.command == "mine" and .hooks.Stop[0].hooks[0].command == "stop" and ([.hooks.SessionStart[]?.hooks[]?.command] | index("bash ~/.claude/hooks/orch-update-check.sh"))' "$HOME/.claude/settings.json" >/dev/null
 }
 
-# bind_rules <claude dir>: the two bind-self.py allow rules for that install, one per line.
+# bind_rules <claude dir>: the allow rules for that install, one per line.
 bind_rules() {
   printf '%s\n' \
     'Bash(python3 ~/.claude/coordinator/watchers/bind-self.py --output ~/.claude/coordinator/watchers/bindings/*)' \
-    "Bash(python3 $1/coordinator/watchers/bind-self.py --output $1/coordinator/watchers/bindings/*)"
+    "Bash(python3 $1/coordinator/watchers/bind-self.py --output $1/coordinator/watchers/bindings/*)" \
+    'Bash(heavy-slot stop *)'
 }
 
 @test "bind-self allow rules are added to a missing settings file" {
@@ -337,7 +437,7 @@ bind_rules() {
   fresh_install
   printf '{}\n' >"$HOME/.claude/settings.json"
   install_ok
-  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 2 ]
+  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 3 ]
 }
 
 @test "bind-self allow rules keep existing allow entries in order" {
@@ -346,7 +446,7 @@ bind_rules() {
   install_ok
   [ "$(jq -c '.permissions.allow[:2]' "$HOME/.claude/settings.json")" = '["Bash(ls *)","Read(~/x)"]' ]
   [ "$(jq -c '.permissions.deny' "$HOME/.claude/settings.json")" = '["Bash(rm *)"]' ]
-  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 4 ]
+  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 5 ]
 }
 
 @test "a second run adds no bind-self allow rule" {
@@ -355,26 +455,27 @@ bind_rules() {
   before=$(cat "$HOME/.claude/settings.json")
   install_ok
   [ "$(cat "$HOME/.claude/settings.json")" = "$before" ]
-  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 2 ]
+  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 3 ]
 }
 
 @test "hand-added bind-self allow rules are recognized" {
   fresh_install
   jq -n --arg abs "$HOME/.claude" '{permissions: {allow: [
     "Bash(python3 ~/.claude/coordinator/watchers/bind-self.py --output ~/.claude/coordinator/watchers/bindings/*)",
-    "Bash(python3 \($abs)/coordinator/watchers/bind-self.py --output \($abs)/coordinator/watchers/bindings/*)"]}}' >"$HOME/.claude/settings.json"
+    "Bash(python3 \($abs)/coordinator/watchers/bind-self.py --output \($abs)/coordinator/watchers/bindings/*)",
+    "Bash(heavy-slot stop *)"]}}' >"$HOME/.claude/settings.json"
   before=$(jq -S . "$HOME/.claude/settings.json")
   install_ok
   [ "$(jq -S '.permissions' "$HOME/.claude/settings.json")" = "$(jq -S '.permissions' <<<"$before")" ]
-  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 2 ]
+  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 3 ]
 }
 
 @test "only the missing bind-self allow rule is added" {
   fresh_install
   jq -n '{permissions: {allow: ["Bash(python3 ~/.claude/coordinator/watchers/bind-self.py --output ~/.claude/coordinator/watchers/bindings/*)"]}}' >"$HOME/.claude/settings.json"
   install_ok
-  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 2 ]
-  [ "$(jq -r '.permissions.allow[1]' "$HOME/.claude/settings.json")" = "$(bind_rules "$HOME/.claude" | tail -n 1)" ]
+  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 3 ]
+  [ "$(jq -r '.permissions.allow[1]' "$HOME/.claude/settings.json")" = "$(bind_rules "$HOME/.claude" | sed -n 2p)" ]
 }
 
 @test "bind-self absolute allow rule follows the installed HOME" {
@@ -382,7 +483,7 @@ bind_rules() {
   mkdir -p "$other"
   use_home "$other"
   fresh_install
-  [ "$(jq -r '.permissions.allow[1]' "$other/.claude/settings.json")" = "$(bind_rules "$other/.claude" | tail -n 1)" ]
+  [ "$(jq -r '.permissions.allow[1]' "$other/.claude/settings.json")" = "$(bind_rules "$other/.claude" | sed -n 2p)" ]
   [ "$(jq -r '.permissions.allow[]' "$other/.claude/settings.json" | grep -cF "$TMP/home/")" -eq 0 ]
 }
 
@@ -443,7 +544,7 @@ EOF
   install_ok
   mode=$(python3 -c 'import os, sys; print(format(os.stat(sys.argv[1]).st_mode & 0o777, "o"))' "$HOME/.claude/settings.json")
   [ "$mode" = 640 ]
-  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 3 ]
+  [ "$(jq '.permissions.allow | length' "$HOME/.claude/settings.json")" -eq 4 ]
 }
 
 @test "bind-self allow rules are written through a symlinked settings.json" {
@@ -453,7 +554,7 @@ EOF
   ln -s "$TMP/real-settings.json" "$HOME/.claude/settings.json"
   install_ok
   [ -L "$HOME/.claude/settings.json" ]
-  [ "$(jq '.permissions.allow | length' "$TMP/real-settings.json")" -eq 3 ]
+  [ "$(jq '.permissions.allow | length' "$TMP/real-settings.json")" -eq 4 ]
 }
 
 @test "settings with a non-list permissions.allow are left alone" {
@@ -464,25 +565,43 @@ EOF
 }
 
 @test "Bash guard matcher variants retain custom config" {
-  fresh_install
+  mkdir -p "$HOME/.claude"
   custom="$TMP/selected-orchestration.toml"
   printf '%s\n' '[pr]' 'author = "me"' >"$custom"
   managed="ORCH_CONFIG=$custom python3 ~/.claude/hooks/guard-bash.py"
   legacy='python3 ~/.claude/hooks/guard-bash.py'
-  while IFS='|' read -r name matcher hook preserve expected; do
+  local defs vars
+  defs=$(extract_install_fns say skip die backup_name placeholder_value merge_settings)
+  vars=$(grep -E '^(HOOK_CMD|GUARD_BASH_CMD|STATUSLINE_CMD|BASH_MATCHER_JQ|MANAGED_GUARD_RE|SUPPORTED_GUARD_RE)=' "$ROOT/install.sh")
+  while IFS='|' read -r name matcher hook preserve expected bash_expected; do
     printf 'case %s\n' "$name"
     jq -n --arg matcher "$matcher" --arg hook "$hook" '{hooks: {PreToolUse: [{matcher: $matcher, hooks: [{type: "command", command: $hook}]}]}}' >"$HOME/.claude/settings.json"
-    run env ORCH_CONFIG="$custom" /bin/bash "$CLONE/install.sh"
-    [ "$status" -eq 0 ]
-    run jq -e --arg managed "$managed" --arg hook "$hook" --arg preserve "$preserve" --argjson expected "$expected" '([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $managed)) | length) == $expected and (if $preserve == "yes" then ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $hook)) | length) >= 1 else ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $hook)) | length) == 0 end)' "$HOME/.claude/settings.json"
-    [ "$status" -eq 0 ]
+    # shellcheck disable=SC2016 # The inner bash evaluates the extracted definitions.
+    run env ORCH_CONFIG="$custom" /bin/bash -eu -c '
+      eval "$1"
+      eval "$2"
+      CLAUDE_DIR="$HOME/.claude"
+      CONFIG="$ORCH_CONFIG"
+      BACKUP_DIR="$CLAUDE_DIR/backups/test"
+      n_backup=0
+      n_skipped=0
+      settings_saved=0
+      merge_settings
+    ' _ "$vars" "$defs"
+    [ "$status" -eq 0 ] || { echo "$name: $output"; false; }
+    run jq -e --arg managed "$managed" --arg hook "$hook" --arg preserve "$preserve" --argjson expected "$expected" --argjson bash_expected "$bash_expected" '
+      ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $managed)) | length) == $expected
+      and (if $preserve == "yes" then ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $hook)) | length) >= 1 else ([.hooks.PreToolUse[]?.hooks[]?.command] | map(select(. == $hook)) | length) == 0 end)
+      and (if $bash_expected >= 0 then ([.hooks.PreToolUse[]? | select(.matcher == "Bash") | .hooks[]?.command] | map(select(. == $managed)) | length) == $bash_expected else true end)
+    ' "$HOME/.claude/settings.json"
+    [ "$status" -eq 0 ] || { echo "$name: $(cat "$HOME/.claude/settings.json")"; false; }
   done <<CASES
-Bash legacy|Bash|$legacy|no|1
-regex legacy|^Bash$|$legacy|no|1
-mixed legacy|Read,Bash|$legacy|no|1
-Read legacy|Read|$legacy|yes|1
-Bash managed|Bash|$managed|yes|1
-Read managed|Read|$managed|yes|2
+Bash legacy|Bash|$legacy|no|1|1
+regex legacy|^Bash$|$legacy|no|1|-1
+mixed legacy|Read,Bash|$legacy|no|1|-1
+Read legacy|Read|$legacy|yes|1|1
+Bash managed|Bash|$managed|yes|1|1
+Read managed|Read|$managed|yes|2|1
 CASES
 }
 
@@ -594,15 +713,97 @@ CASES
   contains "$(cat "$HERDR_CALLS")" 'state-start'
 }
 
-@test "herdr off-pin Radar returns to pin and restarts" {
+@test "Radar behind the pin moves forward to it and restarts" {
   fresh_install
   install_ok --env herdr
   RADAR="$HOME/.claude/herdr-radar"
-  git -C "$RADAR" checkout -q main
+  git -C "$RADAR" checkout -q "$RADAR_OLD"
   : >"$HERDR_CALLS"
   install_ok --env herdr
   contains "$(cat "$HERDR_CALLS")" 'state-stop'
   contains "$(cat "$HERDR_CALLS")" 'state-start'
+  [ "$(git -C "$RADAR" rev-parse HEAD)" = "$RADAR_PIN" ]
+}
+
+@test "Radar ahead of the pin keeps its checkout" {
+  fresh_install
+  install_ok --env herdr
+  RADAR="$HOME/.claude/herdr-radar"
+  git -C "$RADAR" checkout -q main
+  ahead=$(git -C "$RADAR" rev-parse HEAD)
+  [ "$ahead" != "$RADAR_PIN" ]
+  : >"$HERDR_CALLS"
+  install_ok --env herdr
+  [ "$(git -C "$RADAR" rev-parse HEAD)" = "$ahead" ]
+  contains "$output" "kept ${ahead:0:7}, which contains pin ${RADAR_PIN:0:7}"
+  not_contains "$(cat "$HERDR_CALLS")" 'state-stop'
+}
+
+@test "a failed fetch during origin repair does not let the next run keep the foreign checkout" {
+  fresh_install
+  install_ok --env herdr
+  RADAR="$HOME/.claude/herdr-radar"
+  git -C "$RADAR" checkout -q main
+  git -C "$RADAR" remote set-url origin "$RADAR_ORIGIN"
+  mv "$RADAR_ORIGIN" "$RADAR_ORIGIN.off"
+  run /bin/bash "$CLONE/install.sh" --env herdr
+  [ "$status" -ne 0 ]
+  mv "$RADAR_ORIGIN.off" "$RADAR_ORIGIN"
+  install_ok --env herdr
+  [ "$(git -C "$RADAR" rev-parse HEAD)" = "$RADAR_PIN" ]
+}
+
+# shallow_radar: replaces the installed checkout with a depth-one clone of the fork's main.
+shallow_radar() {
+  fresh_install
+  install_ok --env herdr
+  RADAR="$HOME/.claude/herdr-radar"
+  rm -rf "$RADAR"
+  git clone -q --depth 1 "file://$RADAR_ORIGIN" "$RADAR"
+  tip=$(git -C "$RADAR" rev-parse HEAD)
+  [ "$(git -C "$RADAR" rev-parse --is-shallow-repository)" = true ]
+}
+
+@test "a shallow Radar checkout ahead of the pin that has the pin object is kept" {
+  shallow_radar
+  git -C "$RADAR" fetch -q --depth 1 origin "$RADAR_PIN"
+  install_ok --env herdr
+  [ "$(git -C "$RADAR" rev-parse HEAD)" = "$tip" ]
+}
+
+@test "a shallow Radar checkout ahead of the pin without the pin object is kept" {
+  shallow_radar
+  run git -C "$RADAR" cat-file -e "$RADAR_PIN^{commit}"
+  [ "$status" -ne 0 ]
+  install_ok --env herdr
+  [ "$(git -C "$RADAR" rev-parse HEAD)" = "$tip" ]
+}
+
+@test "a shallow checkout of a former origin's own branch reaches the pin" {
+  fresh_install
+  install_ok --env herdr
+  RADAR="$HOME/.claude/herdr-radar"
+  git clone -q --bare "$RADAR_ORIGIN" "$TMP/former.git"
+  git -C "$TMP/former.git" branch legacy-main "$RADAR_OLD"
+  rm -rf "$RADAR"
+  git clone -q --depth 1 --branch legacy-main "file://$TMP/former.git" "$RADAR"
+  install_ok --env herdr
+  [ "$(git -C "$RADAR" rev-parse HEAD)" = "$RADAR_PIN" ]
+}
+
+@test "a repaired origin that lacked the pin passes the next install" {
+  fresh_install
+  install_ok --env herdr
+  RADAR="$HOME/.claude/herdr-radar"
+  git init -q --bare "$TMP/former.git"
+  git -C "$TMP/former.git" symbolic-ref HEAD refs/heads/main
+  git -C "$TMP/former.git" fetch -q "$TMP/radar-source" "$RADAR_OLD:refs/heads/main"
+  rm -rf "$RADAR"
+  git clone -q "file://$TMP/former.git" "$RADAR"
+  run git -C "$RADAR" cat-file -e "$RADAR_PIN^{commit}"
+  [ "$status" -ne 0 ]
+  install_ok --env herdr
+  install_ok --env herdr
   [ "$(git -C "$RADAR" rev-parse HEAD)" = "$RADAR_PIN" ]
 }
 
@@ -642,6 +843,7 @@ CASES
   not_contains "$output" 'already installed'
 }
 
+# bats test_tags=macos
 @test "watcher services use platform settings and migrate a stopped legacy service" {
   fresh_install
   config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET "\$HOME/socket&name"
@@ -742,12 +944,74 @@ EOF
   contains "$(cat "$HERDR_CALLS")" 'state-start'
 }
 
-@test "a shell function named herdr is not used as the Herdr executable" {
-  fresh_install
-  run env 'BASH_FUNC_herdr%%=() { echo "herdr 0.9.1"; }' /bin/bash "$CLONE/install.sh" --env herdr
-  [ "$status" -eq 0 ]
-  contains "$(cat "$HERDR_CALLS")" 'plugin link'
-  contains "$(cat "$HERDR_CALLS")" 'state-start'
+@test "herdr binary discovery ignores exported shell functions and upgrades relative PATH entries" {
+  local node_pin
+  node_pin=$(tr -d '[:space:]' <"$ROOT/env/herdr/node.pin")
+  mkdir -p "$TMP/fake-tools" "$TMP/ext-herdr"
+  cat >"$TMP/fake-tools/node" <<EOF
+#!/bin/sh
+echo "v$node_pin"
+EOF
+  cat >"$TMP/fake-tools/mise" <<EOF
+#!/bin/sh
+case "\$1" in
+  install) exit 0 ;;
+  which) echo "$TMP/fake-tools/node" ;;
+esac
+EOF
+  cat >"$TMP/ext-herdr/herdr" <<EOF
+#!/bin/sh
+: >"$TMP/ext-herdr.ran"
+echo "herdr 0.9.1"
+EOF
+  chmod +x "$TMP/fake-tools/node" "$TMP/fake-tools/mise" "$TMP/ext-herdr/herdr"
+
+  # 1. Exported shell function named herdr: prove Bash imports it, and install_runtime still picks the executable on PATH.
+  # shellcheck disable=SC2016 # Inner shells define, export, and check the function.
+  run /bin/bash -eu -c '
+    herdr() { : >"$TMP/fn-herdr.ran"; echo "herdr 0.9.1"; }
+    export -f herdr
+    export TMP="$1"
+    /bin/bash -eu -c '\''
+      [ "$(type -t herdr)" = function ]
+      ROOT=$1
+      ENV_DIR="$ROOT/env/herdr"
+      PATH="$2:$3:/usr/bin:/bin"
+      say() { printf "%-15s %s\n" "$1" "$2"; }
+      die() { echo "ERROR: $*" >&2; exit 1; }
+      platform_shell_profile() { echo "~/.profile"; }
+      . "$ENV_DIR/install.sh"
+      install_runtime
+      printf "HERDR_EXE=%s\n" "$HERDR_EXE"
+    '\'' _ "$2" "$3" "$4"
+  ' _ "$TMP" "$ROOT" "$TMP/ext-herdr" "$TMP/fake-tools"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -e "$TMP/ext-herdr.ran" ]
+  [ ! -e "$TMP/fn-herdr.ran" ]
+  contains "$output" "HERDR_EXE=$(cd "$TMP/ext-herdr" && pwd -P)/herdr"
+
+  # 2. Old managed Herdr found through a relative PATH entry is recognized as managed and upgraded.
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\necho "herdr 0.8.0"\n' >"$HOME/.local/bin/herdr"
+  chmod +x "$HOME/.local/bin/herdr"
+  # shellcheck disable=SC2016 # The inner bash tests relative PATH discovery.
+  run /bin/bash -eu -c '
+    cd "$HOME"
+    ROOT=$1
+    ENV_DIR="$ROOT/env/herdr"
+    PATH=".local/bin:$2:/usr/bin:/bin"
+    say() { printf "%-15s %s\n" "$1" "$2"; }
+    die() { echo "ERROR: $*" >&2; exit 1; }
+    platform_shell_profile() { echo "~/.profile"; }
+    . "$ENV_DIR/install.sh"
+    install_herdr() {
+      printf "#!/bin/sh\necho \"herdr 0.9.1\"\n" >"$HOME/.local/bin/herdr"
+      chmod +x "$HOME/.local/bin/herdr"
+    }
+    install_runtime
+  ' _ "$ROOT" "$TMP/fake-tools"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  contains "$output" 'upgraded (0.9.1)'
 }
 
 @test "foreign Herdr with an unreadable version is refused without a download" {
@@ -758,18 +1022,6 @@ EOF
   contains "$output" 'reports no readable version'
   [ ! -e "$CURL_CALLS" ]
   [ ! -e "$HOME/.local/bin/herdr" ]
-}
-
-@test "old managed Herdr found through a relative PATH entry is upgraded" {
-  fresh_install
-  hide_herdr
-  mkdir -p "$HOME/.local/bin"
-  printf '#!/bin/sh\necho "herdr 0.8.0"\n' >"$HOME/.local/bin/herdr"
-  chmod +x "$HOME/.local/bin/herdr"
-  cd "$HOME"
-  run env PATH=".local/bin:$PATH" /bin/bash "$CLONE/install.sh" --env herdr
-  [ "$status" -eq 0 ]
-  contains "$output" 'upgraded (0.9.1)'
 }
 
 @test "old Herdr installed elsewhere is refused without a download" {
@@ -912,6 +1164,7 @@ CASES
 
 
 
+# bats test_tags=macos
 @test "bootstrap ignores platform adapters in the caller directory" {
   mkdir -p "$TMP/lib/platform"
   for adapter in macos linux; do
@@ -1002,7 +1255,7 @@ CASES
 @test "the installer links the startup helpers into the managed bin" {
   fresh_install
   install_ok --env herdr
-  for helper in orch-agents orch-settings orch-sweep orch-sweep-record orch-usage; do
+  for helper in github-write orch-agents orch-doctor orch-pane-title orch-settings orch-sweep orch-sweep-record orch-usage; do
     [ -L "$HOME/.local/bin/$helper" ]
     [ "$HOME/.local/bin/$helper" -ef "$CLONE/$helper" ]
   done
@@ -1179,6 +1432,7 @@ CASES
   [ -z "$(find "$runtime" -name '.herdr-plugin.*' -type f)" ]
 }
 
+# bats test_tags=macos
 @test "host services render with shared inbox and print lifecycle commands" {
   fresh_install
   config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET '/tmp/socket'
@@ -1209,16 +1463,7 @@ CASES
   contains "$output" "removed stale"
 }
 
-@test "coordinator documentation covers host alerts and memory guard response" {
-  for doc in "$ROOT/docs/watchers.md" "$ROOT/skills/coordinate/SKILL.md"; do
-    contains "$(cat "$doc")" 'HOST READFAIL'
-    contains "$(cat "$doc")" 'HOST RECOVERED'
-    contains "$(cat "$doc")" 'host HEARTBEAT STALE'
-    contains "$(cat "$doc")" 'stop heavy jobs'
-    contains "$(cat "$doc")" 'tell architects'
-  done
-}
-
+# bats test_tags=macos
 @test "hog services render at five seconds and share the inbox" {
   fresh_install
   config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET '/tmp/socket'
@@ -1242,6 +1487,7 @@ CASES
   contains "$output" "$stop"
 }
 
+# bats test_tags=macos
 @test "balance services render at sixty seconds and share the inbox" {
   fresh_install
   config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET '/tmp/socket'
@@ -1265,6 +1511,7 @@ CASES
   contains "$output" "$stop"
 }
 
+# bats test_tags=macos
 @test "workers services render at sixty seconds and share the inbox" {
   fresh_install
   config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET '/tmp/socket'
@@ -1316,10 +1563,11 @@ PY
 @test "a key install cannot drop is named and install goes on" {
   fresh_install
   cfg="$HOME/.claude/orchestration.toml"
-  printf '%s\n' 'pr = { repos = ["acme/web"], author = "me" }' >"$cfg"
+  expected=$'pr = { repos = ["acme/web"], author = "me" }\n[statusline]\nblocks = ["model"]'
+  printf '%s\n' "$expected" >"$cfg"
   install_ok
   contains "$output" "cannot drop pr.repos in place; edit it by hand"
-  [ "$(cat "$cfg")" = 'pr = { repos = ["acme/web"], author = "me" }' ]
+  [ "$(cat "$cfg")" = "$expected" ]
   run grep 'fill in.*WARNING' <<<"$output"
   [ "$status" -eq 1 ]
 }
@@ -1337,6 +1585,7 @@ PY
   contains "$output" 'orch.coord-watcher-pulls watcher (set ORCH_PR_AUTHOR in'
 }
 
+# bats test_tags=macos
 @test "audit services render at thirty minutes and share the inbox" {
   fresh_install
   config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET '/tmp/socket' ORCH_PR_AUTHOR 'me'
@@ -1357,6 +1606,30 @@ PY
   contains "$(cat "$services/orch.coord-watcher-inbox-context.$suffix")" 'audit'
   not_contains "$(cat "$audit")" '@ORCH_'
   contains "$output" 'coord-watcher-audit'
+}
+
+# bats test_tags=macos
+@test "usage watcher service uses the default cadence and skips when usage_auto_refresh is false" {
+  fresh_install
+  config_set ORCH_WATCHERS_SERVICE '1' ORCH_HERDR_BIN '/bin/echo' ORCH_HERDR_SOCKET '/tmp/socket'
+  install_ok
+  case "$(uname -s)" in
+    Darwin) adapter=macos; suffix=plist ;;
+    Linux) adapter=linux; suffix=service ;;
+  esac
+  services="$HOME/.claude/coordinator/watchers/service/$adapter"
+  usage="$services/orch.coord-watcher-usage.$suffix"
+  [ -f "$usage" ]
+  contains "$(cat "$usage")" 'coord-usage-watch.sh'
+  contains "$(cat "$usage")" '--loop'
+  not_contains "$(cat "$usage")" '--interval'
+  not_contains "$(cat "$usage")" '@ORCH_'
+
+  rm -f "$usage"
+  config_set ORCH_HERDR_USAGE_AUTO_REFRESH '0'
+  install_ok
+  contains "$output" 'orch.coord-watcher-usage watcher (herdr.usage_auto_refresh is false)'
+  [ ! -f "$usage" ]
 }
 
 @test "installed audit entrypoint exports own-PR config to the collector" {
@@ -1440,6 +1713,7 @@ EOF
   contains "$output" 'removed stale'
 }
 
+# bats test_tags=macos
 @test "every rendered service carries a custom config and the audit wrapper reads it" {
   fresh_install
   custom="$TMP/custom config & <audit>.toml"
@@ -1450,6 +1724,7 @@ EOF
   check_service_config "$custom"
 }
 
+# bats test_tags=macos
 @test "relative custom config remains usable from the service working directory" {
   fresh_install
   prepare_custom_service_config "$TMP/relative config.toml"
@@ -1459,6 +1734,7 @@ EOF
   check_service_config "$(cd "$TMP" && pwd -P)/relative config.toml"
 }
 
+# bats test_tags=macos
 @test "every rendered service carries the default config selected by the installer" {
   fresh_install
   prepare_custom_service_config "$HOME/.claude/orchestration.toml"
@@ -1478,31 +1754,23 @@ EOF
   [[ "$output" == *"ORCH_HEAVY_SLOTS_MAX=7"* ]]
 }
 
-@test "explicit missing or non-file configuration fails before installation" {
+@test "invalid explicit ORCH_CONFIG paths fail across installer, shared loader, and update hook" {
   for config in "$TMP/missing.env" "$TMP"; do
-    run env ORCH_CONFIG="$config" /bin/bash "$BATS_TEST_DIRNAME/../install.sh"
+    run env ORCH_CONFIG="$config" /bin/bash "$ROOT/install.sh"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
+
+    # shellcheck disable=SC2016 # The child Bash expands its positional argument.
+    run env ORCH_CONFIG="$config" ORCH_PR_TABS_ORG=acme bash -c '. "$1/coordinator/watchers/coord-lib.sh"; orch_load_config; echo incorrectly-continued' _ "$ROOT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
+    [[ "$output" != *"incorrectly-continued"* ]]
+
+    run env ORCH_CONFIG="$config" ORCH_RADAR_PATH="$TMP" bash "$ROOT/hooks/orch-update-check.sh"
     [ "$status" -ne 0 ]
     [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
   done
   [ ! -e "$TMP/missing.env" ]
-}
-
-@test "shared config reader rejects invalid selected paths even without errexit" {
-  for config in "$TMP/missing.env" "$TMP"; do
-    # shellcheck disable=SC2016 # The child Bash expands its positional argument.
-    run env ORCH_CONFIG="$config" ORCH_PR_TABS_ORG=acme bash -c '. "$1/coordinator/watchers/coord-lib.sh"; orch_load_config; echo incorrectly-continued' _ "$BATS_TEST_DIRNAME/.."
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
-    [[ "$output" != *"incorrectly-continued"* ]]
-  done
-}
-
-@test "update hook rejects invalid selected paths" {
-  for config in "$TMP/missing.env" "$TMP"; do
-    run env ORCH_CONFIG="$config" ORCH_RADAR_PATH="$TMP" bash "$BATS_TEST_DIRNAME/../hooks/orch-update-check.sh"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"ORCH_CONFIG is not a regular file"* ]]
-  done
 }
 
 @test "install converts an old orchestration.env once and keeps it as .bak" {
@@ -1542,13 +1810,12 @@ EOF
 }
 
 @test "install stops when no Python 3.11 or newer is found" {
-  fresh_install
   mkdir "$TMP/oldpy"
   for name in python3 python3.11 python3.12 python3.13 python3.14; do
     printf '#!/bin/sh\nexit 1\n' >"$TMP/oldpy/$name"
     chmod +x "$TMP/oldpy/$name"
   done
-  run env PATH="$TMP/oldpy:$PATH" ORCH_PYTHON_FALLBACKS="" /bin/bash "$CLONE/install.sh"
+  run env PATH="$TMP/oldpy:$PATH" ORCH_PYTHON_FALLBACKS="" /bin/bash "$ROOT/install.sh"
   [ "$status" -ne 0 ]
   contains "$output" "Python 3.11 or newer not found (the TOML config needs it)"
 }
@@ -1571,9 +1838,10 @@ EOF
   [ ! -e "$HOME/.claude/ai-agent-orchestration" ]
 }
 
+# bats test_tags=macos
 @test "update hook reports a config the loader rejects" {
   printf '%s\n' '[pr]' 'nope = 1' >"$TMP/bad.toml"
-  run env ORCH_CONFIG="$TMP/bad.toml" bash "$BATS_TEST_DIRNAME/../hooks/orch-update-check.sh"
+  run env ORCH_CONFIG="$TMP/bad.toml" /bin/bash "$BATS_TEST_DIRNAME/../hooks/orch-update-check.sh"
   [ "$status" -ne 0 ]
   contains "$output" "orch-update-check: $TMP/bad.toml: pr.nope: unknown key"
 }
@@ -1612,6 +1880,51 @@ TOML
   not_contains "$output" 'repos and architects come from the open work'
 }
 
+@test "installer seeds statusline.blocks once when absent and keeps a user value" {
+  fresh_install
+  cfg="$HOME/.claude/orchestration.toml"
+  python3 - "$cfg" <<'PY'
+import re, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+text = re.sub(r"(?ms)^\[statusline\]\n.*?(?=^\[|\Z)", "", p.read_text())
+p.write_text(text)
+PY
+  run grep '^\[statusline\]' "$cfg"
+  [ "$status" -ne 0 ]
+
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == ["model", "context", "repo", "worktree", "branch", "style", "usage"]' "$cfg"
+  [ "$status" -eq 0 ]
+
+  cp "$cfg" "$TMP/after-seed.toml"
+  install_ok
+  cmp "$TMP/after-seed.toml" "$cfg"
+
+  python3 - "$cfg" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace(
+    'blocks = ["model", "context", "repo", "worktree", "branch", "style", "usage"]',
+    'blocks = ["repo", "model"]',
+))
+PY
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == ["repo", "model"]' "$cfg"
+  [ "$status" -eq 0 ]
+
+  python3 - "$cfg" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace('blocks = ["repo", "model"]', 'blocks = []'))
+PY
+  install_ok
+  run python3 -c 'import sys, tomllib; assert tomllib.load(open(sys.argv[1], "rb"))["statusline"]["blocks"] == []' "$cfg"
+  [ "$status" -eq 0 ]
+}
+
 @test "--print-repo-path prints the configured clone folder and does nothing else" {
   mkdir -p "$HOME/.claude"
   printf '[install]\nrepo_path = "%s/custom-clone"\n' "$TMP" >"$HOME/.claude/orchestration.toml"
@@ -1629,9 +1942,9 @@ TOML
   [ "$output" = "$HOME/.claude/ai-agent-orchestration" ]
 }
 
-@test "install links the finalize and pr-defend skills for Claude and the shared agents folder" {
+@test "install links the finalize, pr-defend and todo-panel skills for Claude and the shared agents folder" {
   fresh_install
-  for name in finalize-sweep finalize-change-footprint finalize-code-comments pr-defend; do
+  for name in finalize-sweep finalize-change-footprint finalize-code-comments pr-defend todo-panel; do
     skill="$(cd "$CLONE" && pwd -P)/skills/$name"
     [ -f "$skill/SKILL.md" ]
     [ "$(readlink "$HOME/.claude/skills/$name")" = "$skill" ]
@@ -1650,12 +1963,443 @@ TOML
   printf '%s\n' "$output" | grep -q "^collision  *$HOME/.agents/skills/finalize-change-footprint "
 }
 
-@test "the architect gate runs /pr-defend on the current head" {
+@test "documentation and skill wording checks read the checkout directly" {
+  check_doc_contains() {
+    local rel=$1 needle=$2
+    grep -qF -- "$needle" "$ROOT/$rel" || { echo "$rel missing: $needle"; return 1; }
+  }
+  for doc in docs/watchers.md skills/coordinate/SKILL.md; do
+    for needle in 'HOST READFAIL' 'HOST RECOVERED' 'host HEARTBEAT STALE' 'stop heavy jobs' 'tell architects'; do
+      check_doc_contains "$doc" "$needle"
+    done
+  done
   # shellcheck disable=SC2016 # The backticks are literal skill text.
-  grep -qF -- '**`/pr-defend` ran on the current head**' "$ROOT/skills/architect/SKILL.md"
+  check_doc_contains skills/architect/SKILL.md '**`/pr-defend` ran on the current head**'
+  check_doc_contains skills/architect/references/brief.md 'is not part of the default worker brief'
+  check_doc_contains skills/architect/references/brief.md 'joins the running turn'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/references/handoff.md 'Standing decisions: one line each — `decision · decided by (user + date + short quote, or architect) · why · how to re-check`.'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/references/handoff.md 'Decisions log: link to `decisions_<initiative>.md`'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/references/handoff.md 'When active decisions or rule links would push the handoff past ~12,000 characters, move the overflow into `decisions_<initiative>.md` (or a rules index) behind one compact link.'
+  check_doc_contains skills/architect/SKILL.md 'including any linked rules index'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/references/handoff.md 'Big picture changes since last handoff: <what changed in `initiative_<initiative>.md`, or none>'
+  check_doc_contains skills/architect/references/handoff.md 'Rules that bit us: one line per rule, each linking the feedback memory file (or doc) that holds it.'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/SKILL.md '(1) `initiative_<initiative>.md`, (2) `handoff_<initiative>.md`'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/architect/SKILL.md '(5) `~/.claude/coordinator/notes.md`'
+  check_doc_contains skills/architect/SKILL.md 'User decisions stand as given; any decision made by an architect, predecessor, or worker is a claim'
+  run grep -qiF 'standing user decisions' "$ROOT/skills/architect/SKILL.md" "$ROOT/skills/architect/references/handoff.md" "$ROOT/docs/architecture.md"
+  [ "$status" -eq 1 ]
+  check_doc_contains skills/coordinate/references/recycle.md "every file linked under 'Rules that bit us' before your first action"
+  check_doc_contains skills/coordinate/references/recycle.md 'decisions_<initiative>.md'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/coordinate/references/recycle.md '(1) `initiative_<initiative>.md` next to the handoff'
+  check_doc_contains skills/coordinate/references/recycle.md 'initiative-check.py --handoff <path>'
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains skills/coordinate/references/recycle.md '(5) `~/.claude/coordinator/notes.md`'
+  check_doc_contains skills/coordinate/references/recycle.md 're-verify read-only any architect-made or worker-made decision'
+  check_doc_contains skills/coordinate/references/recycle.md 'including any linked rules index'
+  check_doc_contains skills/coordinate/references/recycle.md "keep entries under a legacy 'Standing user decisions' heading as user decisions (the heading is their attribution), treat unclassified entries elsewhere without 'decided by' as claims unless they quote the user"
+  check_doc_contains skills/coordinate/SKILL.md 'Rules that bit us'
+  check_doc_contains skills/coordinate/SKILL.md 'decisions_<initiative>.md'
+  check_doc_contains skills/coordinate/SKILL.md 'architect-made, predecessor-made, or worker-made decision'
+  check_doc_contains docs/architecture.md 'standing decisions ('
+  # shellcheck disable=SC2016 # The backticks are literal skill text.
+  check_doc_contains docs/architecture.md 'When active decisions or rule links would push the handoff past ~12,000 characters, move the overflow into `decisions_<initiative>.md` (or a rules index) behind one compact link.'
+  check_doc_contains docs/architecture.md 'including any linked rules index'
+  # shellcheck disable=SC2016 # The backticks are literal doc text.
+  check_doc_contains docs/architecture.md 'and `~/.claude/coordinator/notes.md`'
+  check_doc_contains docs/architecture.md 'Rules that bit us'
+  check_doc_contains docs/workers.md 'architect-made, predecessor-made, or worker-made decision'
+  check_doc_contains docs/workers.md 'notes the result'
+  check_doc_contains skills/finalize-sweep/SKILL.md '## Report-only mode'
+  check_doc_contains skills/finalize-sweep/SKILL.md 'max-slices=<n>'
+  check_doc_contains docs/workers.md '](../snippets/agy-sandbox.md)'
+  for doc in skills/architect/references/worker-close.md skills/architect/SKILL.md skills/coordinate/SKILL.md docs/architecture.md; do
+    check_doc_contains "$doc" 'composer-state.py'
+  done
+  run grep -rniE 'spar''kle|combinaut|sleistner|stagehand|rubocop|mise run|\.ai/' "$ROOT/skills/finalize-sweep" "$ROOT/skills/finalize-change-footprint" "$ROOT/skills/finalize-code-comments" "$ROOT/skills/pr-defend"
+  [ "$status" -eq 1 ] || { echo "repo-specific name in finalize/pr-defend skills: $output"; false; }
 }
 
-@test "the finalize and pr-defend skills carry no repo-specific names" {
-  run grep -rniE 'spar''kle|combinaut|sleistner|stagehand|rubocop|mise run|\.ai/' "$ROOT/skills/finalize-sweep" "$ROOT/skills/finalize-change-footprint" "$ROOT/skills/finalize-code-comments" "$ROOT/skills/pr-defend"
+@test "install builds the agy plugin from the clone skills and the Claude rules" {
+  mkdir -p "$HOME/.claude/rules"
+  printf 'always rule\n' >"$HOME/.claude/rules/always.md"
+  fresh_install
+  plugin="$HOME/.gemini/config/plugins/ai-agent-orchestration"
+  clone=$(cd "$CLONE" && pwd -P)
+  [ "$(readlink "$plugin/plugin.json")" = "$clone/snippets/agy-plugin.json" ]
+  for skill in "$clone"/skills/*/; do
+    name=$(basename "$skill")
+    [ "$(readlink "$plugin/skills/$name")" = "$clone/skills/$name" ]
+  done
+  [ "$(readlink "$plugin/rules/AGENTS.md")" = "$HOME/.claude/CLAUDE.md" ]
+  [ "$(readlink "$plugin/rules/orch-agy-sandbox.md")" = "$clone/snippets/agy-sandbox.md" ]
+  grep -qF 'orchestration:start' "$plugin/rules/AGENTS.md"
+  [ "$(cat "$plugin/rules/claude-always.md")" = "$(printf -- '---\ntrigger: always_on\n---\n@[always.md](%s)' "$HOME/.claude/rules/always.md")" ]
+  install_ok
+  contains "$output" "already set     $plugin/rules/claude-always.md"
+  rm "$HOME/.claude/rules/always.md"
+  install_ok
+  [ ! -e "$plugin/rules/claude-always.md" ]
+  contains "$output" "removed stale   $plugin/rules/claude-always.md"
+}
+
+@test "install writes the agy guard hook with the Claude hook's config and keeps it on a re-run" {
+  fresh_install
+  hooks="$HOME/.gemini/config/plugins/ai-agent-orchestration/hooks.json"
+  [ -f "$hooks" ] && [ ! -L "$hooks" ]
+  [ "$(jq -r 'keys[]' "$hooks")" = ai-agent-orchestration-guard-bash ]
+  [ "$(jq -r '.[].PreToolUse[0].matcher' "$hooks")" = 'run_command|manage_task' ]
+  cmd=$(jq -r '.[].PreToolUse[0].hooks[0].command' "$hooks")
+  claude=$(jq -r '[.hooks.PreToolUse[].hooks[].command | select(endswith("guard-bash.py"))][0]' "$HOME/.claude/settings.json")
+  [ "$cmd" = "${claude%guard-bash.py}guard-bash-agy.py" ]
+  contains "$output" "verified        $HOME/.claude/hooks/guard-bash-agy.py denies a forbidden command"
+  payload='{"toolCall":{"name":"run_command","args":{"CommandLine":"git push origin main"}},"cwd":"/"}'
+  [ "$(cd "$(dirname "$hooks")" && printf '%s' "$payload" | sh -c "$cmd" | jq -r .decision)" = deny ]
+  install_ok
+  contains "$output" "already set     $hooks"
+  printf '{}\n' >"$hooks"
+  install_ok
+  contains "$output" "backed up       $hooks -> "
+  [ "$(jq -r '.[].PreToolUse[0].hooks[0].command' "$hooks")" = "$cmd" ]
+}
+
+@test "a path-scoped Claude rule is not given to agy" {
+  mkdir -p "$HOME/.claude/rules"
+  printf -- '---\npaths: "src/**"\n---\nscoped\n' >"$HOME/.claude/rules/scoped.md"
+  printf -- '---\ndescription: plain\n---\nunscoped\n' >"$HOME/.claude/rules/plain.md"
+  fresh_install
+  plugin="$HOME/.gemini/config/plugins/ai-agent-orchestration"
+  [ ! -e "$plugin/rules/claude-scoped.md" ]
+  [ -f "$plugin/rules/claude-plain.md" ]
+  contains "$output" "skipped         $HOME/.claude/rules/scoped.md for agy"
+}
+
+@test "install warns when agy would cut or demote the rules" {
+  mkdir -p "$HOME/.claude/rules"
+  head -c 24001 /dev/zero | tr '\0' x >"$HOME/.claude/rules/big.md"
+  fresh_install
+  contains "$output" "$HOME/.claude/rules/big.md is 24001 bytes; agy cuts a rule file at 24000 bytes"
+  not_contains "$output" "token budget"
+  for n in 1 2 3; do head -c 20000 /dev/zero | tr '\0' x >"$HOME/.claude/rules/r$n.md"; done
+  install_ok
+  contains "$output" "over agy's 20000-token budget"
+  not_contains "$output" "r1.md is"
+}
+
+@test "install gives Codex the global Claude rules and keeps your own AGENTS.md text" {
+  mkdir -p "$HOME/.claude/rules" "$HOME/.codex"
+  printf -- '---\npaths: "src/**"\n---\nmy claude rule\n' >"$HOME/.claude/CLAUDE.md"
+  printf -- '---\r\npaths: "src/**"\r\n---\r\ncrlf scoped rule\r\n' >"$HOME/.claude/rules/crlf.md"
+  printf 'always rule' >"$HOME/.claude/rules/always.md"
+  printf -- '---\npaths: "src/**"\n---\nscoped rule\n' >"$HOME/.claude/rules/scoped.md"
+  printf 'my codex-only text\n' >"$HOME/.codex/AGENTS.md"
+  chmod 640 "$HOME/.codex/AGENTS.md"
+  fresh_install
+  agents="$HOME/.codex/AGENTS.md"
+  [ "$(head -n 1 "$agents")" = 'my codex-only text' ]
+  grep -qxF 'my claude rule' "$agents"
+  grep -qxF 'always rule' "$agents"
+  run grep -qF 'scoped rule' "$agents"
   [ "$status" -eq 1 ]
+  [ ! -e "$HOME/.gemini/config/plugins/ai-agent-orchestration/rules/claude-crlf.md" ]
+  # The block holds the sections install.sh adds to CLAUDE.md in the same run.
+  grep -qF '<!-- orchestration:start' "$agents"
+  [ "$(find "$agents" -perm 640)" = "$agents" ]
+  [ "$(cat "$HOME"/.claude/backups/*/home/.codex/AGENTS.md)" = 'my codex-only text' ]
+}
+
+@test "a re-run refreshes only the Codex rules block" {
+  mkdir -p "$HOME/.claude/rules"
+  printf 'old rule\r\n' >"$HOME/.claude/rules/mine.md"
+  fresh_install
+  agents="$HOME/.codex/AGENTS.md"
+  install_ok
+  contains "$output" "already set     $agents: Claude rules for Codex"
+  printf 'text after the block\n' >>"$agents"
+  printf 'new rule\n' >"$HOME/.claude/rules/mine.md"
+  run /bin/bash "$CLONE/install.sh" --links-only
+  [ "$status" -eq 0 ]
+  contains "$output" "backed up       $agents -> "
+  grep -qxF 'new rule' "$agents"
+  run grep -qxF 'old rule' "$agents"
+  [ "$status" -eq 1 ]
+  [ "$(tail -n 1 "$agents")" = 'text after the block' ]
+  [ "$(grep -c 'orchestration-rules:start' "$agents")" = 1 ]
+}
+
+@test "the Codex rules follow CODEX_HOME and a linked AGENTS.md" {
+  export CODEX_HOME="$TMP/codex home"
+  mkdir -p "$CODEX_HOME"
+  printf 'dotfile text\n' >"$TMP/dotfile.md"
+  ln -s "$TMP/dotfile.md" "$CODEX_HOME/AGENTS.md"
+  fresh_install
+  [ -L "$CODEX_HOME/AGENTS.md" ]
+  grep -qF 'orchestration-rules:start' "$TMP/dotfile.md"
+  [ ! -e "$HOME/.codex" ]
+}
+
+@test "install leaves an AGENTS.md that is CLAUDE.md or has broken markers and warns on non-empty AGENTS.override.md" {
+  mkdir -p "$HOME/.codex"
+  printf '\n' >"$HOME/.codex/AGENTS.override.md"
+  fresh_install
+  not_contains "$output" 'AGENTS.override.md'
+  agents="$HOME/.codex/AGENTS.md"
+  printf 'override\n' >"$HOME/.codex/AGENTS.override.md"
+  install_ok
+  contains "$output" "$HOME/.codex/AGENTS.override.md makes Codex ignore AGENTS.md"
+  printf 'mine\n<!-- orchestration-rules:end -->\n' >"$TMP/broken"
+  sed -n '/orchestration-rules:start/p' "$agents" >>"$TMP/broken"
+  cp "$TMP/broken" "$agents"
+  install_ok
+  contains "$output" "$agents: orchestration-rules markers are incomplete or ambiguous"
+  cmp "$TMP/broken" "$agents"
+  ln -sf "$HOME/.claude/CLAUDE.md" "$agents"
+  install_ok
+  contains "$output" "$agents is your CLAUDE.md"
+  contains "$output" "$HOME/.codex/AGENTS.override.md makes Codex ignore AGENTS.md"
+  run grep -qF 'orchestration-rules' "$HOME/.claude/CLAUDE.md"
+  [ "$status" -eq 1 ]
+}
+
+@test "Codex rule updater leaves looping symlinks and CR-only AGENTS.md intact" {
+  local defs start end agents
+  defs=$(extract_install_fns say skip die backup_name resolve_link_path real_path same_file rule_has_paths block_markers claude_md_mode replace_claude_md_block append_claude_md_block codex_rules_block codex_rules)
+  start=$(codex_marker start "$ROOT")
+  end=$(codex_marker end "$ROOT")
+  mkdir -p "$HOME/.claude" "$HOME/.codex"
+  printf 'claude rule\n' >"$HOME/.claude/CLAUDE.md"
+  agents="$HOME/.codex/AGENTS.md"
+
+  ln -s AGENTS.md "$agents"
+  # shellcheck disable=SC2016 # The inner bash evaluates the extracted definitions.
+  run /bin/bash -eu -c '
+    eval "$1"
+    CLAUDE_DIR="$HOME/.claude"
+    BACKUP_DIR="$CLAUDE_DIR/backups/test"
+    n_linked=0 n_ok=0 n_backup=0 n_skipped=0
+    codex_rules
+  ' _ "$defs"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  contains "$output" "$agents: cannot resolve symlink"
+  [ "$(readlink "$agents")" = AGENTS.md ]
+
+  rm "$agents"
+  printf 'own\r%s\rold\r%s\r' "$start" "$end" >"$agents"
+  cp "$agents" "$TMP/before"
+  # shellcheck disable=SC2016 # The inner bash evaluates the extracted definitions.
+  run /bin/bash -eu -c '
+    eval "$1"
+    CLAUDE_DIR="$HOME/.claude"
+    BACKUP_DIR="$CLAUDE_DIR/backups/test"
+    n_linked=0 n_ok=0 n_backup=0 n_skipped=0
+    codex_rules
+  ' _ "$defs"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cmp "$TMP/before" "$agents"
+  contains "$output" "$agents: orchestration-rules markers are incomplete or ambiguous"
+}
+
+# codex_marker <start|end> [repo-dir]: the marker line install.sh writes into Codex's AGENTS.md.
+codex_marker() {
+  sed -n "s/^  local $1='\(<!-- orchestration-rules:.*\)'\$/\1/p" "${2:-$CLONE}/install.sh"
+}
+
+@test "a dangling Codex AGENTS.md link to a missing CLAUDE.md creates nothing" {
+  fresh_install
+  rm "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"
+  ln -s ../.claude/CLAUDE.md "$HOME/.codex/AGENTS.md"
+  install_ok --links-only
+  [ ! -e "$HOME/.claude/CLAUDE.md" ]
+  contains "$output" "$HOME/.codex/AGENTS.md is your CLAUDE.md"
+}
+
+@test "install never writes a Codex AGENTS.md that is one of the rule files" {
+  mkdir -p "$HOME/.claude/rules" "$HOME/.codex"
+  agents="$HOME/.codex/AGENTS.md"
+  shared="$HOME/.claude/rules/shared.md"
+  printf 'shared line\n' >"$shared"
+  ln -s "$shared" "$agents"
+  fresh_install
+  [ "$(cat "$shared")" = 'shared line' ]
+  contains "$output" "$agents is the same file as $shared"
+  rm "$agents"
+  ln "$shared" "$agents"
+  install_ok
+  [ "$(cat "$shared")" = 'shared line' ]
+  contains "$output" "$agents is the same file as $shared"
+  rm "$agents" "$shared"
+  printf 'own line\n' >"$agents"
+  ln -s "$agents" "$shared"
+  install_ok
+  [ "$(cat "$agents")" = 'own line' ]
+  contains "$output" "$agents is the same file as $shared"
+  rm "$agents"
+  install_ok
+  [ ! -e "$agents" ]
+  contains "$output" "$agents is the same file as $shared"
+}
+
+@test "only a top-level frontmatter paths key scopes a rule for Codex and agy" {
+  mkdir -p "$HOME/.claude/rules"
+  rules="$HOME/.claude/rules"
+  printf -- '---\n  description: d\n  paths: [src/**]\n---\nindented-body\n' >"$rules/indented.md"
+  # shellcheck disable=SC2016 # The backticks are literal Markdown fences.
+  printf -- '---\n---\n```yaml\npaths: x\n```\nempty-body\n---\n' >"$rules/empty.md"
+  printf -- '---\nmeta:\n  paths: x\n---\nnested-body\n' >"$rules/nested.md"
+  printf -- '---\n\npaths: is a word here\nunclosed-body\n' >"$rules/unclosed.md"
+  fresh_install
+  agents="$HOME/.codex/AGENTS.md"
+  plugin="$HOME/.gemini/config/plugins/ai-agent-orchestration/rules"
+  run grep -qF indented-body "$agents"
+  [ "$status" -eq 1 ]
+  [ ! -e "$plugin/claude-indented.md" ]
+  for name in empty nested unclosed; do
+    grep -qF "$name-body" "$agents"
+    [ -f "$plugin/claude-$name.md" ]
+  done
+}
+
+@test "a marker line in a rule leaves the Codex AGENTS.md as it was" {
+  fresh_install
+  agents="$HOME/.codex/AGENTS.md"
+  rule="$HOME/.claude/rules/example.md"
+  cp "$agents" "$TMP/before"
+  mkdir -p "$HOME/.claude/rules"
+  # shellcheck disable=SC2016 # The backticks are literal Markdown fences.
+  printf '```html\n%s\n```\n' "$(codex_marker end)" >"$rule"
+  printf -- '---\npaths: x\n---\n%s\n' "$(codex_marker end)" >"$HOME/.claude/rules/scoped.md"
+  install_ok
+  not_contains "$output" "scoped.md holds"
+  cmp "$TMP/before" "$agents"
+  not_contains "$output" "backed up       $agents"
+  contains "$output" "$rule holds an orchestration-rules marker line"
+}
+
+@test "the install summary counts Codex skips" {
+  skipped() { sed -n 's/^Done: .* \([0-9]*\) skipped.*/\1/p' <<<"$output"; }
+  fresh_install
+  install_ok --links-only
+  base=$(skipped)
+  mkdir -p "$HOME/.claude/rules"
+  printf -- '---\npaths: x\n---\nscoped\n' >"$HOME/.claude/rules/scoped.md"
+  install_ok --links-only
+  # One skip each for agy and Codex.
+  [ "$(skipped)" -eq $((base + 2)) ]
+  printf '%s\n' '<!-- orchestration-rules:end -->' >>"$HOME/.codex/AGENTS.md"
+  install_ok --links-only
+  [ "$(skipped)" -eq $((base + 2)) ]
+}
+
+progress_lines() { printf '%s\n' "$1" | grep '^@step ' || true; }
+
+STEP_PLAN='@step plan Link shared files
+@step plan Update settings
+@step plan Set up the environment
+@step plan Set up background services
+@step plan Update agent rules'
+
+@test "progress lines name every step first, then each one running and done" {
+  fresh_install
+  not_contains "$output" '@step '
+  ORCH_INSTALL_PROGRESS=1 install_ok
+  [ "$(progress_lines "$output")" = "$STEP_PLAN
+@step running Link shared files
+@step done Link shared files
+@step running Update settings
+@step done Update settings
+@step running Set up the environment
+@step done Set up the environment
+@step running Set up background services
+@step done Set up background services
+@step running Update agent rules
+@step done Update agent rules" ]
+}
+
+@test "progress lines end with the failed step when the installer stops in it" {
+  fresh_install
+  ORCH_INSTALL_PROGRESS=1 install_fails --env nope
+  [ "$(progress_lines "$output")" = "$STEP_PLAN
+@step running Link shared files
+@step done Link shared files
+@step running Update settings
+@step done Update settings
+@step running Set up the environment
+@step failed Set up the environment" ]
+}
+
+@test "progress lines mark failed services and still finish the last step" {
+  [ "$(uname -s)" = Darwin ] || skip "the unloaded-service stub is launchd's"
+  fresh_install
+  prepare_custom_service_config "$HOME/.claude/orchestration.toml"
+  ORCH_INSTALL_PROGRESS=1 LAUNCHCTL_NOT_LOADED=1 install_fails
+  contains "$output" '@step failed Set up background services'
+  not_contains "$output" '@step done Set up background services'
+  [ "$(progress_lines "$output" | tail -n 1)" = '@step done Update agent rules' ]
+}
+
+@test "install appends agy worker rules once and keeps personal settings" {
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  mkdir -p "$(dirname "$settings")"
+  printf '%s\n' '{"permissions":{"allow":["command(mise)","command(git commit)","command(mise)"],"deny":["command(git clean)"],"ask":["command(git push)"]},"trustedWorkspaces":["/work"]}' >"$settings"
+  chmod 640 "$settings"
+  export ORCH_HEAVY_SLOTS_DIR="$TMP/custom-\$HOME-slots"
+  fresh_install
+  local agy_home slots
+  agy_home=$(python3 -c 'from pathlib import Path; print(Path.home())')
+  slots=$(python3 -c 'import os; print(os.path.abspath(os.environ["ORCH_HEAVY_SLOTS_DIR"]))')
+  jq -e --arg home "$agy_home" --arg clone "$(cd "$CLONE" && pwd -P)" --arg slots "$slots" '
+    .trustedWorkspaces == ["/work"] and
+    .permissions.deny == ["command(git clean)"] and
+    .permissions.ask == ["command(git push)"] and
+    (.permissions.allow as $allow |
+      $allow[:3] == ["command(mise)","command(git commit)","command(mise)"] and
+      ([$allow[] | select(. == "command(git commit)")] | length) == 1 and
+      ([
+        "read_file(\($clone))",
+        "read_file(\($home)/.claude/coordinator)",
+        "read_file(\($home)/.claude/worker-reports)",
+        "read_file(\($home)/.claude/orchestration.toml)",
+        "write_file(\($home)/.claude/worker-reports)",
+        "write_file(\($home)/.claude/coordinator/worker-signals)",
+        "write_file(\($slots))",
+        "command(gh pr view)",
+        "command(docker buildx build)"
+      ] + ([ "orch-signal-agy", "github-write", "heavy-slot" ] |
+        map(. as $tool | ["command(\($tool))", "command(~/.local/bin/\($tool))", "command(\($home)/.local/bin/\($tool))"]) |
+        add) | . - $allow) == [])
+  ' "$settings"
+  [ "$(python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$settings")" = 0o640 ]
+  cp "$settings" "$TMP/agy-before"
+  install_ok
+  cmp "$TMP/agy-before" "$settings"
+}
+
+@test "install warns and leaves malformed agy JSON intact" {
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  mkdir -p "$(dirname "$settings")"
+  printf '%s\n' '{"permissions":' >"$TMP/agy-before"
+  cp "$TMP/agy-before" "$settings"
+  fresh_install
+  contains "$output" "/.gemini/antigravity-cli/settings.json is not valid JSON; skipped agy permission rules"
+  cmp "$TMP/agy-before" "$settings"
+}
+
+
+@test "install warns and skips a relative agy heavy-slot write grant" {
+  mkdir -p "$HOME/.claude"
+  printf '[heavy_slots]\ndir = "-slots"\n' >"$HOME/.claude/orchestration.toml"
+  fresh_install
+  settings="$HOME/.gemini/antigravity-cli/settings.json"
+  jq -e '
+    .permissions.allow as $allow |
+    ($allow | index("command(heavy-slot)") != null) and
+    all($allow[]; endswith("/-slots)") | not)
+  ' "$settings"
+  contains "$output" "heavy_slots.dir must be absolute; skipped agy write rule for '-slots'"
 }

@@ -24,13 +24,13 @@ width = "80%"
 height = "80%"
 ```
 
-The Coordinator opens this view itself at start, in a pane labelled `To-do` beside its own (`~/.claude/coordinator/todo-pane.sh`). A recycled Coordinator moves a pane with that label into its tab and opens no second one. It runs without `--popup`, so nothing closes it.
+The Coordinator opens this view itself at start, in a pane labelled `To-do` beside its own (`~/.claude/coordinator/todo-pane.sh`). A recycled Coordinator moves a pane with that label into its tab and opens no second one. It runs without `--popup`, so `Esc` and `q` do not close it. If you only want the popup, set `todo_pane = false` under `[herdr]` (or untick it in the [settings popup](settings.md#-edit-in-a-popup)). The script then opens no pane, closes every pane labelled `To-do` and exits 0 (1 when a close fails); this applies at the next Coordinator start or recycle. The `prefix+t` popup does not change. The to-do count in the pane metadata and tab bar comes from a running to-do view, so with the pane off it is not kept up to date.
 
-![The to-do view in the popup, with demo items](todo-view.png)
+![The to-do view in the popup, with demo items](assets/todo-popup.png)
 
 `install.sh` (herdr env) also makes `prefix+t` open the buttons view as a popup titled "Your to-do". It links the Herdr plugin in `env/herdr/todo-plugin` and adds a marked `[[keys.command]]` block to Herdr's `config.toml`. To turn the popup off, set `todo_popup = false` under `[herdr]` in `~/.claude/orchestration.toml` and run `install.sh`; that removes both. See [docs/settings.md](settings.md).
 
-Question panes (`ask-user-question`) open below the asking architect’s pane using `HERDR_PANE_ID`; a missing or vanished caller falls back to the last question pane, then `To-do`.
+The questions panel (`ask-user-question`) is the Coordinator's only; architects ask inline with `AskUserQuestion`. Question panes open below the caller pane using `HERDR_PANE_ID`; a missing or vanished caller falls back to the last question pane, then `To-do` (label or `todo` token), then the pane tagged `role=coordinator`.
 
 ## Answer an item
 
@@ -105,3 +105,47 @@ leaves the replacement decision visible. Escape and reopen Answer to respond to 
 A complete Escape cancels answer mode before the next key in the same terminal read
 is processed. A trailing incomplete Escape still waits for its existing timeout,
 so split control sequences retain their normal handling.
+
+## Answering from a claude.ai panel
+
+![To-do web panel with a demo choice and a free-text item](assets/todo-web-panel.png)
+
+`/todo-panel` (run by the Coordinator) publishes the to-do list as a private claude.ai
+Artifact. Each item shows its text and an answer control: option buttons for an item with
+`[n: label]` choices, a text box (at most 512 characters) for any other item. One Submit
+button sends every item that has an answer; those items leave the panel. The panel only
+answers: Dismiss and reminders stay in the terminal view.
+
+Files:
+
+| File | Role |
+|---|---|
+| `coordinator/todo-panel.py` | `render` writes the page data; `apply <file>` queues submitted answers |
+| `coordinator/todo-panel.html`, `coordinator/todo-panel.js` | The fixed page; no build step |
+| `~/.claude/coordinator/todo-panel/` | Local state: `manifest.json`, `items.json`, `errors.json`, `applied.json`, `panel.json` |
+
+Flow:
+
+1. `render` lists the items the terminal view shows (no dismissed or snoozed items). Each
+   gets a key, a hash of owner, text and the `first_seen` generation captured at render.
+   The manifest maps key to owner, text and generation and stays on disk. `items.json`
+   holds only the render time, and per item the key, owner name, display text, choices and the last error.
+2. The first publish declares the `artifact` and `comments` capabilities. Submit publishes only `answers.json`
+   (`{"answers": [{"id", "key", "answer"}]}`), merged with answers already pending, and
+   hides those items at once. A publish starts no turn, so the page then sends a comment to Claude
+   (`comments` capability, `sendToClaude`: "N answers submitted on the to-do panel. Run /todo-panel.").
+   That comment reaches the session that watches the artifact. If sending is not available, the
+   answers stay saved and the next `/todo-panel` run applies them.
+3. The Coordinator reads `answers.json` to a local file and runs `apply`. Each entry needs a
+   known key and an answer of 1-512 characters, and for a choice item one of its choices (sent
+   as the label, as the view does). `apply` calls `answer_from_view` with the manifest
+   generation, so an item that changed since the render is rejected as stale.
+4. A queued item is dismissed by the same call and is gone from the next render. A failed
+   answer keeps its reason, shown on the item after the next render, except a stale one: the
+   changed item has a new key, so it comes back without the reason (apply prints it). An answer id among
+   the latest 1,000 applied is skipped, so it is not queued again.
+5. `render` and a files publish with `answers.json: null` replace the panel data.
+
+Free text for an item without choices is queued like a choice answer.
+
+Page logic that needs no browser (`todo-panel.js`) is tested with `node --test tests/todo-panel.test.js`.

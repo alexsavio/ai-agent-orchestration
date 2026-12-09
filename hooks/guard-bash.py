@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bash policy hook. Parses shell words; never executes the input.
-Broad-read config errors deny the read; unrelated errors fail open.
+Broad-read config errors deny the read. Evaluation errors fail open by default.
 Not a shell interpreter: dynamic variables, aliases and arbitrary shell wrappers
 are intentionally outside coverage. Git probes are read-only and time-bounded.
 """
@@ -18,9 +18,11 @@ import sys
 import time
 from pathlib import Path
 
+STRICT_ERRORS = "--strict-errors" in sys.argv[1:]
+
 PUSH_REASON = "Never push to main/master; open a PR (see .ai/git-workflow.md)."
 ATTR_REASON = "No AI attribution in commits, PR titles or PR bodies (global + .ai/git-workflow.md); remove the trailer and retry."
-GITHUB_WRITE_OPTION_REASON = "github_write.py accepts only --timeout before gh arguments; remove the unknown wrapper option and retry."
+GITHUB_WRITE_OPTION_REASON = "The GitHub write helper accepts only --timeout before gh arguments; remove the unknown wrapper option and retry."
 FILE_TOO_LARGE_REASON = "Message/body file is too large to check safely; use a smaller file or remove the file input."
 FILE_NONREGULAR_REASON = (
     "Message/body file is not a regular file; use a regular file input."
@@ -31,8 +33,7 @@ BIG_REPO_REASON = (
 BIG_REPO_BATCH_REASON = "No whole-tree cat-file batch read in a configured big repo. Use rg scoped to the directories you need."
 SEARCH_ROOT_REASON = (
     "Do not search a whole-machine root. Search a named project directory, or use the "
-    "known helper paths: orch-signal is on PATH and GitHub writes use "
-    "python3 <orch repo>/lib/github_write.py."
+    "known helpers: orch-signal and github-write are on PATH."
 )
 PI_REASON = "pi starts only through ~/.claude/coordinator/pi-start.sh <name> <pane> <worker|smart|provider/model-id from ORCH_PI_MODELS>; DeepSeek is off unless the repo opted in, and a live pi never switches model."
 CODEX_REASON = "A raw codex start may not carry --dangerously-bypass-hook-trust, --dangerously-bypass-approvals-and-sandbox, --yolo, --full-auto, --approve-for-me, -a/--ask-for-approval, -s/--sandbox, --add-dir, -p/--profile, --disable hooks, -c/--config keys starting sandbox, approval, permissions, default_permissions, profiles or hooks, or a $ or backtick in its agent arguments; start a bypassed Codex worker with ~/.claude/coordinator/codex-start.sh <name> <pane> <worker|smart>."
@@ -104,7 +105,7 @@ BAD_ATTR = re.compile(
 )
 
 
-def log_failure(exc, command=None, kind="fail-open"):
+def log_failure(exc, command, kind):
     try:
         line = f"{datetime.datetime.now().astimezone().isoformat(timespec='seconds')} guard-bash {kind}: {type(exc).__name__}: {exc}"
         if isinstance(command, str):
@@ -113,6 +114,12 @@ def log_failure(exc, command=None, kind="fail-open"):
             f.write(line.replace("\n", " ") + "\n")
     except Exception:
         pass
+
+
+def report_scan_error(exc, raw):
+    log_failure(exc, raw, "scan-error")
+    if STRICT_ERRORS:
+        raise RuntimeError("script scan failed") from exc
 
 
 def git_read(cwd, opts, *args):
@@ -1362,7 +1369,7 @@ def guard_script_kill(raw, cwd, disabled):
     except ValueError:
         return None
     except Exception as exc:
-        log_failure(exc, raw, "scan-error")
+        report_scan_error(exc, raw)
         return None
     state = {
         "left": SCRIPT_SCAN_BUDGET,
@@ -1379,7 +1386,7 @@ def guard_script_kill(raw, cwd, disabled):
         log_failure(exc, raw, "scan-budget")
         return "script scan budget exhausted with shell code left unchecked; split the command into smaller scripts."
     except Exception as exc:
-        log_failure(exc, raw, "scan-error")
+        report_scan_error(exc, raw)
     return None
 
 
@@ -1734,9 +1741,15 @@ WRAPPER_OPTIONS = {
         "--chdir": 1,
         "-S": 1,
         "--split-string": 1,
-        "--default-signal": 1,
-        "--ignore-signal": 1,
-        "--block-signal": 1,
+        "-P": 1,
+        "-a": 1,
+        "--argv0": 1,
+        "--env0-from": 1,
+        "-v": 0,
+        "--debug": 0,
+        "--default-signal": "optional",
+        "--ignore-signal": "optional",
+        "--block-signal": "optional",
         "--list-signal-handling": 0,
         "--help": 0,
         "--version": 0,
@@ -1756,6 +1769,9 @@ WRAPPER_OPTIONS = {
         "--verbose": 0,
         "-q": 0,
         "--quiet": 0,
+        "-l": 0,
+        "-h": 0,
+        "-V": 0,
         "--help": 0,
         "--version": 0,
     },
@@ -1764,8 +1780,12 @@ WRAPPER_OPTIONS = {
         "--kill-after": 1,
         "-s": 1,
         "--signal": 1,
+        "-f": 0,
         "--foreground": 0,
+        "-p": 0,
         "--preserve-status": 0,
+        "-v": 0,
+        "--verbose": 0,
         "--help": 0,
         "--version": 0,
     },
@@ -1780,6 +1800,8 @@ WRAPPER_OPTIONS = {
         "--close-from": 1,
         "-D": 1,
         "--chdir": 1,
+        "-R": 1,
+        "--chroot": 1,
         "-h": 1,
         "--host": 1,
         "-p": 1,
@@ -1816,6 +1838,15 @@ WRAPPER_OPTIONS = {
         "--stdin": 0,
         "-s": 0,
         "--shell": 0,
+        "-e": 0,
+        "--edit": 0,
+        "-l": 0,
+        "--list": 0,
+        "-N": 0,
+        "--no-update": 0,
+        "-V": 0,
+        "-v": 0,
+        "--validate": 0,
     },
     "xargs": {
         "-0": 0,
@@ -1829,6 +1860,7 @@ WRAPPER_OPTIONS = {
         "-e": "optional",
         "-I": 1,
         "--replace": 1,
+        "-J": 1,
         "-i": "optional",
         "-L": 1,
         "--max-lines": 1,
@@ -1841,6 +1873,10 @@ WRAPPER_OPTIONS = {
         "--interactive": 0,
         "-r": 0,
         "--no-run-if-empty": 0,
+        "-R": 1,
+        "-S": 1,
+        "-o": 0,
+        "--open-tty": 0,
         "-s": 1,
         "--max-chars": 1,
         "-t": 0,
@@ -1863,17 +1899,18 @@ def unwrap_wrapper_options(words, wrapper):
             break
         name, equals, attached = option.partition("=")
         arity = options.get(name)
-        if arity is None and not equals:
-            for short, short_arity in options.items():
-                if (
-                    short.startswith("--")
-                    or not option.startswith(short)
-                    or len(option) == len(short)
-                ):
-                    continue
-                arity = short_arity
-                attached = option[len(short) :]
-                break
+        if arity is None and not option.startswith("--"):
+            for index in range(1, len(option)):
+                short_arity = options.get("-" + option[index])
+                if short_arity in (1, "optional"):
+                    if any(
+                        options.get("-" + letter) is None for letter in option[1:index]
+                    ):
+                        return [option, *words]
+                    name = "-" + option[index]
+                    arity = short_arity
+                    attached = option[index + 1 :]
+                    break
         if arity is None:
             continue
         if arity == 1:
@@ -1963,10 +2000,10 @@ PYTHON_VALUE_FLAGS = {"W", "X"}
 
 
 def github_write_gh_args(words):
-    """The gh arguments wrapped by a real github_write.py script invocation."""
+    """The gh arguments wrapped by github-write or a github_write.py script run."""
     if not words:
         return None
-    if os.path.basename(words[0]) == "github_write.py":
+    if os.path.basename(words[0]) in ("github-write", "github_write.py"):
         return words[1:]
     if not re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", os.path.basename(words[0])):
         return None
@@ -2119,6 +2156,14 @@ HERDR_PAIRS = (
     ("pane", "send-text"),
 )
 CURSOR_REASON = "Cursor starts only through ~/.claude/coordinator/cursor-start.sh <name> <pane> <worker|smart>; the provider and model come from settings."
+AGY_REASON = "agy (Gemini) starts only through ~/.claude/coordinator/gemini-start.sh <name> <pane> <worker|smart> <report-dir> [--add-dir <linked-worktree>]...; the model comes from settings, and a raw agy start or an agy bypass flag is denied."
+AGY_INFO_ARGS = {"--version", "--help", "-h", "help", "models"}
+AGY_BYPASS_FLAGS = (
+    "--dangerously-skip-permissions",
+    "--remote-agent",
+    "--remote-control",
+)
+AGY_PROMPT = re.compile(r"\s*agy(?:\s|$)")
 PI_INFO_FLAGS = {"--list-models", "--help", "-h", "--version", "-v"}
 
 
@@ -2129,10 +2174,38 @@ def pi_info(args):
 
 def herdr_subcommand(args):
     """The (group, verb) pair of a herdr call and the arguments after it."""
-    for index in range(len(args) - 1):
-        if (args[index], args[index + 1]) in HERDR_PAIRS:
-            return (args[index], args[index + 1]), args[index + 2 :]
+    index = 0
+    while (
+        index < len(args)
+        and args[index] != "--"
+        and args[index].startswith(("-", "$", "`"))
+    ):
+        if args[index] in (
+            "--machine",
+            "--remote",
+            "--remote-keybindings",
+            "--session",
+            "--socket",
+        ):
+            index += 2
+        else:
+            index += 1
+    pair = tuple(args[index : index + 2])
+    if pair in HERDR_PAIRS:
+        return pair, args[index + 2 :]
     return None, []
+
+
+def herdr_start_name(args):
+    args = iter(args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("--kind", "--pane", "--timeout"):
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg
+    return ""
 
 
 def pi_kind(args):
@@ -2144,7 +2217,13 @@ def pi_kind(args):
 
 
 def guard_pi(executable, args, where=".", disabled=()):
-    """Enforce the pi and Cursor launchers and model restrictions on agent starts."""
+    """Enforce launcher, name and model restrictions on agent starts."""
+    if executable == "agy":
+        if any(
+            re.sub(r"^-+", "--", a.split("=", 1)[0]) in AGY_BYPASS_FLAGS for a in args
+        ):
+            return AGY_REASON
+        return None if args[:1] and args[0] in AGY_INFO_ARGS else AGY_REASON
     if executable in ("cursor-agent", "agent"):
         return None if pi_info(args) else CURSOR_REASON
     if executable == "cursor":
@@ -2155,9 +2234,15 @@ def guard_pi(executable, args, where=".", disabled=()):
         pair, rest = herdr_subcommand(args)
         text = " ".join(rest[1:][1 if rest[1:2] == ["--"] else 0 :])
         if pair == ("agent", "start"):
-            kinds = pi_kind(args)
+            if "architect" in herdr_start_name(rest).lower():
+                return (
+                    "Herdr agent names cannot contain 'architect'; choose a job name."
+                )
+            kinds = pi_kind(rest)
             if "cursor" in kinds:
                 return CURSOR_REASON
+            if "agy" in kinds or "gemini" in kinds:
+                return AGY_REASON
             agent_args = rest[rest.index("--") + 1 :] if "--" in rest else []
             if "codex" in kinds and (
                 codex_widened(agent_args)
@@ -2182,8 +2267,11 @@ def guard_pi(executable, args, where=".", disabled=()):
             return evaluate(text, where, disabled) or guard_pi_text(
                 text, where, disabled, 0, strict=True
             )
-        elif pair == ("agent", "prompt") and MODEL_COMMAND.match(text):
-            return PI_REASON
+        elif pair == ("agent", "prompt"):
+            if MODEL_COMMAND.match(text):
+                return PI_REASON
+            if AGY_PROMPT.match(text):
+                return AGY_REASON
     elif not pi_info(args):
         names_model = any(
             a in ("--provider", "--model") or a.startswith(("--provider=", "--model="))
@@ -2210,7 +2298,7 @@ def pi_candidates(words, wrapped):
         for candidate in found
         if candidate
         and os.path.basename(candidate[0])
-        in ("herdr", "pi", "cursor", "cursor-agent", "agent")
+        in ("herdr", "pi", "cursor", "cursor-agent", "agent", "agy")
     ]
 
 
@@ -2263,6 +2351,7 @@ def guard_pi_text(text, where, disabled, depth, direct=True, strict=False):
 GUARDED_EXECUTABLES = {
     "herdr",
     "pi",
+    "agy",
     "git",
     "gh",
     "pkill",
@@ -2276,6 +2365,19 @@ GUARDED_EXECUTABLES = {
     "find",
     "fd",
 }
+
+
+SHELL_KEYWORDS = {"then", "do", "else", "elif", "{", "}", "!"}
+PLAIN_PROGRAMS = {"grep", "echo", "printf", "ps", "pgrep"}
+
+
+def argument_word(words, index, keyword):
+    """True when a later `agy` or `pi` word is an argument of a program that does not run its arguments (`timeout 30 grep -rn agy hooks/`), not a command: no shell keyword stands before it. `keyword` is the index of the first shell keyword after the first word, or len(words)."""
+    return (
+        index < keyword
+        and os.path.basename(words[index]) in ("agy", "pi")
+        and os.path.basename(words[0]) in PLAIN_PROGRAMS
+    )
 
 
 def evaluate_words(words, where, command, disabled, pipeline):
@@ -2313,7 +2415,7 @@ def evaluate_words(words, where, command, disabled, pipeline):
             return GITHUB_WRITE_OPTION_REASON
         args = unwrap_gh(wrapped_args)
         guards = (guard_attribution,)
-    elif executable in ("herdr", "pi", "cursor", "cursor-agent", "agent"):
+    elif executable in ("herdr", "pi", "cursor", "cursor-agent", "agent", "agy"):
         return (
             None
             if "guard_pi" in disabled
@@ -2341,6 +2443,8 @@ def evaluate_words(words, where, command, disabled, pipeline):
 
 
 def evaluate(command, cwd, disabled=()):
+    if command.strip() == "agy -p /usage --output-format json":
+        return None
     try:
         normalized_command = re.sub(r"\\\n[ \t]*", "", command)
         if "guard_memory" not in disabled and "guard_broad_kill" not in disabled:
@@ -2353,15 +2457,22 @@ def evaluate(command, cwd, disabled=()):
         for words, where, pipeline in commands(normalized_command, cwd):
             # Familiar wrappers may have incomplete option parsing. Inspect every later
             # guarded executable too, so a leftover option value cannot hide a command.
+            # A later agy or pi word that is an argument of grep, echo, printf, ps or
+            # pgrep is skipped.
             words, wrapped = unwrap(words, lookup_ok)
             if not words:
                 continue
             candidates = [words]
             if wrapped:
+                keyword = next(
+                    (i for i, w in enumerate(words) if i and w in SHELL_KEYWORDS),
+                    len(words),
+                )
                 candidates += [
                     words[index:]
                     for index, word in enumerate(words)
                     if os.path.basename(word) in GUARDED_EXECUTABLES
+                    and not argument_word(words, index, keyword)
                 ]
             for candidate in candidates:
                 reason = evaluate_words(
@@ -2389,8 +2500,8 @@ def main():
             raise ValueError("invalid hook input")
         reason = evaluate(command, cwd)
     except Exception as exc:
-        log_failure(exc, command)
-        return 0
+        log_failure(exc, command, "fail-closed" if STRICT_ERRORS else "fail-open")
+        return 1 if STRICT_ERRORS else 0
     if reason:
         print(reason, file=sys.stderr)
         return 2

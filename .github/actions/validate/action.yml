@@ -2,7 +2,7 @@ name: Validate
 description: ShellCheck, Ruff, the PR tabs extension and the test suites
 inputs:
   suites:
-    description: Space-separated suite names from the CI dependency map
+    description: Space-separated suite names from the CI dependency map, including macos-short for native smoke tests
     default: all pr-tabs hog balance workers audit units tripwire
 runs:
   using: composite
@@ -56,7 +56,7 @@ runs:
       env:
         AO_TEST_SUITES: ${{ inputs.suites }}
       shell: bash
-      run: tests/run.sh
+      run: /bin/bash tests/run.sh
     - name: Verify Linux watcher units
       if: runner.os == 'Linux' && contains(format(' {0} ', inputs.suites), ' units ')
       shell: bash

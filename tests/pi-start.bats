@@ -302,3 +302,27 @@ teardown() {
   done
   [ ! -e "$HERDR_CALLS" ]
 }
+
+@test "an architect name is refused in any case" {
+  for bad in architect Architect-x my-architect; do
+    run "$SCRIPT" "$bad" pane1 worker
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"cannot contain 'architect'"* ]] || false
+  done
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a bad agent name is refused" {
+  for bad in -s W1; do
+    run "$SCRIPT" "$bad" pane1 worker
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"bad agent name"* ]] || false
+  done
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "a normal job name starts" {
+  run "$SCRIPT" fix-login-bug pane1 worker
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind pi --pane pane1 -- --provider lmstudio --model qwen/qwen3.6-35b-a3b --models lmstudio/qwen/qwen3.6-35b-a3b" ]
+}

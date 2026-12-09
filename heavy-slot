@@ -4,9 +4,13 @@
 set -u
 
 SELF=$0
-[ ! -L "$SELF" ] || SELF=$(readlink "$SELF")
+while [ -L "$SELF" ]; do
+  LINK=$(readlink "$SELF")
+  case "$LINK" in /*) SELF=$LINK ;; *) SELF=$(cd "$(dirname "$SELF")" && pwd)/$LINK ;; esac
+done
 # shellcheck source=coordinator/watchers/coord-lib.sh
 . "$(cd "$(dirname "$SELF")" && pwd -P)/coordinator/watchers/coord-lib.sh"
+IDENTITY_SCRIPT="$(cd "$(dirname "$SELF")" && pwd -P)/lib/process_identity.py"
 CONFIG=$(orch_config_path)
 CONFIG_PARENT=$(dirname "$CONFIG")
 ORCH_HEAVY_SLOTS_MAX_WAS_SET=${ORCH_HEAVY_SLOTS_MAX+x}
@@ -64,10 +68,14 @@ KILL_GRACE=${ORCH_HEAVY_SLOTS_KILL_GRACE:-10}
 LONG_RUN=${ORCH_HEAVY_SLOTS_LONG_RUN:-1800}
 EVENTS_FILE="$SLOT_DIR/.events"
 NOTES_DIR="$SLOT_DIR/.notes"
+IDS_DIR="$SLOT_DIR/.ids"
 JOB_NAME=
 NOTE=-
 JOB_START=
 KILL_CODE=-
+IDENTITY_LIMIT=10
+IDENTITY=
+PROBE_PID=
 KILL_EVENT=0
 EVENTS_MAX_BYTES=65536
 CHILD_PID=
@@ -78,10 +86,11 @@ LOCK_HELD=0
 case $SLOT_MAX in ''|*[!0-9]*|0) printf 'heavy-slot: ORCH_HEAVY_SLOTS_MAX must be a positive integer\n' >&2; exit 64 ;; esac
 case $KILL_GRACE in ''|*[!0-9]*) printf 'heavy-slot: ORCH_HEAVY_SLOTS_KILL_GRACE must be a non-negative integer\n' >&2; exit 64 ;; esac
 case $LONG_RUN in ''|*[!0-9]*) printf 'heavy-slot: ORCH_HEAVY_SLOTS_LONG_RUN must be a non-negative integer\n' >&2; exit 64 ;; esac
+KILL_GRACE=$((10#$KILL_GRACE))
 LONG_RUN=$((10#$LONG_RUN))
 
 usage() {
-  printf 'usage: heavy-slot {count|list|take <architect>-<job> [--wait-max seconds] [--note text] -- <command> [args...]}\n       take exits 73 when the slot directory is not writable' >&2
+  printf 'usage: heavy-slot {count|list|prune|stop <name>|take <architect>-<job> [--wait-max seconds] [--note text] -- <command> [args...]}\n       take exits 73 when the slot directory is not writable' >&2
   exit 64
 }
 
@@ -170,14 +179,28 @@ stop_watch() {
   WATCH_PID=''
 }
 
-is_pid_live() {
-  case ${1:-} in ''|*[!0-9]*|0|0[0-9]*) return 1 ;; esac
-  kill -0 "$1" 2>/dev/null
+# Only ESRCH establishes that a process or group is gone.
+signal_live() {
+  local err
+  err=$(LC_ALL=C kill -0 "$@" 2>&1) && return 0
+  case $err in *"No such process"*) return 1 ;; esac
+  return 0
 }
 
-is_group_live() {
+valid_process_id() {
   case ${1:-} in ''|*[!0-9]*|0|0[0-9]*) return 1 ;; esac
-  kill -0 -- "-$1" 2>/dev/null
+  [ "${#1}" -le 10 ] && [ "$1" -le 2147483647 ]
+}
+
+is_pid_live() { valid_process_id "${1:-}" && signal_live "$1"; }
+is_group_live() { valid_process_id "${1:-}" && signal_live -- "-$1"; }
+
+slot_is_live() {
+  is_pid_live "$1" || is_group_live "${2:-$1}"
+}
+
+slot_ids_valid() {
+  valid_process_id "$1" && valid_process_id "${2:-$1}"
 }
 
 file_mtime() {
@@ -195,16 +218,41 @@ file_age() {
   printf '%s' "$((now - mtime))"
 }
 
-live_count() {
-  local file pid pgid count
-  count=0
-  [ -d "$SLOT_DIR" ] || { printf '0\n'; return; }
+read_slot() {
+  local record
+  { IFS= read -r -d '' record && return 1; :; } 2>/dev/null <"$1" || return 1
+  read -r "$2" "$3" <<< "${record//[[:space:]]/ }"
+}
+
+# The slot lock covers the liveness check, deletion and publication.
+scan_slots() {
+  local file pid pgid name
+  SLOT_COUNT=0
   for file in "$SLOT_DIR"/*; do
     [ -f "$file" ] || continue
-    read -r pid pgid <"$file" || true
-    if [ -n "$pgid" ]; then is_group_live "$pgid"; else is_pid_live "$pid"; fi && count=$((count + 1))
+    read_slot "$file" pid pgid || continue
+    if slot_is_live "$pid" "$pgid"; then
+      SLOT_COUNT=$((SLOT_COUNT + 1))
+    elif [ ! -L "$file" ] && slot_ids_valid "$pid" "$pgid"; then
+      name=${file##*/}
+      rm -f "$NOTES_DIR/$name" "$IDS_DIR/$name" && rm -f "$file" || return 73
+    fi
   done
-  printf '%s\n' "$count"
+  return 0
+}
+
+count_or_prune() {
+  SLOT_COUNT=0
+  if [ -d "$SLOT_DIR" ]; then
+    trap '[ "$LOCK_HELD" -eq 0 ] || release_lock' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    take_lock "$(( $(date +%s) + LOCK_MAX_AGE ))" || return "$?"
+    scan_slots || return "$?"
+    release_lock
+  fi
+  if [ "$1" = count ]; then printf '%s\n' "$SLOT_COUNT"; fi
 }
 
 list_slots() {
@@ -212,10 +260,10 @@ list_slots() {
   [ -d "$SLOT_DIR" ] || return 0
   for file in "$SLOT_DIR"/*; do
     [ -f "$file" ] || continue
-    read -r pid pgid <"$file" || true
+    read_slot "$file" pid pgid || continue
     age=$(file_age "$file")
     state=live
-    if [ -n "$pgid" ]; then is_group_live "$pgid"; else is_pid_live "$pid"; fi || state=stale
+    slot_is_live "$pid" "$pgid" || state=stale
     note=$(cat "$NOTES_DIR/${file##*/}" 2>/dev/null || true)
     printf '%s pid=%s age=%ss note=%s %s\n' "${file##*/}" "${pid:-invalid}" "$age" "${note:--}" "$state"
   done
@@ -251,9 +299,10 @@ clear_lock() {
 }
 
 take_lock() {
-  local deadline=${1:-} holder started reclaim_status
+  local deadline=${1:-} job_pid=${2:-} holder started reclaim_status
   mkdir -p "$SLOT_DIR" 2>/dev/null || { cannot_write_slot_dir; return $?; }
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    if [ -n "$job_pid" ] && ! is_pid_live "$job_pid"; then return 1; fi
     if ! test -d "$LOCK_DIR"; then
       probe_slot_dir
     else
@@ -298,6 +347,7 @@ release_lock() {
 cleanup() {
   local status=$? slot_pid='' pid_group='' deadline
   stop_watch
+  stop_probe
   [ "$LOCK_HELD" -eq 1 ] && release_lock
   [ -n "$SLOT_FILE" ] || return 0
   deadline=$(( $(date +%s) + 1 ))
@@ -307,7 +357,7 @@ cleanup() {
     if [ "$slot_pid" = "$CHILD_PID" ]; then
       pid_group=${pid_group:-$CHILD_PID}
       terminate_group "$pid_group"
-      rm -f "$SLOT_FILE" "$NOTES_DIR/$JOB_NAME"
+      rm -f "$SLOT_FILE" "$NOTES_DIR/$JOB_NAME" "$IDS_DIR/$JOB_NAME"
     fi
     release_lock
   else
@@ -349,10 +399,114 @@ valid_name() {
   case $1 in *-*-*) ;; *-*) return 0 ;; *) return 1 ;; esac
 }
 
+stop_probe() {
+  [ -n "$PROBE_PID" ] || return 0
+  kill -KILL "$PROBE_PID" 2>/dev/null || true
+  wait "$PROBE_PID" 2>/dev/null
+  rm -f "$SLOT_DIR/.identity.$$"
+  PROBE_PID=''
+}
+
+# Sets IDENTITY to `<start> <name>`, empty after IDENTITY_LIMIT seconds. Never call it with the slot lock held.
+# It runs while the job runs: no command substitution and no second job-control group, so bash prints nothing of its own.
+read_identity() {
+  local out="$SLOT_DIR/.identity.$$" ticks=0
+  IDENTITY=
+  [ -n "${ORCH_LOADER_PYTHON:-}" ] || return 0
+  "$ORCH_LOADER_PYTHON" -I "$IDENTITY_SCRIPT" "$1" </dev/null >"$out" 2>/dev/null &
+  PROBE_PID=$!
+  while is_pid_live "$PROBE_PID" && [ "$ticks" -lt "$((IDENTITY_LIMIT * 10))" ]; do sleep 0.1; ticks=$((ticks + 1)); done
+  is_pid_live "$PROBE_PID" || read -r IDENTITY 2>/dev/null <"$out" || true
+  stop_probe
+}
+
+record_identity() {
+  local start='' rest='' held='' saved=0
+  read_identity "$2"
+  read -r start rest <<<"$IDENTITY"
+  if [ -n "$start" ]; then
+    CLEANUP_MODE=1
+    if take_lock "$(( $(date +%s) + KILL_GRACE + LOCK_MAX_AGE ))" "$2"; then
+      read -r held rest 2>/dev/null <"$SLOT_DIR/$1" || true
+      if [ "$held" = "$2" ] && mkdir -p "$IDS_DIR" 2>/dev/null &&
+        printf '%s %s\n' "$2" "$start" >"$IDS_DIR/$1" 2>/dev/null; then
+        saved=1
+      fi
+      release_lock
+    fi
+    CLEANUP_MODE=0
+  fi
+  [ "$saved" -eq 0 ] && is_pid_live "$2" || return 0
+  printf 'heavy-slot: no start time recorded for pid %s; heavy-slot stop will refuse slot %s\n' "$2" "$1" >&2
+}
+
+# Succeeds when the slot's pid is the process take started; sets STOP_PID, else STOP_REASON.
+verify_slot_process() {
+  local name=$1 pid='' rest='' recorded_pid='' recorded_start='' start=''
+  STOP_PID=
+  STOP_COMMAND=
+  read -r pid rest 2>/dev/null <"$SLOT_DIR/$name" || true
+  is_pid_live "$pid" || { STOP_REASON="pid ${pid:-missing} is not running"; return 1; }
+  read -r recorded_pid recorded_start 2>/dev/null <"$IDS_DIR/$name" || true
+  [ -n "$recorded_start" ] || { STOP_REASON="no start time is recorded for pid $pid"; return 1; }
+  [ "$recorded_pid" = "$pid" ] || { STOP_REASON="the start time record is for pid $recorded_pid, the slot holds pid $pid"; return 1; }
+  read_identity "$pid"
+  read -r start STOP_COMMAND <<<"$IDENTITY"
+  [ -n "$start" ] || { STOP_REASON="cannot read the start time of pid $pid"; return 1; }
+  [ "$start" = "$recorded_start" ] || { STOP_REASON="pid $pid has another start time (pid reused)"; return 1; }
+  STOP_PID=$pid
+}
+
+stop_say() { printf 'heavy-slot: stop %s: %s\n' "$JOB_NAME" "$1"; }
+
+stop_refuse() {
+  stop_say "refused: $1; nothing signalled" >&2
+  exit 65
+}
+
+# Takes no lock: each check reads the slot file once, just before its signal.
+stop_slot() {
+  local name=$1 pid deadline held='' rest=''
+  JOB_NAME=$name
+  [ -f "$SLOT_DIR/$name" ] || die "no slot named $name"
+  orch_python >/dev/null 2>&1 || true
+  trap stop_probe EXIT
+  verify_slot_process "$name" || stop_refuse "$STOP_REASON"
+  pid=$STOP_PID
+  if kill -TERM "$pid" 2>/dev/null; then
+    stop_say "sent TERM to pid $pid (${STOP_COMMAND:-name unknown})"
+  else
+    is_pid_live "$pid" && stop_refuse "cannot signal pid $pid"
+    stop_say "pid $pid ended before TERM"
+  fi
+  deadline=$(( $(date +%s) + KILL_GRACE ))
+  while is_pid_live "$pid" && [ "$(date +%s)" -lt "$deadline" ]; do sleep 1; done
+  if is_pid_live "$pid"; then
+    if verify_slot_process "$name" && [ "$STOP_PID" = "$pid" ]; then
+      kill -KILL "$pid" 2>/dev/null && stop_say "sent KILL to pid $pid after ${KILL_GRACE}s"
+    elif is_pid_live "$pid"; then
+      stop_say "no KILL: the slot no longer matches pid $pid" >&2
+      exit 65
+    fi
+  fi
+  # The take wrapper ends the rest of the job's process group, then removes the slot file.
+  deadline=$(( $(date +%s) + KILL_GRACE + 5 ))
+  while :; do
+    held=
+    read -r held rest 2>/dev/null <"$SLOT_DIR/$name" || true
+    [ "$held" = "$pid" ] || { stop_say "pid $pid stopped; slot removed"; return 0; }
+    [ "$(date +%s)" -lt "$deadline" ] || break
+    sleep 1
+  done
+  stop_say "slot file still holds pid $pid; check heavy-slot list and process group $pid" >&2
+  exit 1
+}
+
 take_slot() {
-  local name=$1 max=$2 existing_pid='' existing_group='' count status deadline now remaining pause waited=0
+  local name=$1 max=$2 existing_pid existing_group status deadline now remaining pause waited=0
   shift 2
   probe_slot_dir
+  orch_python >/dev/null 2>&1 || true
   JOB_NAME=$name
   SLOT_FILE="$SLOT_DIR/$name"
   deadline=$(( $(date +%s) + max ))
@@ -361,16 +515,23 @@ take_slot() {
       printf 'NEED SLOT: %s waited %ss for one of %s heavy slots\n' "$name" "$WAIT_MAX" "$SLOT_MAX" >&2
       exit 75
     fi
-    read -r existing_pid existing_group 2>/dev/null <"$SLOT_FILE" || true
-    if { [ -n "${existing_group:-}" ] && is_group_live "$existing_group"; } || is_pid_live "$existing_pid"; then
-      release_lock
-      printf 'heavy-slot: slot %s is already live (pid %s)\n' "$name" "$existing_pid" >&2
-      exit 65
+    scan_slots || { status=$?; release_lock; exit "$status"; }
+    if [ -e "$SLOT_FILE" ] || [ -L "$SLOT_FILE" ]; then
+      existing_pid='' existing_group=''
+      [ ! -f "$SLOT_FILE" ] || read_slot "$SLOT_FILE" existing_pid existing_group || true
+      if slot_is_live "$existing_pid" "$existing_group"; then
+        release_lock
+        printf 'heavy-slot: slot %s is already live (pid %s)\n' "$name" "$existing_pid" >&2
+        exit 65
+      elif [ -L "$SLOT_FILE" ] && { [ ! -e "$SLOT_FILE" ] || slot_ids_valid "$existing_pid" "$existing_group"; }; then
+        rm -f "$SLOT_FILE" || { release_lock; die "cannot replace $SLOT_FILE"; }
+      else
+        release_lock
+        printf 'heavy-slot: slot %s already exists\n' "$name" >&2
+        exit 65
+      fi
     fi
-    { [ -e "$SLOT_FILE" ] || [ -L "$SLOT_FILE" ]; } && ! rm -f "$SLOT_FILE" && { release_lock; die "cannot replace $SLOT_FILE"; }
-    count=$(live_count)
-    if [ "$count" -lt "$SLOT_MAX" ]; then
-      : >"$SLOT_FILE" || { release_lock; die "cannot create $SLOT_FILE"; }
+    if [ "$SLOT_COUNT" -lt "$SLOT_MAX" ]; then
       trap cleanup EXIT
       trap 'forward_signal INT 130' INT
       trap 'forward_signal TERM 143' TERM
@@ -383,10 +544,11 @@ take_slot() {
       CHILD_PID=$!
       set +m
       exec 3<&-
-      if ! printf '%s\n' "$CHILD_PID" >"$SLOT_FILE"; then
+      # A rename, so a reader without the lock never sees part of a pid.
+      if ! { printf '%s\n' "$CHILD_PID" >"$SLOT_DIR/.slot.$$" && mv -f "$SLOT_DIR/.slot.$$" "$SLOT_FILE"; }; then
         terminate_group "$CHILD_PID"
         wait "$CHILD_PID" 2>/dev/null || true
-        rm -f "$SLOT_FILE"
+        rm -f "$SLOT_FILE" "$SLOT_DIR/.slot.$$"
         release_lock
         die "cannot write $SLOT_FILE"
       fi
@@ -394,6 +556,7 @@ take_slot() {
       if [ "$LONG_RUN" -gt 0 ]; then
         start_watch "$CHILD_PID"
       fi
+      record_identity "$name" "$CHILD_PID"
       wait "$CHILD_PID"
       status=$?
       stop_watch
@@ -405,7 +568,7 @@ take_slot() {
     release_lock
     if [ "$waited" -eq 0 ]; then
       waited=1
-      emit_event WAIT "$$" "slots=$count/$SLOT_MAX"
+      emit_event WAIT "$$" "slots=$SLOT_COUNT/$SLOT_MAX"
     fi
     now=$(date +%s)
     if [ "$now" -ge "$deadline" ]; then
@@ -421,13 +584,18 @@ take_slot() {
 
 [ "$#" -gt 0 ] || usage
 case $1 in
-  count)
+  count|prune)
     [ "$#" -eq 1 ] || usage
-    live_count
+    count_or_prune "$1"
     ;;
   list)
     [ "$#" -eq 1 ] || usage
     list_slots
+    ;;
+  stop)
+    [ "$#" -eq 2 ] || usage
+    valid_name "$2" || die "name must be <architect>-<job> and contain no spaces or /"
+    stop_slot "$2"
     ;;
   take)
     shift

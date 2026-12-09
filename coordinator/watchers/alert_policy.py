@@ -38,7 +38,7 @@ BALANCE_METRICS = {
     "MEMFREE": ("free", None, 30, True),
 }
 HOG_KINDS = {
-    "HOG": ("rss", "ORCH_HOG_GB", 6),
+    "HOG": ("rss", "ORCH_HOG_GB", 3),
     "GITBIG": ("rss", "ORCH_HOG_GIT_GB", 2),
     "GITLONG": ("age", "ORCH_HOG_GIT_AGE_S", 180),
 }
@@ -256,7 +256,7 @@ def context_facts(line):
 
 def worker_facts(line):
     signal = re.match(
-        r"WORKER (DONE|QUESTION|QUESTION TO USER|QUESTION EXPIRED|ANSWER LATE)"
+        r"WORKER (DONE|QUESTION)"
         r" \S+ owner=\S+ id=(\S+)",
         line,
     )
@@ -299,6 +299,11 @@ def worker_facts(line):
             if idle.group(2)
             else [fact(key, line, clearable=True)]
         )
+    architect = re.fullmatch(r"ARCHITECT IDLE (\S+) .+ \d+m", line)
+    if architect:
+        return [
+            fact(f"workers:architect-idle:{architect.group(1)}", line, terminal=True)
+        ]
     match = re.match(r"WORKER (\S+) (RECOVERED )?(.+)$", line)
     if not match:
         return None

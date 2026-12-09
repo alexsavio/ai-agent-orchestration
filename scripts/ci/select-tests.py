@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservative CI dependency map; unmapped paths select the complete suite."""
+"""Select Ubuntu validation and native macOS coverage from changed paths."""
 
 import argparse
 import json
@@ -9,6 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HEAVY = {"pr-tabs", "hog", "balance", "workers", "audit", "units", "tripwire"}
+FULL = sorted(HEAVY | {"all"})
+MACOS_SHORT = ["macos-short"]
 SWEEP = {"bats:sweep-record", "bats:sweep-run"}
 DOC_READERS = {
     "bats:install",
@@ -18,12 +20,38 @@ DOC_READERS = {
     "watchers",
 }
 SOURCES = {
+    "lib/agy_settings.py": {"bats:gemini-start", "bats:install"},
     "lib/sweep_record.py": SWEEP,
     "lib/sweep_run.py": {"bats:sweep-run"},
     "orch-sweep": SWEEP,
     "orch-sweep-record": SWEEP,
     "docs/sweep-script.md": {"bats:sweep-run"},
-    "hooks/guard-bash.py": {"guard", "bats:install"},
+    "coordinator/gemini-start.sh": {"bats:gemini-start"},
+    "coordinator/settings-view.py": {"watchers"},
+    "coordinator/todo-panel.html": {"watchers"},
+    "coordinator/todo-panel.js": {"todo-panel", "watchers"},
+    "coordinator/todo-panel.py": {"watchers"},
+    "coordinator/update-view.py": {"watchers"},
+    "coordinator/watchers/agy_conversation.py": SWEEP
+    | {"bats:close-worker", "watchers"},
+    "coordinator/watchers/close_worker.py": {"bats:close-worker", "watchers"},
+    "coordinator/watchers/codex_subagents.py": {"watchers"},
+    "coordinator/watchers/feed-actions.regex": {"watchers"},
+    "coordinator/watchers/notify-inbox.py": {"watchers"},
+    "coordinator/watchers/update_check.py": {"watchers"},
+    "hooks/guard-bash.py": {
+        "guard",
+        "guard-agy",
+        "bats:first-run",
+        "bats:install",
+        "bats:settings",
+    },
+    "hooks/guard-bash-agy.py": {"guard-agy", "bats:first-run", "bats:install"},
+    "orch-signal-agy": {"bats:gemini-start", "bats:install", "bats:orch-signal-agy"},
+    "skills/review-prs/scripts/dispatch.sh": {"bats:review-prs"},
+    "tests/fixtures/sweep-agent.py": {"bats:sweep-run"},
+    "tests/guard-bash-agy.test.py": {"guard-agy"},
+    "tests/todo-panel.test.js": {"todo-panel"},
 }
 WATCHER_STEPS = {
     "coord-hog-watch.sh": "hog",
@@ -38,112 +66,128 @@ WATCHER_STEPS = {
     "test_audit_review.py": "audit",
     "test_audit_legacy.py": "audit",
 }
+PORTABLE = {
+    "hooks/guard-bash.py",
+    "hooks/guard-bash-agy.py",
+    "tests/guard-bash.test.py",
+    "tests/guard-bash-agy.test.py",
+    "tests/sweep-record.bats",
+    "tests/todo-panel.test.js",
+}
+MACOS_NATIVE = {
+    "chrome/pr-tabs/extension.id",
+    "chrome/pr-tabs/extension/manifest.json",
+    "chrome/pr-tabs/public/manifest.json",
+    "lib/agy_settings.py",
+    "coordinator/settings-view.py",
+    "coordinator/update-view.py",
+    "coordinator/watchers/close_worker.py",
+    "coordinator/watchers/notify-inbox.py",
+    "coordinator/watchers/test_platform.py",
+    "coordinator/watchers/test_prs_watch.py",
+    "coordinator/watchers/test_runtime.py",
+    "coordinator/watchers/test_support.py",
+    "coordinator/watchers/update_check.py",
+    "coordinator/watchers/watcher_platform.py",
+    "coordinator/watchers/watcher_runtime.py",
+    "heavy-slot",
+    "lib/github_poll.py",
+    "lib/process_identity.py",
+    "lib/sweep_run.py",
+    "orch-signal-agy",
+    "orch-sweep",
+    "orch-sweep-record",
+    "skills/review-prs/scripts/prs.py",
+    "tests/fixtures/sweep-agent.py",
+    "tests/pty_run.py",
+}
 
 
-def platform_sensitive(path):
+def platform_sensitive(path, unmapped):
+    if path in PORTABLE or path.endswith(".md") or "/service/linux/" in path:
+        return False
+    if path in MACOS_NATIVE:
+        return True
     if path.startswith("chrome/pr-tabs/"):
         return path.startswith("chrome/pr-tabs/host/")
-    if path in {"orch-sweep", "orch-sweep-record"}:
-        return True
     return (
-        path.endswith((".sh", ".bash"))
-        or path.endswith(".bats")
-        and path not in {"tests/sweep-record.bats", "tests/sweep-run.bats"}
-        or path.startswith("hooks/")
+        unmapped
+        or path.endswith((".sh", ".bash", ".bats"))
+        or path.startswith(("hooks/", "coordinator/watchers/test_github_poll"))
         or "/service/macos/" in path
-        or path.startswith((".github/", "scripts/ci/", "tests/platform/"))
-        or path
-        in {
-            "tests/test_helper.bash",
-            "tests/setup_suite.bash",
-            "coordinator/watchers/watcher_platform.py",
-            "lib/github_poll.py",
-        }
     )
 
 
-def select(paths, everything=False):
-    suites = set()
-    full = everything
-    macos = everything
+def ubuntu_checks(path):
+    if path in SOURCES:
+        return SOURCES[path]
+    if path.startswith("chrome/pr-tabs/"):
+        if path.startswith("chrome/pr-tabs/host/"):
+            return {"bats:chrome-host", "pr-tabs", "pr-tabs-host"}
+        if path == "chrome/pr-tabs/extension/manifest.json":
+            return {"bats:chrome-host", "pr-tabs"}
+        return {"pr-tabs"}
+    if path.startswith("tests/") and path.endswith(".bats"):
+        name = Path(path).stem
+        return {f"bats:{name}"} if (ROOT / "tests" / f"{name}.bats").exists() else None
+    if path == "tests/guard-bash.test.py":
+        return {"guard"}
+    if path.startswith("coordinator/watchers/test_") and path.endswith(".py"):
+        step = WATCHER_STEPS.get(Path(path).name)
+        return {"watchers", step} if step else {"watchers"}
+    if path.startswith("coordinator/watchers/") and Path(path).name in WATCHER_STEPS:
+        return {"watchers", WATCHER_STEPS[Path(path).name], "units", "bats:install"}
+    if "/service/linux/" in path:
+        return {"units", "bats:install", "watchers"}
+    if path.startswith("coordinator/watchers/fixtures/"):
+        return {"watchers", "hog", "balance", "workers", "audit", "bats:install"}
+    if (
+        path.endswith(".md")
+        or path == "LICENSE"
+        or path.startswith(("docs/", "skills/"))
+        and path.endswith(
+            (".txt", ".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp", ".pdf")
+        )
+    ):
+        return DOC_READERS
+    return None
+
+
+def select(paths):
+    ubuntu = set()
+    full = macos = False
     for path in paths:
-        macos |= platform_sensitive(path)
-        if path in SOURCES:
-            suites |= SOURCES[path]
-        elif path.startswith("chrome/pr-tabs/"):
-            suites.add("pr-tabs")
-            if path.startswith("chrome/pr-tabs/host/"):
-                suites |= {"bats:chrome-host", "pr-tabs-host"}
-            if path == "chrome/pr-tabs/extension/manifest.json":
-                suites.add("bats:chrome-host")
-        elif path.startswith("tests/") and path.endswith(".bats"):
-            name = Path(path).stem
-            if (ROOT / "tests" / f"{name}.bats").exists():
-                suites.add(f"bats:{name}")
-            else:
-                full = True
-        elif path == "tests/guard-bash.test.py":
-            suites.add("guard")
-        elif path.startswith("coordinator/watchers/test_") and path.endswith(".py"):
-            suites.add("watchers")
-            if Path(path).name in WATCHER_STEPS:
-                suites.add(WATCHER_STEPS[Path(path).name])
-        elif Path(path).name in WATCHER_STEPS and path.startswith(
-            "coordinator/watchers/"
-        ):
-            suites |= {
-                "watchers",
-                WATCHER_STEPS[Path(path).name],
-                "units",
-                "bats:install",
-            }
-        elif "/service/linux/" in path:
-            suites |= {"units", "bats:install", "watchers"}
-        elif path.startswith("coordinator/watchers/fixtures/"):
-            suites |= {"watchers", "hog", "balance", "workers", "audit", "bats:install"}
-        elif (
-            path.endswith(".md")
-            or path == "LICENSE"
-            or path.startswith(("docs/", "skills/"))
-            and path.endswith(
-                (".txt", ".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp", ".pdf")
-            )
-        ):
-            suites |= DOC_READERS
-        else:
-            full = True
-            # Unclassified executable/config paths may affect either platform.
-            if not path.endswith(".py"):
-                macos = True
-    if full:
-        suites = HEAVY | {"all"}
-    return {"full": full, "macos": macos, "suites": sorted(suites)}
+        checks = ubuntu_checks(path)
+        full |= checks is None
+        macos |= platform_sensitive(path, unmapped=checks is None)
+        if checks is not None:
+            ubuntu.update(checks)
+    return {
+        "ubuntu_suites": FULL if full else sorted(ubuntu),
+        "macos_suites": MACOS_SHORT if macos else [],
+    }
 
 
 def changed_files(base, head):
     result = subprocess.check_output(
         ["git", "diff", "--name-only", "--no-renames", "-z", base, head], cwd=ROOT
     )
-    return result.decode().rstrip("\0").split("\0") if result else []
+    return os.fsdecode(result).rstrip("\0").split("\0") if result else []
 
 
 def event_plan(event, name):
+    if name != "pull_request":
+        return {"ubuntu_suites": FULL, "macos_suites": FULL}
     try:
-        if name == "pull_request":
-            pr = event["pull_request"]
-            base = subprocess.check_output(
-                ["git", "merge-base", pr["base"]["sha"], pr["head"]["sha"]],
-                cwd=ROOT,
-                text=True,
-            ).strip()
-            paths = changed_files(base, pr["head"]["sha"])
-        elif name == "push":
-            paths = changed_files(event["before"], event["after"])
-        else:
-            paths = []
-        return select(paths, everything=name not in {"pull_request", "push"})
+        pr = event["pull_request"]
+        base = subprocess.check_output(
+            ["git", "merge-base", pr["base"]["sha"], pr["head"]["sha"]],
+            cwd=ROOT,
+            text=True,
+        ).strip()
+        return select(changed_files(base, pr["head"]["sha"]))
     except (KeyError, subprocess.CalledProcessError):
-        return select([], everything=True)
+        return {"ubuntu_suites": FULL, "macos_suites": MACOS_SHORT}
 
 
 def main():
@@ -159,8 +203,8 @@ def main():
     print(json.dumps(plan, sort_keys=True))
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a") as stream:
-            stream.write(f"macos={str(plan['macos']).lower()}\n")
-            stream.write(f"suites={' '.join(plan['suites'])}\n")
+            for platform, suites in plan.items():
+                stream.write(f"{platform}={' '.join(suites)}\n")
 
 
 if __name__ == "__main__":

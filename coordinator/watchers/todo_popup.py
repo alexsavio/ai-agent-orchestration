@@ -1,4 +1,4 @@
-"""Session-scoped ownership and replacement of the to-do popup."""
+"""Session-scoped ownership and replacement of one popup per process: the to-do view unless configure() names another."""
 
 import fcntl
 import hashlib
@@ -15,6 +15,16 @@ import uuid
 from pathlib import Path
 
 VIEW = Path(__file__).resolve().parent.parent / "user-todo-view.py"
+PLUGIN = "combinaut.todo"
+TOKEN_ENV = "ORCH_TODO_POPUP_TOKEN"
+STEM = "todo-popup"
+NAME = "to-do popup"
+
+
+def configure(view, plugin, token_env, stem, name):
+    global VIEW, PLUGIN, TOKEN_ENV, STEM, NAME
+    VIEW, PLUGIN, TOKEN_ENV = Path(view).resolve(), plugin, token_env
+    STEM, NAME = stem, name
 
 
 def rpc(method, params):
@@ -22,22 +32,44 @@ def rpc(method, params):
         client.settimeout(1)
         client.connect(os.environ["HERDR_SOCKET_PATH"])
         client.sendall(
-            json.dumps(
-                {"id": "todo-popup", "method": method, "params": params}
-            ).encode()
+            json.dumps({"id": STEM, "method": method, "params": params}).encode()
             + b"\n"
         )
         with client.makefile("rb") as stream:
             return json.loads(stream.readline(1024 * 1024))
 
 
-def pidfile():
+def plugin_state_dirs(plugin=None):
+    plugin = PLUGIN if plugin is None else plugin
+    configured = os.environ.get("HERDR_PLUGIN_STATE_DIR")
+    if configured:
+        base = Path(configured)
+        if plugin == PLUGIN:
+            return [base]
+        return [base.parent / plugin, base] if base.name == PLUGIN else [base]
+    home = Path(os.environ.get("HOME") or Path.home())
+    dirs = [home / ".local/state/herdr/plugins" / plugin]
+    xdg = os.environ.get("XDG_STATE_HOME")
+    if xdg:
+        alt = Path(xdg) / "herdr/plugins" / plugin
+        if alt not in dirs:
+            dirs.append(alt)
+    return dirs
+
+
+def pidfiles(plugin=None, stem=None):
+    stem = STEM if stem is None else stem
     session = hashlib.sha256(os.environ["HERDR_SOCKET_PATH"].encode()).hexdigest()[:16]
-    directory = Path(
-        os.environ.get("HERDR_PLUGIN_STATE_DIR", Path.home() / ".claude/coordinator")
-    )
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory / f"todo-popup-{session}.json"
+    return [
+        directory / f"{stem}-{session}.json" for directory in plugin_state_dirs(plugin)
+    ]
+
+
+def pidfile():
+    paths = pidfiles()
+    chosen = next((path for path in paths if path.parent.is_dir()), paths[0])
+    chosen.parent.mkdir(parents=True, exist_ok=True)
+    return chosen
 
 
 def process_identity(pid):
@@ -105,7 +137,7 @@ def replace(path):
             if not owns(record):
                 return
             time.sleep(0.05)
-    raise RuntimeError("the earlier to-do popup did not exit")
+    raise RuntimeError(f"the earlier {NAME} did not exit")
 
 
 def register():
@@ -118,7 +150,7 @@ def register():
         "pid": os.getpid(),
         "identity": identity,
         "socket": os.environ["HERDR_SOCKET_PATH"],
-        "token": os.environ.get("ORCH_TODO_POPUP_TOKEN"),
+        "token": os.environ.get(TOKEN_ENV),
         "registered_at": registered_at,
     }
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
@@ -150,11 +182,22 @@ def registered_after(record, opened_at):
         return False
 
 
-def open_popup():
+def open_popup(keep_existing=False):
     path = pidfile()
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        replace(path)
+        legacy = (
+            Path(os.environ.get("HOME") or Path.home())
+            / ".claude/coordinator"
+            / path.name
+        )
+        records = (legacy, path) if legacy != path and legacy.is_file() else (path,)
+        if keep_existing:
+            if any(owns(read_record(candidate)) for candidate in records):
+                return 0
+        else:
+            for candidate in records:
+                replace(candidate)
         token = uuid.uuid4().hex
         command = [
             os.environ.get("HERDR_BIN_PATH", "herdr"),
@@ -162,11 +205,11 @@ def open_popup():
             "pane",
             "open",
             "--plugin",
-            "combinaut.todo",
+            PLUGIN,
             "--entrypoint",
             "view",
             "--env",
-            f"ORCH_TODO_POPUP_TOKEN={token}",
+            f"{TOKEN_ENV}={token}",
         ]
         opened_at = time.time()
         deadline = time.monotonic() + 3
@@ -209,5 +252,5 @@ def open_popup():
             ):
                 return 0
             time.sleep(0.05)
-        print("to-do popup did not register its process", file=sys.stderr)
+        print(f"{NAME} did not register its process", file=sys.stderr)
         return 1

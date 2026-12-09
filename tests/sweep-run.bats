@@ -13,12 +13,13 @@ setup() {
     ln -s "$ROOT/tests/fixtures/sweep-agent.py" "$TMP/bin/$agent"
   done
   stub_gh
-  export HERDR_PANE_ID=test-pane
+  export HERDR_PANE_ID=test-pane ORCH_HERDR_SESSION_TIMEOUT_S=120
   cat >"$TMP/bin/herdr" <<'EOF'
 #!/usr/bin/env bash
 [ "$*" = 'agent get test-pane' ] || exit 1
 [ -z "${FAKE_NO_SESSION:-}" ] || { echo '{}'; exit 0; }
-echo '{"result":{"agent":{"agent_session":{"value":"worker-session"}}}}'
+[ ! -f "$TMP/herdr-agent.json" ] || { cat "$TMP/herdr-agent.json"; exit 0; }
+echo '{"result":{"agent":{"agent":"codex","agent_session":{"value":"worker-session"}}}}'
 EOF
   chmod +x "$TMP/bin/herdr"
   export PATH="$TMP/bin:$PATH" ORCH_CODEX_WORKER_MODEL=gpt-test ORCH_CLAUDE_TIERS=haiku,sonnet,opus
@@ -58,6 +59,15 @@ commit() {
   git -C "$REPO" commit -qm "$1"
 }
 
+base_opts_out() {
+  git -C "$REPO" switch -q main
+  printf '[review]\nfinalize_commands = []\n' >"$REPO/.orchestration.toml"
+  commit base-opt-out
+  BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
+  printf %s "$BASE_SHA" >"$TMP/pr_base_sha"
+  git -C "$REPO" switch -q feature
+}
+
 # stub_gh: a gh for acme/app#7 that serves $TMP/comments.json when present and saves a posted comment.
 stub_gh() {
   cat >"$TMP/bin/gh" <<'EOF'
@@ -66,10 +76,32 @@ printf '%s\n' "$*" >>"$TMP/gh.calls"
 [ -z "${GH_DOWN:-}" ] || { echo "gh down" >&2; exit 1; }
 case "$*" in
   'api repos/acme/app/pulls/7') printf '{"title":"Add alpha","body":"%s","user":{"login":"author"},"base":{"ref":"%s","sha":"%s"},"head":{"sha":"%s"}}\n' "$(cat "$TMP/pr_body" 2>/dev/null || echo 'Adds alpha and its test.')" "$(cat "$TMP/pr_base" 2>/dev/null || echo main)" "$(cat "$TMP/pr_base_sha")" "$(cat "$TMP/pr_head" 2>/dev/null)" ;;
+  "api repos/acme/app/git/trees/$(cat "$TMP/pr_base_sha")") echo '{"tree":[]}' ;;
+  "api repos/acme/app/compare/$(cat "$TMP/pr_base_sha")...$(cat "$TMP/pr_head")?per_page=1")
+    if [ "${SLOW_COMPARE:-}" ]; then exec sleep 6; fi
+    printf '{"merge_base_commit":{"sha":"%s"}}\n' "$(cat "$TMP/pr_base_sha")" ;;
   'api user') echo '{"login":"me"}' ;;
   'api --paginate --slurp repos/acme/app/issues/7/comments') cat "$TMP/comments.json" 2>/dev/null || echo '[[]]' ;;
   'api --paginate --slurp repos/acme/app/pulls/7/comments') echo '[[]]' ;;
   'api --paginate --slurp repos/acme/app/pulls/7/reviews') cat "$TMP/reviews.json" 2>/dev/null || echo '[[]]' ;;
+  'pr view --json '*)
+    python3 - <<'PY'
+import json, os
+from pathlib import Path
+root = Path(os.environ["TMP"])
+comment = json.loads((root / "posted.json").read_text())["body"]
+print(json.dumps({
+    "url": "https://github.com/acme/app/pull/7",
+    "headRefOid": (root / "pr_head").read_text(),
+    "baseRefOid": (root / "pr_base_sha").read_text(),
+    "baseRefName": "main",
+    "author": {"login": "author"},
+    "reviews": [],
+    "comments": [{"author": {"login": "author"}, "body": comment,
+                  "url": "https://github.com/acme/app/pull/7#issuecomment-1"}],
+}))
+PY
+    ;;
   'api -X POST repos/acme/app/issues/7/comments --input -')
     cat >"$TMP/posted.json"
     [ -z "${COMMENT_POST_FAIL:-}" ] || { echo "comment transport failed" >&2; exit 1; }
@@ -77,7 +109,17 @@ case "$*" in
   'api -X POST repos/acme/app/pulls/7/reviews --input -')
     cat >"$TMP/review.json"
     [ -z "${REVIEW_POST_FAIL:-}" ] || { echo "transport outcome unknown" >&2; exit 1; }
-    echo '{"html_url":"https://github.com/acme/app/pull/7#pullrequestreview-1"}' ;;
+    if [ -n "${REVIEW_SELF_APPROVE:-}" ] && grep -q '"event": "APPROVE"' "$TMP/review.json"; then
+      echo '{"message":"Unprocessable Entity","errors":["Review Can not approve your own pull request"],"status":"422"}'
+      echo 'gh: Unprocessable Entity (HTTP 422)' >&2
+      exit 1
+    fi
+    if [ -n "${REVIEW_OTHER_422:-}" ]; then
+      echo '{"message":"Unprocessable Entity","errors":[{"message":"Review body is required"}],"status":"422"}'
+      echo 'gh: Unprocessable Entity (HTTP 422)' >&2
+      exit 1
+    fi
+    echo '{"html_url":"https://github.com/acme/app/pull/7#pullrequestreview-1","node_id":"PRR_fixture"}' ;;
   *) echo "gh stub: unexpected $*" >&2; exit 1 ;;
 esac
 EOF
@@ -259,7 +301,7 @@ r=json.load(open(p)); r["validator_ids"]=["forged"]
 open(p,"w").write(json.dumps(r))' "$TMP/record.json"
   run --separate-stderr "$ROOT/orch-sweep-record" check --record "$TMP/record.json" --head "$HEAD_SHA" --exact --session worker-session
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *'validator forged is no supported Claude or Codex'* ]]
+  [[ "$stderr" == *'validator forged is no supported Claude or Codex subagent transcript of session'* ]]
 }
 
 @test "codex agents run in a read-only sandbox with the schema" {
@@ -352,13 +394,57 @@ for line in open(sys.argv[1]):
   [ ! -e "$TMP/agent.calls" ]
 }
 
-@test "more than 25 slices stops before any agent starts" {
+@test "more than 25 slices stops before any agent starts by default" {
   for n in $(seq 1 26); do write "d$n/x.py" 5; done
   commit wide
   HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
   run_sweep --no-comment
   [ "$status" -eq 3 ]
-  [[ "$stderr" == "ERROR: "*"slices; the limit is 25"* ]]
+  [[ "$stderr" == "ERROR: 28 slices; the limit is 25; split the PR or set --max-slices (at most 50)" ]]
+  [ ! -e "$TMP/agent.calls" ]
+}
+
+@test "--max-slices 26 runs a 26-slice plan, and its record passes the gate" {
+  for n in $(seq 1 24); do write "d$n/x.py" 5; done
+  commit wide
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  run_sweep --max-slices 26
+  [ "$status" -eq 0 ]
+  [ "$(field 'r["slices"]')" = 26 ]
+  as_comment
+  gate
+  [ "$status" -eq 0 ]
+}
+
+@test "--max-slices 50 runs a 50-slice plan" {
+  for n in $(seq 1 48); do write "d$n/x.py" 1; done
+  commit wide
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  run_sweep --no-comment --max-slices 50 --concurrency 8
+  [ "$status" -eq 0 ]
+  [ "$(field 'r["slices"]')" = 50 ]
+}
+
+@test "a 51-slice plan with --max-slices 50 stops before any agent starts" {
+  for n in $(seq 1 49); do write "d$n/x.py" 1; done
+  commit wide
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  run_sweep --no-comment --max-slices 50
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == "ERROR: 51 slices; the limit is 50; "* ]]
+  [ ! -e "$TMP/agent.calls" ]
+}
+
+@test "--max-slices outside 1 to 50 is a usage error" {
+  for n in 0 51; do
+    run_sweep --no-comment --max-slices "$n"
+    [ "$status" -eq 1 ]
+    [ "$stderr" = "ERROR: --max-slices must be from 1 to 50" ]
+  done
+  run_sweep --no-comment --max-slices 2.5
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"--max-slices"*"invalid int value"* ]]
   [ ! -e "$TMP/agent.calls" ]
 }
 
@@ -455,7 +541,7 @@ assert json.loads(block) == record
 assert "```json" not in body
 assert body.rstrip().endswith("*(Generated using Codex)*"), body
 assert "**Kept**" in body and "| fix |" in body
-assert "**Dropped**" not in body' "$TMP/posted.json" "$TMP/record.json" "$HEAD_SHA"
+assert "<details>" not in body' "$TMP/posted.json" "$TMP/record.json" "$HEAD_SHA"
   [ -f "$XDG_CACHE_HOME/review-prs/sweeps/acme/app/7/$HEAD_SHA.json" ]
 }
 
@@ -472,6 +558,126 @@ block = re.search(r"<!-- orch-sweep-record\n(.*?)\n-->", body, re.S).group(1)
 assert "-->" not in block and "--!>" not in block
 assert json.loads(block) == record
 assert json.loads(block)["items"][0]["summary"] == "finding --> --!> stays intact"' "$ROOT/lib" "$TMP/record.json"
+}
+
+@test "a record too big for a plain comment is posted compressed and the gate reads it back" {
+  FAKE_FINDINGS=1 run_sweep
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,os,sys
+sys.path.insert(0, sys.argv[1])
+import sweep_record, sweep_run
+posted = os.path.join(sys.argv[2], "posted.json")
+record = sweep_record.comment_record(json.load(open(posted))["body"])
+for item in record["items"]:
+    item.update({"class": "nit", "reason": "long -- reason " * 5000})
+record["open_fix"] = 0
+body = sweep_run.fitting_body(record)
+assert len(body) <= sweep_run.COMMENT_LIMIT and "<!-- orch-sweep-record-z\n" in body, len(body)
+assert "<!-- orch-sweep-record\n" not in body and "Tables left out" in body, body
+assert sweep_record.comment_record(body) == record
+assert sweep_run.sweep_outcomes(body) is not None
+json.dump({"body": body}, open(posted, "w"))' "$ROOT/lib" "$TMP"
+  as_comment
+  gate
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"RECORD_COMMENT 1"* ]]
+}
+
+@test "a corrupt, truncated or oversized compressed record yields no record" {
+  PATH="/opt/homebrew/bin:$PATH" python3 -c 'import base64,json,sys,zlib
+sys.path.insert(0, sys.argv[1])
+import sweep_record
+def read(packed):
+    return sweep_record.comment_record(f"<!-- orch-sweep v1 -->\n<!-- orch-sweep-record-z\n{packed}\n-->")
+def pack(data):
+    return base64.b64encode(data).decode()
+record = {"tool": "orch-sweep"}
+payload = json.dumps(record).encode()
+stream = zlib.compress(payload, 9)
+assert read(pack(stream)) == record
+fill = sweep_record.RECORD_LIMIT - len(payload)
+assert read(pack(zlib.compress(payload + b" " * fill))) == record
+for bad in ("not base64!", pack(payload), pack(stream[:-4]), pack(stream + b"x"), pack(zlib.compress(b"\xff")), pack(zlib.compress(b"[" * 100000)), pack(zlib.compress(payload + b" " * (fill + 1)))):
+    assert read(bad) is None, bad[:80]' "$ROOT/lib"
+}
+
+@test "no compressed record is posted that readers would reject as too large" {
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys
+sys.path.insert(0, sys.argv[1])
+import sweep_record, sweep_run
+record = json.load(open(sys.argv[2]))
+record["items"][0]["reason"] = "long " * 20000
+size = len(json.dumps(record, separators=(",", ":")))
+sweep_record.RECORD_LIMIT = size
+assert sweep_record.comment_record(sweep_run.fitting_body(record)) == record
+sweep_record.RECORD_LIMIT = size - 1
+try:
+    sweep_run.fitting_body(record)
+except sweep_run.Failure as failure:
+    assert f"needs {size} bytes" in str(failure), failure
+else:
+    raise AssertionError("posted an unreadable record")' "$ROOT/lib" "$TMP/record.json"
+}
+
+@test "the sweep history reads only the latest sweep comments, oldest first" {
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys
+sys.path.insert(0, sys.argv[1])
+import sweep_run
+record = json.load(open(sys.argv[2]))
+def sweep(n):
+    item = dict(record["items"][0], summary=f"outcome-{n}")
+    body = sweep_run.comment_body(dict(record, items=[item], dropped=[]))
+    return {"body": body, "author_association": "OWNER", "user": {"login": "me"}}
+others = [{"body": f"plain-{n}", "user": {"login": "x"}} for n in (1, 2)]
+sweep_run.HISTORY_SWEEPS = 2
+text = sweep_run.context({"title": "t", "body": ""}, [others[0], sweep(1), sweep(2), others[1], sweep(3)], [], [])
+assert "outcome-1" not in text and "orch-sweep" not in text, text
+assert text.index("outcome-2") < text.index("outcome-3"), text
+assert text.index("plain-1") < text.index("plain-2"), text' "$ROOT/lib" "$TMP/record.json"
+}
+
+@test "malformed sweep comments stay ordinary comments and leave the sweep history window alone" {
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys
+sys.path.insert(0, sys.argv[1])
+import sweep_run
+record = json.load(open(sys.argv[2]))
+def sweep(n):
+    item = dict(record["items"][0], summary=f"outcome-{n}")
+    body = sweep_run.comment_body(dict(record, items=[item], dropped=[]))
+    return {"body": body, "author_association": "OWNER", "user": {"login": "me"}}
+def broken(n):
+    return dict(sweep(0), body=f"{sweep_run.MARKER}\nbroken-{n}")
+sweep_run.HISTORY_SWEEPS = 2
+text = sweep_run.context({"title": "t", "body": ""}, [broken(1), sweep(1), sweep(2), broken(2), broken(3)], [], [])
+assert "outcome-1" in text and "outcome-2" in text, text
+assert all(f"broken-{n}" in text for n in (1, 2, 3)), text' "$ROOT/lib" "$TMP/record.json"
+}
+
+@test "compressed sweep records share one byte budget in the sweep history" {
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys
+sys.path.insert(0, sys.argv[1])
+import sweep_record, sweep_run
+record = json.load(open(sys.argv[2]))
+def sweep(n, pad):
+    item = dict(record["items"][0], summary=f"outcome-{n}", reason="x" * pad)
+    body = sweep_run.comment_body(dict(record, items=[item], dropped=[]), (), None, True)
+    return {"body": body, "author_association": "OWNER", "user": {"login": "me"}}
+big = sweep_record.RECORD_LIMIT - 10000
+comments = [sweep(1, 10), sweep(2, big), sweep(3, big), sweep(4, big)]
+assert all(len(c["body"]) < sweep_run.COMMENT_LIMIT for c in comments)
+assert all(sweep_record.comment_record(c["body"]) for c in comments)
+text = sweep_run.context({"title": "t", "body": ""}, comments, [], [])
+assert "outcome-4" in text and "outcome-3" in text, text[:2000]
+assert "outcome-2" not in text and "outcome-1" not in text, text[:2000]
+assert "orch-sweep" not in text, text[:2000]' "$ROOT/lib" "$TMP/record.json"
 }
 
 @test "both record readers accept visible legacy and hidden comment records" {
@@ -586,6 +792,7 @@ sys.exit(sweep_run.main(["orch-sweep", *sys.argv[2:]]))' "$ROOT/lib" run --pr "$
   done
 }
 
+# bats test_tags=macos
 @test "a stopped run stops agents that ignore SIGTERM within the heavy-slot grace" {
   cd "$REPO"
   FAKE_IGNORE_TERM=1 FAKE_SLEEP=60 "$ROOT/orch-sweep" run --pr "$PR" --head "$HEAD_SHA" --base-ref main --no-comment >/dev/null 2>&1 &
@@ -627,8 +834,54 @@ for argv in codex:
   [ "$status" -eq 0 ]
   python3 -c 'import json,sys
 body = json.load(open(sys.argv[1]))["body"]
-assert "**Dropped**" in body and "**Kept**" not in body, body
+assert "<summary>Dropped (4)</summary>" in body and "**Kept**" not in body, body
 assert body.count("| FALSE |") == 4, body' "$TMP/posted.json"
+}
+
+@test "the comment folds the dropped table and leaves the kept table open" {
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,re,sys
+sys.path.insert(0, sys.argv[1])
+import sweep_run
+record = json.load(open(sys.argv[2]))
+record["dropped"] = [dict(record["items"].pop(), verdict="FALSE")]
+body = sweep_run.comment_body(record)
+folded = re.findall(r"<details><summary>Dropped \(1\)</summary>\n\n(\|.*?\|)\n\n</details>\n", body, re.S)
+assert len(folded) == 1 and "| FALSE |" in folded[0], body
+assert body.index("**Kept**") < body.index("<details>"), body
+assert body.count("<details>") == body.count("</details>") == 1, body
+sweep_run.COMMENT_LIMIT = len(body) - 1
+compact = sweep_run.fitting_body(record)
+assert "</details>" in compact and len(compact) <= sweep_run.COMMENT_LIMIT, compact
+assert "<!-- orch-sweep-record\n" in compact, compact
+sweep_run.COMMENT_LIMIT = len(sweep_run.comment_body(record, indent=None, compressed=True)) - 1
+cut = sweep_run.fitting_body(record)
+assert "<!-- orch-sweep-record-z\n" in cut, cut
+assert "**Kept**" in cut and "details>" not in cut and "<summary>" not in cut, cut
+assert "Tables left out" in cut, cut' "$ROOT/lib" "$TMP/record.json"
+}
+
+@test "finding text with HTML stays text in its cell and keeps the fold intact" {
+  FAKE_FINDINGS=1 FAKE_VERDICT=FALSE run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys
+sys.path.insert(0, sys.argv[1])
+import sweep_run
+record = json.load(open(sys.argv[2]))
+record["dropped"] = record["dropped"][:1]
+hostile = ["stray </details>", "&lt; `<b> & </details>`", "\\\\`x`</details>`", "[a](`)</details>`", "\\<i> \\| a|b <!--"]
+record["dropped"][0].update(file="a`<|.py", line=3, summary=" ".join(hostile), reason="first\rsecond\n`__init__` `` a`b ``")
+visible = sweep_run.comment_body(record).split("<!-- orch-sweep-record")[0]
+table, end, after = visible.partition("|\n\n</details>\n")
+assert end and "details>" not in after, visible
+row = table.splitlines()[-1]
+assert "<" not in row.replace("<code>", "").replace("</code>", ""), row
+assert row.startswith("| " + record["dropped"][0]["id"] + " ") and row.count(" | ") == 6, row
+assert "| <code>a&#96;&#60;&#124;&#46;py&#58;3</code> |" in row, row
+assert "| stray &lt;/details> &amp;lt; <code>&#60;b&#62; &#38; &#60;&#47;details&#62;</code> " in row, row
+assert "&#92;&lt;i> &#92;\\| a\\|b &lt;!--" in row and row.endswith("| first second <code>&#95;&#95;init&#95;&#95;</code> <code>a&#96;b</code> "), row
+assert visible.count("\n</details>\n") == 1, visible' "$ROOT/lib" "$TMP/record.json"
 }
 
 @test "a record path inside the checkout stops before any agent starts" {
@@ -651,6 +904,7 @@ assert body.count("| FALSE |") == 4, body' "$TMP/posted.json"
   [ "$status" -eq 0 ]
 }
 
+# bats test_tags=macos
 @test "a timed-out agent's whole process group is stopped" {
   FAKE_CHILD=pr-text FAKE_HANG=pr-text run_sweep --no-comment --agent-timeout 2
   [ "$status" -eq 4 ]
@@ -697,6 +951,7 @@ json.dump([[{"user": {"login": "someone"}, "author_association": "MEMBER", "body
   grep -q "MALFORMED-MARK-1" "$TMP"/prompts/validator.*
 }
 
+# bats test_tags=macos
 @test "an agent's background child is stopped when the agent succeeds" {
   FAKE_CHILD=pr-text run_sweep --no-comment
   [ "$status" -eq 0 ]
@@ -741,6 +996,7 @@ except sweep_run.Failure as error:
   [ "$output" = "gh api x timed out after 2s" ]
 }
 
+# bats test_tags=macos
 @test "a gh whose child keeps its output open times out and the child is stopped" {
   printf '#!/usr/bin/env bash\nsleep 1000 &\necho $! >"%s/gh-child.pid"\nsleep 1000\n' "$TMP" >"$TMP/bin/gh"
   run --separate-stderr python3 -c 'import signal, sys
@@ -977,15 +1233,16 @@ json.dump([big], open(sys.argv[1], "w"))' "$TMP/comments.json"
 @test "a large sweep still posts one comment under the size limit that carries the whole record" {
   FAKE_FINDINGS=25 FAKE_PAD=300 run_sweep
   [ "$status" -eq 0 ]
-  python3 -c 'import json,re,sys
+  python3 -c 'import json,sys
+sys.path.insert(0, sys.argv[3])
+import sweep_record
 body = json.load(open(sys.argv[1]))["body"]
 assert len(body) <= 65536, len(body)
-block = re.search(r"<!-- orch-sweep-record\n(.*?)\n-->", body, re.S).group(1)
-assert json.loads(block) == json.load(open(sys.argv[2]))' "$TMP/posted.json" "$TMP/record.json"
+assert sweep_record.comment_record(body) == json.load(open(sys.argv[2]))' "$TMP/posted.json" "$TMP/record.json" "$ROOT/lib"
 }
 
 @test "a record too large for one comment fails before posting and keeps the record" {
-  FAKE_FINDINGS=40 FAKE_PAD=1500 run_sweep
+  FAKE_FINDINGS=40 FAKE_NOISE=750 run_sweep
   [ "$status" -eq 5 ]
   [[ "$stderr" == "ERROR: the sweep comment needs"*"characters; GitHub allows 65536"* ]]
   [ ! -e "$TMP/posted.json" ]
@@ -1060,6 +1317,49 @@ json.dump(r,open(sys.argv[1],"w"))' "$TMP/record.json" "$mutation" "$runtime"
   [ ! -e "$TMP/agent.calls" ]
   FAKE_NO_SESSION=1 run_sweep --no-comment --no-transcripts
   [ "$status" -eq 0 ]
+}
+
+@test "a Gemini pane without a Herdr session can attest a Claude sweep" {
+  local session
+  session=$(python3 -c 'import hashlib,sys; print("agy-pane-" + hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$HERDR_PANE_ID")
+  printf '{"result":{"agent":{"agent":"agy","pane_id":"%s"}}}\n' "$HERDR_PANE_ID" >"$TMP/herdr-agent.json"
+
+  FAKE_FINDINGS=1 FAKE_PERSIST=1 run_sweep --runtime claude --no-comment
+  [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
+  [ "$(field 'r["runtime"]')" = claude ]
+  run --separate-stderr "$ROOT/orch-sweep-record" check --record "$TMP/record.json" --head "$HEAD_SHA" --exact --session "$session"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
+}
+
+@test "ORCH_HERDR_SESSION_TIMEOUT_S is how long the herdr session lookup may take" {
+  cat >"$TMP/bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = 'agent get test-pane' ] || exit 1
+sleep 2
+echo '{"result":{"agent":{"agent_session":{"value":"worker-session"}}}}'
+EOF
+  chmod +x "$TMP/bin/herdr"
+  ORCH_HERDR_SESSION_TIMEOUT_S=1 run_sweep --no-comment
+  [ "$status" -eq 1 ] || { printf 'status=%s\n%s\n' "$status" "$stderr"; return 1; }
+  [[ "$stderr" == *'timed out after 1 second'* ]] || { printf '%s\n' "$stderr"; return 1; }
+  [ ! -e "$TMP/agent.calls" ]
+  ORCH_HERDR_SESSION_TIMEOUT_S=120 run_sweep --no-comment
+  [ "$status" -eq 0 ] || { printf 'status=%s\n%s\n' "$status" "$stderr"; return 1; }
+}
+
+@test "a bad ORCH_HERDR_SESSION_TIMEOUT_S stops the run even without transcripts" {
+  ORCH_HERDR_SESSION_TIMEOUT_S=0 run_sweep --no-comment --no-transcripts
+  [ "$status" -eq 1 ] || { printf 'status=%s\n%s\n' "$status" "$stderr"; return 1; }
+  [[ "$stderr" == *'ORCH_HERDR_SESSION_TIMEOUT_S must be a positive integer'* ]] || { printf '%s\n' "$stderr"; return 1; }
+  [ ! -e "$TMP/agent.calls" ]
+  ORCH_HERDR_SESSION_TIMEOUT_S=abc run_sweep --no-comment --no-transcripts
+  [ "$status" -eq 1 ] || { printf 'status=%s\n%s\n' "$status" "$stderr"; return 1; }
+  [[ "$stderr" == *'ORCH_HERDR_SESSION_TIMEOUT_S must be a positive integer'* ]] || { printf '%s\n' "$stderr"; return 1; }
+  [ ! -e "$TMP/agent.calls" ]
+  ORCH_HERDR_SESSION_TIMEOUT_S=2147484 run_sweep --no-comment --no-transcripts
+  [ "$status" -eq 1 ] || { printf 'status=%s\n%s\n' "$status" "$stderr"; return 1; }
+  [[ "$stderr" == *'ORCH_HERDR_SESSION_TIMEOUT_S must be a positive integer of at most 86400'* ]] || { printf '%s\n' "$stderr"; return 1; }
+  [ ! -e "$TMP/agent.calls" ]
 }
 
 @test "validator reasons survive the record comment and bounded outcome history" {
@@ -1175,7 +1475,7 @@ root=pathlib.Path(sys.argv[1]);installer=(root/"docs/installer.md").read_text()
 assert "| `orch-sweep` |" in installer and "sweep-script.md" in installer
 row=next(l for l in installer.splitlines() if l.startswith("| `orch-sweep-record` |"));assert "--exact" in row
 workers=(root/"docs/workers.md").read_text();assert "`orch-sweep`" in workers and "sweep-script.md" in workers
-gate=next(l for l in (root/"skills/architect/SKILL.md").read_text().splitlines() if l.startswith("9. **The repo"))
+gate=next(l for l in (root/"skills/architect/references/acceptance-gate.md").read_text().splitlines() if l.startswith("Item 9. **Finalize commands"))
 assert "script records are checked in full" in gate.lower()
 assert "`/pr-defend` ran on the current head" in (root/"skills/architect/SKILL.md").read_text()' "$ROOT"
   [ "$status" -eq 0 ]
@@ -1225,6 +1525,89 @@ assert "No plan or ticket excuses" in sweep and "This skips the footprint" in sw
 assert "**Report only.**" in pr and "**Evidence.**" in pr
 classes=(root/"skills/review-prs/references/finding-classes.txt").read_text().strip()
 assert classes in validator and "redundant but not misleading" in classes' "$ROOT" "$TMP/prompts"
+}
+
+@test "big_repo adds the directory-scoped rg search rule to every agent prompt and omits it otherwise" {
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" not in text, path.name
+        assert "git cat-file" not in text, path.name
+PYTEST
+
+  rm -rf "$TMP/prompts"
+  printf '[guard]\nbig_repo = true\n' >"$REPO/.orchestration.toml"
+  commit big-repo
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" in text, path.name
+        assert "`rg` scoped to the directories the diff touches" in text, path.name
+        assert "`git grep`" in text, path.name
+        assert "`git cat-file`" in text, path.name
+        assert "--batch-all-objects" in text, path.name
+        assert "`git show <ref>:<path>`" in text, path.name
+PYTEST
+
+  rm -rf "$TMP/prompts"
+  ORCH_BIG_REPO=0 FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        assert "Big repo search" not in path.read_text(), path.name
+PYTEST
+}
+
+@test "big_repo from the main checkout personal settings applies inside a detached worktree" {
+  printf '[guard]\nbig_repo = true\n' >"$REPO/.orchestration.local.toml"
+  printf '.orchestration.local.toml\n' >>"$REPO/.git/info/exclude"
+  git -C "$REPO" worktree add -q --detach "$TMP/wt" "$HEAD_SHA"
+  cd "$TMP/wt"
+  FAKE_FINDINGS=1 run --separate-stderr "$ROOT/orch-sweep" run --pr "$PR" --head "$HEAD_SHA" --base-ref main --record "$TMP/record.json" --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" in text, path.name
+        assert "`rg` scoped to the directories the diff touches" in text, path.name
+PYTEST
+}
+
+@test "invalid repo settings stop the sweep before starting any agent" {
+  printf '[guard]\nbig_repo = "yes"\n' >"$REPO/.orchestration.toml"
+  commit bad-repo-config
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  run_sweep --no-comment
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"ERROR: settings:"*"guard.big_repo"* ]]
+  [ ! -e "$TMP/agent.calls" ]
 }
 
 @test "a signal during GitHub spawn registration stops the newly created child" {
@@ -1557,10 +1940,15 @@ for fault in ("timeout", "oserror", "nonzero"):
   [ -s "$TMP/review.json" ]
 }
 
-@test "the finalize opt-out permits posting without a sweep" {
-  ORCH_REVIEW_FINALIZE_COMMANDS='' review APPROVE
-  [ "$status" -eq 0 ]
-  [ -s "$TMP/review.json" ]
+@test "the committed base requires a sweep for both review entry points despite a global opt-out" {
+  export ORCH_REVIEW_FINALIZE_COMMANDS=''
+  gate
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *'no full orch-sweep comment'* ]]
+  review APPROVE
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *'no full orch-sweep comment'* ]]
+  [ ! -e "$TMP/review.json" ]
 }
 
 @test "review body disputes need a reason and the exact sweep comment" {
@@ -1620,6 +2008,65 @@ for fault in ("timeout", "oserror", "nonzero"):
   [ ! -e "$TMP/review.json" ]
 }
 
+@test "acceptance gate reuses a published sweep for the live head and base outside its checkout" {
+  run_sweep
+  [ "$status" -eq 0 ]
+  cd "$TMP" || return 1
+  run "$ROOT/orch-gate" check "$PR"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'PASS finalize sweep'* ]]
+  HEAD_SHA="$BASE_SHA"
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  run "$ROOT/orch-gate" check "$PR"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'FAIL finalize sweep'* ]]
+}
+
+@test "slow sweep comparison respects the write deadline" {
+  run_sweep
+  [ "$status" -eq 0 ]
+  cd "$TMP" || return 1
+  GITHUB_POLL_STATE_DIR="$TMP/write-poll" SLOW_COMPARE=1 python3 - "$ROOT/github-write" "$PR" <<'PY'
+import subprocess
+import sys
+
+writer, pr = sys.argv[1:]
+result = subprocess.run(
+    [writer, "--timeout", "3", "pr", "ready", pr],
+    capture_output=True, text=True, timeout=5,
+)
+assert result.returncode == 1, result
+assert "FAIL finalize sweep - gh api repos/acme/app/compare/" in result.stderr, result
+PY
+  run grep -q '^pr ready' "$TMP/gh.calls"
+  [ "$status" -eq 1 ]
+}
+
+@test "post-review records a confirmed self-approval as a head-pinned COMMENT" {
+  base_opts_out
+  REVIEW_SELF_APPROVE=1 review APPROVE
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^api -X POST .*reviews ' "$TMP/gh.calls")" -eq 2 ]
+  record="$HOME/.claude/coordinator/gates/acme/app/7/$HEAD_SHA/reviews/PRR_fixture.json"
+  run python3 - "$TMP/review.json" "$record" "$HEAD_SHA" <<'PY'
+import json, sys
+review, record = [json.load(open(path)) for path in sys.argv[1:3]]
+assert review["event"] == "COMMENT"
+assert review["commit_id"] == sys.argv[3]
+assert review["body"].startswith("Verdict: APPROVE\n\n")
+assert record == dict(session="worker-session", kind="codex", head=sys.argv[3],
+                      event="COMMENTED")
+PY
+  [ "$status" -eq 0 ]
+}
+
+@test "post-review does not replay an unrelated validation failure" {
+  base_opts_out
+  REVIEW_OTHER_422=1 review APPROVE
+  [ "$status" -eq 2 ]
+  [ "$(grep -c '^api -X POST .*reviews ' "$TMP/gh.calls")" -eq 1 ]
+}
+
 @test "disputes follow visible Markdown rather than examples or comments" {
   run python3 - "$ROOT/lib" <<'PYTEST'
 import sys
@@ -1652,12 +2099,10 @@ PYTEST
 }
 
 @test "a base opt-out survives its removal from the PR checkout" {
-  git -C "$REPO" switch -q main
-  printf '[review]\nfinalize_commands = []\n' >"$REPO/.orchestration.toml"
-  commit base-opt-out
-  BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
-  printf %s "$BASE_SHA" >"$TMP/pr_base_sha"
-  git -C "$REPO" switch -q feature
+  base_opts_out
+  gate
+  [ "$status" -eq 0 ]
+  [[ "$output" == *SWEEP_DISABLED* ]]
   review APPROVE
   [ "$status" -eq 0 ]
   [ -s "$TMP/review.json" ]
@@ -1725,6 +2170,22 @@ PYTEST
   done
 }
 
+@test "a refusal names the undisputed fixes and a pasted ERROR line does not hide the retry's disputes" {
+  FAKE_PR_FINDINGS=1 run_sweep
+  as_comment author
+  edit_comments 'r["items"].append(dict(r["items"][0], id="F8")); r["items"].append(dict(r["items"][0], id="F9", **{"class": "nit"})); r["open_fix"] = 2; r["findings"] += 2; r["verdicts"][r["items"][0]["verdict"]] += 2'
+  review APPROVE '{"body":"The earlier finding is corrected. No new findings.\n\n*(Generated using Codex)*"}'
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"disputes parsed: 0; undisputed: 1/F1, 1/F8" ]]
+  review APPROVE '{"body":"Sweep dispute 1/F8: the PR body now states the condition."}'
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"disputes parsed: 1; undisputed: 1/F1" ]]
+  [ ! -e "$TMP/review.json" ]
+  review APPROVE '{"body":"ERROR: APPROVE refused: the full sweep has 2 open fix findings; disputes parsed: 0\n\nSweep dispute 1/F1: The cited sentence is unchanged from the merge base.\nSweep dispute 1/F8: The PR body now states the condition.\n\n*(Generated using Codex)*"}'
+  [ "$status" -eq 0 ]
+  [ -s "$TMP/review.json" ]
+}
+
 @test "the gate reports the exact reused comment id" {
   FAKE_PR_FINDINGS=1 run_sweep
   as_comment author
@@ -1771,13 +2232,13 @@ PYTEST
 }
 
 
-@test "the gate refuses more than 25 slices" {
+@test "the gate refuses more than 50 slices" {
   run_sweep
   as_comment
-  edit_comments 'r["plan"] = [{"name": f"s{n}", "lines": 1, "files": [{"path": f"d{n}/x.py", "old": None, "lines": 1}]} for n in range(26)]; r["slices"], r["sweep_agents"] = 26, 53; r["sweep_agent_ids"] = [f"a{n}" for n in range(53)]'
+  edit_comments 'r["plan"] = [{"name": f"s{n}", "lines": 1, "files": [{"path": f"d{n}/x.py", "old": None, "lines": 1}]} for n in range(51)]; r["slices"], r["sweep_agents"] = 51, 103; r["sweep_agent_ids"] = [f"a{n}" for n in range(103)]'
   gate
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"26 slices pass the limit of 25" ]]
+  [[ "$stderr" == *"51 slices pass the limit of 50" ]]
 }
 
 
@@ -1828,4 +2289,29 @@ deviation["deviation"] = {"what":"slices-over-25", "reason":"approved", "sha256"
 assert script_problem(deviation), "deviation accepted"
 PYTEST
   [ "$status" -eq 0 ]
+}
+
+@test "with codex off in providers.enabled and no --runtime the sweep runs on claude" {
+  ORCH_PROVIDERS=claude,pi run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  [ "$(field 'r["runtime"]')" = claude ]
+  [ "$(field 'r["model"]')" = sonnet ]
+}
+
+@test "with codex enabled and no --runtime the sweep still runs on codex" {
+  ORCH_PROVIDERS=claude,codex run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  [ "$(field 'r["runtime"]')" = codex ]
+}
+
+@test "an explicit --runtime codex without codex on PATH names the claude runtime" {
+  rm "$TMP/bin/codex"
+  mkdir "$TMP/tools"
+  ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$TMP/tools/python3"
+  ln -s "$(command -v git)" "$TMP/tools/git"
+  PATH="$TMP/bin:$TMP/tools:/usr/bin:/bin"
+  run ! command -v codex
+  run_sweep --no-comment --runtime codex
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *'codex is not on PATH; use --runtime claude'* ]]
 }

@@ -2,6 +2,7 @@
 """Checks the record /finalize-sweep writes at the end of its validate step."""
 
 import argparse
+import base64
 import glob
 import hashlib
 import json
@@ -11,7 +12,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import orch_settings
+
+from coordinator.watchers import agy_conversation
 
 SHA = re.compile(r"[0-9a-f]{40}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]+")
@@ -34,6 +43,8 @@ VERDICTS = (
 KEEP = ("CONFIRMED_NEW", "CONFIRMED_REGRESSED", "DISPUTED_DROP")
 FINDING_KEYS = ("file", "line", "category", "summary")
 SLICE_LINES = 400
+MAX_SLICES = 50
+RECORD_LIMIT = 4 * 1024 * 1024
 SCRIPT_FIELDS = (
     "version",
     "run_nonce",
@@ -462,6 +473,15 @@ def codex_session_transcripts(agent_id):
     return matches
 
 
+def agy_session_transcript(agent_id):
+    """The messages of the agy conversation with this id."""
+    return agy_conversation.transcript(agent_id, agy_store())
+
+
+def agy_store():
+    return os.environ.get("AGY_CONVERSATIONS_DIR") or agy_conversation.STORE
+
+
 def message_text(content):
     if isinstance(content, str):
         return content
@@ -616,15 +636,34 @@ def transcript_problem(
         candidates.extend(
             ("Codex", found, False) for found in codex_transcripts(session, agent_id)
         )
+        try:
+            found = agy_session_transcript(agent_id)
+        except ValueError as error:
+            found = None
+            try:
+                database = agy_conversation.database(agent_id, agy_store())
+            except ValueError:
+                database = None
+            if database and database.exists():
+                return f"{path}: {kind} {agent_id} transcript cannot read: {error}"
+        if found:
+            candidates.append(("Agy", found, False))
     if not candidates:
-        return f"{path}: {kind} {agent_id} is no supported Claude or Codex subagent transcript of session {session}; Pi and Cursor validators are unsupported"
+        families = "Claude or Codex subagent transcript"
+        if record is None:
+            families += " or agy conversation"
+        return f"{path}: {kind} {agent_id} is no supported {families} of session {session}; Pi and Cursor validators are unsupported"
     committed = git("show", "-s", "--format=%ct", swept)
     if committed is None:
         return f"{path}: git cannot read the commit time of {swept}"
     newest_problem, newest_mtime = None, float("-inf")
     for family, found, persisted in candidates:
         try:
-            mtime = os.path.getmtime(found)
+            mtime = os.path.getmtime(
+                agy_conversation.database(agent_id, agy_store())
+                if family == "Agy"
+                else found
+            )
             if mtime < int(committed):
                 issue = f"{path}: {kind} {agent_id} was written before commit {swept}"
             elif family == "Codex" and not persisted and CODEX_PATH.fullmatch(agent_id):
@@ -647,15 +686,25 @@ def transcript_problem(
                 )
                 issue = f"{path}: {kind} {agent_id}: {reason}" if reason else None
             else:
-                with open(found, encoding="utf-8") as handle:
+                if family == "Agy":
                     first = next(
                         (
-                            json.loads(line).get("message", {}).get("content", "")
-                            for line in handle
-                            if json.loads(line).get("type") == "user"
+                            message["content"]
+                            for message in found
+                            if message["role"] in ("user", "system")
                         ),
                         "",
                     )
+                else:
+                    with open(found, encoding="utf-8") as handle:
+                        first = next(
+                            (
+                                json.loads(line).get("message", {}).get("content", "")
+                                for line in handle
+                                if json.loads(line).get("type") == "user"
+                            ),
+                            "",
+                        )
                 text = (
                     "".join(
                         block.get("text", "")
@@ -665,12 +714,19 @@ def transcript_problem(
                     if isinstance(first, list)
                     else first
                 )
+                required = f"{VALIDATOR_MARKER} and name {swept}"
+                if family == "Agy":
+                    required += f" and the line session: {session}"
                 issue = (
                     None
                     if isinstance(text, str)
                     and VALIDATOR_MARKER in text
                     and swept in text
-                    else f"{path}: {kind} {agent_id} brief must include {VALIDATOR_MARKER} and name {swept}"
+                    and (
+                        family != "Agy"
+                        or re.search(rf"(?m)^session: {re.escape(session)}$", text)
+                    )
+                    else f"{path}: {kind} {agent_id} brief must include {required}"
                 )
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             issue = f"{path}: {kind} {agent_id} transcript cannot read: {error}"
@@ -714,16 +770,32 @@ def gate_since(base, head):
     return None
 
 
+def inflate(packed):
+    """The text of a base64 zlib stream; None unless it is complete and within RECORD_LIMIT bytes."""
+    stream = zlib.decompressobj()
+    data = stream.decompress(base64.b64decode(packed, validate=True), RECORD_LIMIT + 1)
+    if len(data) > RECORD_LIMIT or not stream.eof or stream.unused_data:
+        return None
+    return data.decode()
+
+
 def comment_record(body):
     """The orch-sweep record in a sweep comment, else None."""
     if MARKER not in body:
         return None
     block = re.search(r"<!-- orch-sweep-record\n(.*?)\n-->", body, re.S)
+    packed = None
     if not block:
-        block = re.search(r"```json\n(.*?)\n```", body, re.S)
+        packed = re.search(r"<!-- orch-sweep-record-z\n(.*?)\n-->", body, re.S)
+        if not packed:
+            block = re.search(r"```json\n(.*?)\n```", body, re.S)
     try:
-        record = json.loads(block.group(1)) if block else None
-    except ValueError:
+        if packed:
+            text = inflate(packed.group(1))
+        else:
+            text = block.group(1) if block else None
+        record = None if text is None else json.loads(text)
+    except (ValueError, RecursionError, zlib.error):
         return None
     if not isinstance(record, dict) or record.get("tool") != "orch-sweep":
         return None
@@ -734,13 +806,23 @@ class GateError(Exception):
     """A gate that cannot read GitHub, Git or its settings."""
 
 
-def gh_json(*args):
+def github_timeout(deadline):
+    timeout = (
+        GH_TIMEOUT if deadline is None else min(GH_TIMEOUT, deadline - time.monotonic())
+    )
+    if timeout <= 0:
+        raise GateError("GitHub gate deadline exceeded")
+    return timeout
+
+
+def gh_json(*args, deadline=None):
+    timeout = github_timeout(deadline)
     try:
         done = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT
+            ["gh", *args], capture_output=True, text=True, timeout=timeout
         )
     except subprocess.TimeoutExpired:
-        raise GateError(f"gh {' '.join(args)} timed out after {GH_TIMEOUT}s") from None
+        raise GateError(f"gh {' '.join(args)} timed out after {timeout:.3g}s") from None
     except OSError as error:
         raise GateError(f"cannot run gh: {error}") from error
     if done.returncode:
@@ -762,29 +844,51 @@ def record_problem(record, head):
         return (
             f"the {record.get('kind')} sweep record of {head}: {why.split(': ', 1)[1]}"
         )
-    if record["slices"] > 25:
-        return f"{record['slices']} slices pass the limit of 25"
+    if record["slices"] > MAX_SLICES:
+        return f"{record['slices']} slices pass the limit of {MAX_SLICES}"
     return None
 
 
-def finalize_enabled(repo, base):
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import orch_settings
+def base_settings_text(base, filename):
+    listed = gate_git("ls-tree", "--name-only", base, "--", filename)
+    return gate_git("show", f"{base}:{filename}") if listed.strip() else ""
 
-    if "ORCH_REVIEW_FINALIZE_COMMANDS" in os.environ:
-        return bool(os.environ["ORCH_REVIEW_FINALIZE_COMMANDS"])
+
+def github_settings_text(repo, base, filename, deadline):
+    tree = gh_json("api", f"repos/{repo}/git/trees/{base}", deadline=deadline)["tree"]
+    for entry in tree:
+        if entry["path"] == filename:
+            blob = gh_json(
+                "api", f"repos/{repo}/git/blobs/{entry['sha']}", deadline=deadline
+            )
+            return base64.b64decode(blob["content"]).decode()
+    return ""
+
+
+def committed_settings(repo, base, *, remote=False, deadline=None):
     if not isinstance(base, str) or not SHA.fullmatch(base):
         raise GateError("the PR response has no valid base.sha")
-    listed = gate_git("ls-tree", "--name-only", base, "--", orch_settings.REPO_FILE)
-    text = (
-        gate_git("show", f"{base}:{orch_settings.REPO_FILE}") if listed.strip() else ""
-    )
+    filename = orch_settings.REPO_FILE
+    label = f"{repo}@{base}:{filename}"
     try:
-        return bool(
-            orch_settings.load_remote(repo, base, text)["ORCH_REVIEW_FINALIZE_COMMANDS"]
+        text = (
+            github_settings_text(repo, base, filename, deadline)
+            if remote
+            else base_settings_text(base, filename)
         )
-    except (orch_settings.ConfigError, OSError) as error:
-        raise GateError(f"cannot read finalize settings: {error}") from error
+        return {
+            setting.key: value
+            for setting, value in orch_settings.validate(
+                orch_settings.parse(text, label), label, "repo"
+            ).items()
+        }
+    except (OSError, ValueError) as error:
+        raise GateError(f"cannot read committed settings: {error}") from error
+
+
+def finalize_enabled(config):
+    setting = orch_settings.BY_KEY[orch_settings.FINALIZE_SETTING]
+    return bool(config.get(setting.key, setting.default))
 
 
 def pr_merge_base(base, head):
@@ -798,6 +902,13 @@ def pr_merge_base(base, head):
             f"git cannot find the merge base of live base {base} and {head}"
         )
     return found.strip()
+
+
+def github_merge_base(repo, base, head, *, deadline):
+    comparison = gh_json(
+        "api", f"repos/{repo}/compare/{base}...{head}?per_page=1", deadline=deadline
+    )
+    return comparison["merge_base_commit"]["sha"]
 
 
 def review_disputes(body):
@@ -843,10 +954,64 @@ class OpenFix(str):
     """A valid reusable record whose remaining fixes need reviewer assessment."""
 
 
+def gate_evidence(
+    url,
+    head,
+    base_ref,
+    merge_base,
+    trusted,
+    comments,
+    review_body,
+    record_info=None,
+    *,
+    check_ancestry=False,
+):
+    latest = None
+    for comment in comments:
+        if (comment.get("user") or {}).get("login") not in trusted:
+            continue
+        record = comment_record(comment.get("body") or "")
+        if (
+            record
+            and record.get("pr") == url
+            and record.get("head") == head
+            and record.get("kind") == "full"
+        ):
+            latest = (record, comment.get("id"))
+    if not latest:
+        return f"no full orch-sweep comment by the reviewer or PR author for the exact head {head}"
+    record, cid = latest
+    why = record_problem(record, head)
+    if why:
+        return why
+    if check_ancestry:
+        why = gate_since(record["base"], head)
+        if why:
+            return why
+    merge_base = merge_base()
+    if record["base"] != merge_base:
+        return f"the PR base changed since the full sweep: it swept from {record['base']}, and {base_ref} gives {merge_base}; run orch-sweep run"
+    if record_info is not None:
+        record_info["comment_id"] = cid
+    if record["open_fix"] and callable(review_body):
+        review_body = review_body()
+    disputes = review_disputes(review_body if isinstance(review_body, str) else None)
+    undisputed = [
+        f"{cid}/{item['id']}"
+        for item in record["items"]
+        if item["class"] == "fix" and (cid, item["id"]) not in disputes
+    ]
+    if undisputed:
+        return OpenFix(
+            f"the full sweep of {head} has {len(undisputed)} open fix findings; disputes parsed: {len(disputes)}; undisputed: {', '.join(undisputed)}"
+        )
+    return None
+
+
 def gate(url, head, review_body=None, record_info=None):
     """Why the PR may not be approved, else None; raises GateError on a failed read.
 
-    record_info, when supplied, receives the validated comment id for CLI output.
+    record_info, when supplied, receives the sweep status for CLI output.
     """
     match = GATE_PR_URL.fullmatch(url)
     if not match:
@@ -858,10 +1023,12 @@ def gate(url, head, review_body=None, record_info=None):
     live = (pr.get("head") or {}).get("sha")
     if live != head:
         return f"the PR head is {live}, not {head}"
-    if not finalize_enabled(repo, (pr.get("base") or {}).get("sha")):
+    base = pr.get("base") or {}
+    if not finalize_enabled(committed_settings(repo, base.get("sha"))):
+        if record_info is not None:
+            record_info["disabled"] = True
         return None
-    base_ref = (pr.get("base") or {}).get("ref")
-    merge_base = pr_merge_base((pr.get("base") or {}).get("sha"), head)
+    merge_base = pr_merge_base(base.get("sha"), head)
     me = gh_json("api", "user").get("login")
     trusted = {me, (pr.get("user") or {}).get("login")} - {None}
     if not me:
@@ -869,33 +1036,8 @@ def gate(url, head, review_body=None, record_info=None):
     pages = gh_json(
         "api", "--paginate", "--slurp", f"repos/{repo}/issues/{number}/comments"
     )
-    order = []
-    for comment in (c for page in pages for c in page):
-        if (comment.get("user") or {}).get("login") not in trusted:
-            continue
-        record = comment_record(comment.get("body") or "")
-        if (
-            record
-            and record.get("pr") == url
-            and record.get("head") == head
-            and record.get("kind") == "full"
-        ):
-            order.append((record, comment.get("id")))
-    if not order:
-        return f"no full orch-sweep comment by the reviewer or PR author for the exact head {head}"
-    record, cid = order[-1]
-    why = record_problem(record, head)
-    if why:
-        return why
-    why = gate_since(record["base"], head)
-    if why:
-        return why
-    if record["base"] != merge_base:
-        return f"the PR base changed since the full sweep: it swept from {record['base']}, and {base_ref} gives {merge_base}; run orch-sweep run"
-    if record_info is not None:
-        record_info["comment_id"] = cid
-    has_fixes = record["open_fix"]
-    if review_body is None and has_fixes:
+
+    def latest_review_body():
         reviews = gh_json(
             "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/reviews"
         )
@@ -907,20 +1049,19 @@ def gate(url, head, review_body=None, record_info=None):
             and r.get("commit_id") == head
             and r.get("submitted_at")
         ]
-        review_body = (
-            max(own, key=lambda r: r["submitted_at"]).get("body") if own else ""
-        )
-    disputes = review_disputes(review_body)
-    count = sum(
-        1
-        for item in record["items"]
-        if item["class"] == "fix" and (cid, item["id"]) not in disputes
+        return max(own, key=lambda r: r["submitted_at"]).get("body") if own else ""
+
+    return gate_evidence(
+        url,
+        head,
+        base.get("ref"),
+        lambda: merge_base,
+        trusted,
+        (c for page in pages for c in page),
+        latest_review_body if review_body is None else review_body,
+        record_info,
+        check_ancestry=True,
     )
-    if count:
-        return OpenFix(
-            f"the full sweep of {head} has {count} open fix findings; disputes parsed: {len(disputes)}"
-        )
-    return None
 
 
 class Parser(argparse.ArgumentParser):
@@ -956,6 +1097,8 @@ def main(argv):
             return 2
         if record_info.get("comment_id"):
             print(f"RECORD_COMMENT {record_info['comment_id']}", flush=True)
+        if record_info.get("disabled"):
+            print("SWEEP_DISABLED")
         if found:
             if isinstance(found, OpenFix):
                 print("RECORD_REUSABLE", flush=True)

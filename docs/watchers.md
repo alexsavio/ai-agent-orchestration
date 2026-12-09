@@ -1,17 +1,19 @@
 # Watchers and services
 
-The watchers write alerts to files. One notifier turns them into a feed at `~/.claude/coordinator/watchers/prod-context/coordinator-feed.log`. The Coordinator's Monitor prints only the lines that need action: `RECYCLE`, HOST danger, PR events, `WORKER` blocked, error or dead, `WORKER QUESTION TO USER`, `HEARTBEAT STALE`, and heavy jobs that `take` stopped on a signal or that ran long (`SLOT KILLED`, `SLOT RUNLONG`).
+The watchers write alerts to files. One notifier turns them into a feed at `~/.claude/coordinator/watchers/prod-context/coordinator-feed.log`. The Coordinator's Monitor prints only the lines that need action: `RECYCLE`, HOST danger, PR events, `WORKER` blocked, error or dead, `HEARTBEAT STALE`, and heavy jobs that `take` stopped on a signal or that ran long (`SLOT KILLED`, `SLOT RUNLONG`).
 
 | Watcher | Watches |
 |---|---|
 | audit | Your open PRs in the repos of the open workspaces (red CI, open threads, a review comment, conflicts, missing reviewer, approved), blocked workers, stale heavy slots, git pile-ups in those clones |
 | pulls | PR events (`APPROVED`, `RED`, `CHANGES`, `THREADS`, `COPILOT`, `COMMENTED`, `MERGED`, `CLOSED`), sent straight to the owning architect |
-| context | Session token use; sends `RECYCLE` (architect, to the Coordinator) and `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD` (worker, to the owning architect) |
+| context | Session token use (Claude panes via `~/.claude/context-usage/`, following `panes/<pane-id>` when strictly newer than Herdr's session; Codex workers via the newest usable `token_count` in their `$CODEX_HOME/sessions/` rollout tail, defaulting to `~/.codex/sessions/`); sends `RECYCLE` (architect, to the Coordinator) and `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD` (worker, to the owning architect) |
 | host | Memory, swap, processes, open files, load |
 | hog | Big processes and long or big `git` processes |
 | balance | Worktree CPU and memory against the heavy-slot cap |
-| workers | `WORKER QUESTION` (pane, question, options, ask id and answer command), `WORKER QUESTION TO USER`, `WORKER ANSWER LATE`, `WORKER QUESTION EXPIRED` (see [Workers](workers.md)) and `WORKER DONE` pushed to the owner architect through the shared notifier/outbox (`WORKER QUESTION TO USER` also reaches the Coordinator); `WORKER REVIEW` for completed workers waiting on requested review. Blocked, errored or vanished agents; finished workers waiting on their architect; sends `WORKER IDLE` (worker idle or done for `workers.idle_s`, 2 h by default, with no open PR) to the owning architect |
+| workers | `WORKER QUESTION` (pane, question, options, ask id and answer command; see [Workers](workers.md)) and `WORKER DONE` pushed to the owner architect through the shared notifier/outbox; `WORKER REVIEW` for completed workers waiting on requested review. Blocked, errored or vanished agents; finished workers waiting on their architect; sends `WORKER IDLE` (worker idle or done for `workers.idle_s`, 2 h by default, with no open PR) to the owning architect and `ARCHITECT IDLE` (architect idle or done for `architects.idle_s`, 30 minutes by default) to the Coordinator feed |
 | user-todo | What waits on you (see [The to-do pane](todo.md)) |
+
+On each successful scan, the context watcher checks saved recycle readings against the current limits. A reading below its limit clears the condition and allows a fresh alert on the next crossing. A current architect reading below its limit also clears the condition, including after compaction. A restart with the same limits keeps qualifying conditions open.
 
 ## 🔔 With services
 
@@ -29,7 +31,7 @@ ORCH_HOST_FILES_MAX=1 ~/.claude/coordinator/watchers/coord-host-watch.sh --state
 
 When the host is under pressure, the Coordinator follows the memory guard:
 
-- On HOST danger it should stop heavy jobs by their slot pids and tell architects that hold slots.
+- On HOST danger it should stop heavy jobs with `heavy-slot stop <name>` and tell architects that hold slots.
 - On HOST READFAIL it restores readable metrics and keeps heavy jobs paused.
 - On host HEARTBEAT STALE it restores the producer's service and checks current metrics.
 - HOST RECOVERED clears the pressure. The Coordinator checks the guard before it allows heavy jobs again.

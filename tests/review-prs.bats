@@ -18,6 +18,7 @@ printf '%s\n' "$*" >>"$TMP/review-herdr.calls"
 case "$1 $2" in
   'pane close') [ -z "${PANE_CLOSE_FAILS:-}" ] || exit 1 ;;
   'pane split') printf '%s\n' '{"result":{"pane":{"pane_id":"w9-p2"}}}' ;;
+  'agent get') echo '{"result":{"agent":{"agent":"codex","agent_session":{"value":"reviewer-session"}}}}' ;;
   'agent prompt')
     if [ -n "${PROMPT_REJECTED:-}" ]; then echo '{"error":{"code":"agent_blocked"}}' >&2; exit 1; fi
     printf '%s' "$4" >"$TMP/review.prompt"
@@ -44,7 +45,7 @@ case "$*" in
   'api --paginate --slurp repos/acme/app/issues/7/comments') echo '[[]]' ;;
   'api -X POST repos/acme/app/pulls/7/reviews --input -')
     cat >"$TMP/post-review.json"
-    echo '{"html_url":"https://github.com/acme/app/pull/7#review-posted"}' ;;
+    echo '{"html_url":"https://github.com/acme/app/pull/7#review-posted","node_id":"PRR_fixture"}' ;;
 
   'api repos/acme/app/pulls/7 --jq .base.ref') [ -z "${BASE_READ_FAILS:-}" ] || exit 1; echo main ;;
   'api repos/acme/app/pulls/7 --jq [.head.repo.owner.login // "-", .head.repo.name // "-", .head.ref // "-"] | @tsv')
@@ -236,6 +237,15 @@ fork_head_missing_from_pull_ref() {
   contains "$output" 'HOOKS UNTRUSTED'
   [ ! -e "$TMP/review.prompt" ]
   [ "$(dispatch_state)" = 'False "blocked"' ]
+}
+
+@test "dispatch passes the configured Codex review effort" {
+  stub_review_tools
+  : >"$TMP/none.toml"
+  export ORCH_CODEX_REVIEW_REASONING_EFFORT=xhigh
+  dispatch
+  [ "$status" -eq 0 ]
+  grep -qF -- '-c model_reasoning_effort=xhigh' "$TMP/review-herdr.calls"
 }
 
 @test "dispatch starts Codex on the configured worker model" {
@@ -456,7 +466,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
     grep -qF 'no stronger allowed tier' "$ROOT/$file"
     grep -qF 'a fresh pane of the strongest allowed tier that did not write the code' "$ROOT/$file"
   done
-  grep -qF 'for a Fable author or with no stronger allowed tier' "$ROOT/skills/architect/SKILL.md"
+  grep -qF 'for a Fable author or with no stronger allowed tier' "$ROOT/skills/architect/references/acceptance-gate.md"
 }
 
 @test "the architect and Coordinator pick Claude tiers only from ORCH_CLAUDE_TIERS and run on one Codex model" {
@@ -494,7 +504,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 
 @test "an Opus author gets a fresh Opus reviewer and the Coordinator pins the Sonnet review" {
   grep -qF 'An Opus author gets a fresh Opus pane' "$ROOT/skills/architect/SKILL.md"
-  for file in skills/architect/SKILL.md skills/coordinate/SKILL.md skills/architect/references/dispatch.md; do
+  for file in skills/architect/references/acceptance-gate.md skills/coordinate/SKILL.md skills/architect/references/dispatch.md; do
     grep -qF 'a fresh Opus pane for an Opus author' "$ROOT/$file"
   done
   grep -qF 'a fresh Sonnet pane for a Haiku or Sonnet author' "$ROOT/skills/coordinate/SKILL.md"
@@ -511,7 +521,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 }
 
 @test "worker briefs tell workers not to call the advisor tool" {
-  for file in skills/architect/SKILL.md skills/architect/references/dispatch.md skills/architect/references/worker-recycle.md; do
+  for file in skills/architect/references/brief.md skills/architect/references/dispatch.md skills/architect/references/worker-recycle.md; do
     grep -qF 'advisor' "$ROOT/$file"
     grep -qF 'uncached on the advisor model' "$ROOT/$file"
   done
@@ -529,9 +539,9 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 
 @test "every Claude start and recycle line pins the effort flag placeholder next to --model" {
   # shellcheck disable=SC2016 # The backticks are literal skill text.
-  grep -qF -- '$ORCH_ARCHITECT_MODEL <effort flag> --name "<architect name>"` (`<effort flag>` from `ORCH_ARCHITECT_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- '$ORCH_ARCHITECT_MODEL <effort flag>` (`<effort flag>` from `ORCH_ARCHITECT_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
-  grep -qF -- '$ORCH_COORDINATOR_MODEL <effort flag> --name Coordinator --remote-control "Coordinator"` (`<effort flag>` from `ORCH_COORDINATOR_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- '$ORCH_COORDINATOR_MODEL <effort flag> --remote-control "Coordinator"` (`<effort flag>` from `ORCH_COORDINATOR_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
   grep -qF -- '`<effort flag>` after the model: worker `ORCH_WORKER_EFFORT`, reviewer `ORCH_REVIEWER_EFFORT`;' "$ROOT/skills/architect/references/dispatch.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
@@ -559,13 +569,25 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
   [ "$status" -eq 1 ]
 }
 
+@test "architect and Coordinator recycles set the pane title without passing --name" {
+  local recycle="$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- 'herdr tab create --workspace <workspace> --label "<tab>" --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
+  grep -qF -- 'herdr pane split <old pane> --direction down --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
+  # shellcheck disable=SC2016 # $HERDR_WORKSPACE_ID is literal skill text.
+  grep -qF -- 'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --label Coordinator --env "CLAUDE_CODE_SESSION_NAME=Coordinator" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
+  grep -qF -- 'orch-pane-title <pane> "<architect name>"' "$recycle"
+  grep -qF -- 'orch-pane-title <pane> Coordinator' "$recycle"
+  run grep -nE -- '--name[[:space:]=]' "$recycle"
+  [ "$status" -eq 1 ]
+}
+
 @test "the reviewer start is a worker start with the file-edit deny last" {
   # shellcheck disable=SC2016 # The backticks are literal skill text.
   grep -qF -- 'A Claude reviewer start is a worker start with the deny last: `... -- --model <model> <effort flag> --strict-mcp-config --disallowedTools "Edit(./**)" NotebookEdit`' "$ROOT/skills/architect/references/dispatch.md"
 }
 
 @test "the gate item 7 points to the reviewer template" {
-  grep -qF -- 'Brief the reviewer with [references/reviewer.md](references/reviewer.md)' "$ROOT/skills/architect/SKILL.md"
+  grep -qF -- 'Brief the reviewer with [reviewer.md](reviewer.md)' "$ROOT/skills/architect/references/acceptance-gate.md"
 }
 
 @test "the reviewer template pins the findings table header" {
@@ -594,7 +616,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 }
 
 @test "the skill holds no org, model, login or personal path literals" {
-  run grep -rniE 'combinaut|spar''kle|gpt-[0-9]|sleistner|/Users/|/private/tmp|31691' "$ROOT/$SKILL_DIR"
+  run grep -rniE --exclude-dir=__pycache__ 'combinaut|spar''kle|gpt-[0-9]|sleistner|/Users/|/private/tmp|31691' "$ROOT/$SKILL_DIR"
   [ "$status" -eq 1 ]
 }
 
@@ -1715,16 +1737,6 @@ assert r["stuck"] == [{"url": old["url"], "sha": "A", "agent": "rev1", "pane": "
   [ "$status" -eq 0 ]
 }
 
-@test "finalize-sweep has a report-only mode" {
-  grep -qF '## Report-only mode' "$ROOT/skills/finalize-sweep/SKILL.md"
-  grep -qF 'max-slices=<n>' "$ROOT/skills/finalize-sweep/SKILL.md"
-}
-
-@test "the architect skill keeps /goal out of the default worker brief" {
-  grep -qF 'is not part of the default worker brief' "$ROOT/skills/architect/SKILL.md"
-  grep -qF 'joins the running turn' "$ROOT/skills/architect/SKILL.md"
-}
-
 @test "unposted findings stay pending without a redundant gate read" {
   stub_review_tools
   : >"$TMP/none.toml"
@@ -1886,10 +1898,10 @@ for state in ("pending", "blocked"):
   git -C "$TMP/app" -c user.name=t -c user.email=t@example.invalid commit -qm opt-out
   SHA=$(git -C "$TMP/app" rev-parse HEAD)
   export SHA
-  dispatch
+  ORCH_SWEEP_RECORD_BIN="$ROOT/orch-sweep-record" dispatch
   [ "$status" -eq 0 ]
   [ ! -e "$TMP/sweep.calls" ]
-  [ ! -e "$TMP/gate.calls" ]
+  contains "$output" 'SWEEP_DISABLED'
 }
 
 @test "lasting sweep exit one blocks while preflight tool errors release" {
@@ -1969,12 +1981,6 @@ assert current == completed, current' "$state" "$TMP/completed.json" "$u"
   [ "$status" -eq 1 ]
 }
 
-@test "composer checks use the ANSI helper" {
-  for file in skills/architect/references/worker-close.md skills/architect/SKILL.md skills/coordinate/SKILL.md docs/architecture.md; do
-    grep -qF 'composer-state.py' "$ROOT/$file"
-  done
-}
-
 @test "body edits alone do not queue another review of a completed head" {
   run python3 - "$ROOT/$SKILL_DIR/scripts" <<'PYTEST'
 import hashlib, sys
@@ -1989,35 +1995,14 @@ PYTEST
   [ "$status" -eq 0 ]
 }
 
-@test "a personal opt-out reaches the actual post-review command without pane inheritance" {
+@test "dispatch runs a required sweep despite a global finalize opt-out" {
   stub_review_tools
-  : >"$TMP/none.toml"
-  echo .orchestration.local.toml >>"$TMP/app/.git/info/exclude"
-  printf '[review]\nfinalize_commands = []\n' >"$TMP/app/.orchestration.local.toml"
-  ORCH_SWEEP_BIN="$ROOT/orch-sweep" dispatch
+  printf '[review]\nfinalize_commands = []\n' >"$TMP/none.toml"
+  ORCH_SWEEP_RECORD_BIN="$ROOT/orch-sweep-record" GH_NO_REVIEW=1 dispatch
   [ "$status" -eq 0 ]
-  [ ! -e "$TMP/sweep.calls" ]
-  run python3 - "$TMP/review.prompt" "$TMP/app" "$ROOT/orch-sweep" <<'PYTEST'
-import json, os, re, shlex, subprocess, sys
-prompt, clone, helper = sys.argv[1:]
-head = subprocess.check_output(["git", "-C", clone, "rev-parse", "HEAD"], text=True).strip()
-command = re.search(r"no temp files or cleanup: (.*?) --pr ", open(prompt).read()).group(1)
-parts = shlex.split(command)
-setting, value = parts.pop(0).split("=", 1)
-assert setting == "ORCH_REVIEW_FINALIZE_COMMANDS" and value == "", command
-env = dict(os.environ)
-env.pop(setting, None)
-args = [helper, "post-review", "--pr", "https://github.com/acme/app/pull/7", "--head", head, "--event", "APPROVE", "--input", "-"]
-control = subprocess.run(args, cwd=clone, env=env, input=json.dumps({"body":"ready"}), text=True, capture_output=True)
-assert control.returncode == 1 and "no full orch-sweep comment" in control.stderr, control
-assert not os.path.exists(os.path.join(os.environ["TMP"], "post-review.json"))
-env[setting] = value
-posted = subprocess.run([*parts, *args[2:]], cwd=clone, env=env, input=json.dumps({"body":"ready"}), text=True, capture_output=True)
-assert posted.returncode == 0, posted
-assert json.load(open(os.path.join(os.environ["TMP"], "post-review.json")))["commit_id"] == head
-PYTEST
-  echo "$output"
-  [ "$status" -eq 0 ]
+  contains "$output" 'no full orch-sweep comment'
+  [ -s "$TMP/sweep.calls" ]
+  contains "$(cat "$TMP/review.prompt")" 'Sweep: reuse the newest acceptable orch-sweep comment'
 }
 
 @test "reuse prompt supplies the selected id accepted forms and refusal policy" {
@@ -2032,6 +2017,16 @@ PYTEST
   contains "$prompt" 'Do not bold/backtick the label'
   contains "$prompt" 'letter or digit'
   contains "$prompt" 'Exit 3 means undisputed open fix findings'
+  contains "$prompt" 'post-review checks only the dispute lines in the body of the APPROVE call you send'
+  contains "$prompt" 'lines in a REQUEST_CHANGES, COMMENT or earlier review do not count toward it'
+  contains "$prompt" 'already fixed at this head (such as a PR-text finding fixed by a later edit) still needs its dispute line'
+  contains "$prompt" 'send APPROVE with one dispute line for each of them in that body'
+  contains "$prompt" 'nothing was posted'
+  contains "$prompt" 'send APPROVE once more'
+  contains "$prompt" 'otherwise post REQUEST_CHANGES quoting its ERROR line'
+  contains "$prompt" 'When that covers every kept fix and nothing else blocks'
+  contains "$prompt" 'If you judge every named finding false or already fixed at this head and nothing else blocks'
+  contains "$prompt" 'If that second APPROVE also exits 3, post REQUEST_CHANGES quoting its ERROR line'
   contains "$prompt" 'Exit 1 is a process refusal'
   not_contains "$prompt" 'with exit 1, post REQUEST_CHANGES'
 }

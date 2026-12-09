@@ -12,8 +12,6 @@ import importlib.util
 import json
 import os
 import re
-import socket
-import stat
 import sys
 import time
 from pathlib import Path
@@ -36,6 +34,7 @@ from feed_attach import (
     read_record,
     will_read,
 )
+from peer_binding import binding, binding_data, owns_session, send_to_socket
 
 POLICY_KEY = "delivery"
 PR_MODES = ("audit", "pulls")
@@ -54,71 +53,12 @@ WAIT_OWNER = re.compile(
     r"^workers: WORKER WAITING .+ pane=\S+ owner=([A-Za-z0-9_-]+) \d+m session=\S+"
 )
 OWNER = re.compile(
-    r"^(?:pulls: \S+ \S+#\d+|context: RECYCLE-WORKER(?:-SOFT|-HARD)? \S+|workers: WORKER IDLE \S+|workers: WORKER (?:DONE|QUESTION(?: TO USER| EXPIRED)?|ANSWER LATE) \S+) owner=([A-Za-z0-9_-]+) "
+    r"^(?:pulls: \S+ \S+#\d+|context: RECYCLE-WORKER(?:-SOFT|-HARD)? \S+|workers: WORKER IDLE \S+|workers: WORKER (?:DONE|QUESTION) \S+) owner=([A-Za-z0-9_-]+) "
 )
 
 spec = importlib.util.spec_from_file_location("reader", w.ROOT / "read-alerts.py")
 reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
-
-
-def send_to_socket(path, token, message):
-    info = path.lstat()
-    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-        raise ValueError("socket is not an owned socket")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-        stream.settimeout(5)
-        stream.connect(str(path))
-        frames = [
-            {"type": "auth", "token": token},
-            {"type": "user", "message": {"role": "user", "content": message}},
-        ]
-        stream.sendall(
-            ("\n".join(json.dumps(frame) for frame in frames) + "\n").encode()
-        )
-        stream.shutdown(socket.SHUT_WR)
-
-
-def binding_data(path):
-    info = path.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.getuid()
-        or stat.S_IMODE(info.st_mode) != 0o600
-    ):
-        raise ValueError("binding must be an owned regular mode-0600 file")
-    value = json.loads(path.read_text())
-    pid = int(value["pid"])
-    if not value["session_id"] or not value["token"]:
-        raise ValueError("missing identity/auth")
-    socket_path = Path(value["socket"])
-    if socket_path.name != f"{pid}.sock" or socket_path.parent not in (
-        Path("/tmp/cc-socks"),
-        Path(f"/tmp/cc-socks-{os.getuid()}"),
-    ):
-        raise ValueError("not a native peer address")
-    return value
-
-
-def owns_session(value):
-    session = json.loads(
-        (Path.home() / ".claude/sessions" / f"{int(value['pid'])}.json").read_text()
-    )
-    if not isinstance(session, dict):
-        raise ValueError("session file is not an object")
-    if (
-        value["session_id"] != session.get("sessionId")
-        or value["proc_start"] != session.get("procStart")
-        or value["socket"] != session.get("messagingSocketPath")
-    ):
-        raise ValueError("session binding changed; owner must rebind")
-
-
-def binding(path):
-    value = binding_data(path)
-    os.kill(int(value["pid"]), 0)
-    owns_session(value)
-    return Path(value["socket"]), value["token"]
 
 
 def stale_binding_alerts(args, cursor):
@@ -325,17 +265,8 @@ def native_messages(args, stamped, fallback, patterns):
             by_owner.setdefault(owner.group(1), []).append(
                 native(line.split(" ", 1)[1])
                 + (
-                    ". Relay it to the worker through its native message channel."
-                    if body.startswith("workers: WORKER ANSWER LATE ")
-                    else f". Answer with orch-signal answer {question_id[1]} <text>."
-                    if body.startswith("workers: WORKER QUESTION ")
-                    and not body.startswith(
-                        (
-                            "workers: WORKER QUESTION TO USER ",
-                            "workers: WORKER QUESTION EXPIRED ",
-                        )
-                    )
-                    and question_id
+                    f". Answer with orch-signal answer {question_id[1]} <text>."
+                    if body.startswith("workers: WORKER QUESTION ") and question_id
                     else ". No reply needed."
                 )
             )
@@ -621,7 +552,7 @@ def snapshot_lines(mode, before):
         return [
             line
             for key, line in before.items()
-            if not key.startswith(w.WINDOW_WARN_PREFIX)
+            if key != w.RECYCLE_READINGS and not key.startswith(w.WINDOW_WARN_PREFIX)
         ]
     if mode == "hog":
         return list(before.values())
@@ -799,6 +730,7 @@ def history(base, cursor, modes, now, late=None):
                 seen = 0
         if mode in ("workers", "todo") and late is not None:
             prefixes = (
+                "ARCHITECT IDLE ",
                 "WORKER DONE ",
                 "WORKER QUESTION ",
                 "WORKER ANSWER ",
@@ -846,6 +778,7 @@ def history(base, cursor, modes, now, late=None):
                         for line in alert.get("events", [])
                         if not line.startswith(
                             (
+                                "ARCHITECT IDLE ",
                                 "WORKER DONE ",
                                 "WORKER QUESTION ",
                                 "WORKER ANSWER ",

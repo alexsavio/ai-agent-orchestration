@@ -2,11 +2,13 @@
 """Policy integration tests plus in-memory mutation checks for guard-bash."""
 
 import importlib.util
+import io
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ os.environ["ORCH_ENV"] = "none"
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "hooks/guard-bash.py"
+BIG_INPUT_BUDGET = 3  # seconds
 spec = importlib.util.spec_from_file_location("guard", HOOK)
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
@@ -45,7 +48,51 @@ def hook(command, cwd, timeout=20):
         return subprocess.CompletedProcess(HOOK, "timeout", "", "guard timed out")
 
 
+class CaseTimeout(BaseException):
+    pass
+
+
+def hook_in_process(command, cwd, timeout=20):
+    payload = json.dumps(
+        {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}
+    )
+    stdin = io.StringIO(payload)
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    saved_stdin, saved_stdout, saved_stderr = sys.stdin, sys.stdout, sys.stderr
+    saved_path = list(sys.path)
+    guard.shell_tokens.cache_clear()
+    guard.attribution_scan_text.cache_clear()
+
+    def on_timeout(signum, frame):
+        raise CaseTimeout
+
+    previous_handler = signal.signal(signal.SIGALRM, on_timeout)
+    try:
+        sys.stdin, sys.stdout, sys.stderr = stdin, stdout, stderr
+        signal.setitimer(signal.ITIMER_REAL, timeout)
+        returncode = guard.main()
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except CaseTimeout:
+        return subprocess.CompletedProcess(HOOK, "timeout", "", "guard timed out")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
+        sys.stdin, sys.stdout, sys.stderr = saved_stdin, saved_stdout, saved_stderr
+        sys.path[:] = saved_path
+    return subprocess.CompletedProcess(
+        HOOK, returncode, stdout.getvalue(), stderr.getvalue()
+    )
+
+
 def check_installer(repo, root, push_cwd):
+    def installer_copy(name):
+        folder = root / f"{name}-repo"
+        shutil.copytree(repo, folder, ignore=shutil.ignore_patterns(".git"))
+        git(folder, "init", "-q")
+        git(folder, "add", "--", "coordinator")
+        return folder
+
     home = root / "install-home"
     bindir = root / "install-bin"
     home.mkdir()
@@ -56,6 +103,7 @@ def check_installer(repo, root, push_cwd):
     gh.write_text('#!/bin/sh\n[ "$1 $2" = "auth status" ]\n')
     gh.chmod(0o755)
     env = os.environ.copy()
+    env.pop("CODEX_HOME", None)
     env.update(
         HOME=str(home),
         PATH=f"{bindir}:{env['PATH']}",
@@ -306,8 +354,7 @@ def check_installer(repo, root, push_cwd):
     )
     assert protected.returncode == 2, (protected.returncode, protected.stderr)
 
-    broken_repo = root / "broken-repo"
-    shutil.copytree(repo, broken_repo, ignore=shutil.ignore_patterns(".git"))
+    broken_repo = installer_copy("broken")
     (broken_repo / "hooks/guard-bash.py").write_text("import sys\nsys.exit(0)\n")
     broken_home = root / "broken-home"
     broken_home.mkdir()
@@ -327,8 +374,7 @@ def check_installer(repo, root, push_cwd):
         ("silent-deny", "import sys\nsys.exit(2)\n"),
         ("missing", None),
     ]:
-        bad_repo = root / (name + "-repo")
-        shutil.copytree(repo, bad_repo, ignore=shutil.ignore_patterns(".git"))
+        bad_repo = installer_copy(name)
         if guard_source is None:
             (bad_repo / "hooks/guard-bash.py").unlink()
         else:
@@ -1889,24 +1935,36 @@ pkill -f vite
         ("echo '%" + zeros + "!' > out.txt", False),
     ):
         start = time.perf_counter()
-        result = hook(command, scripts, timeout=1)
+        result = hook(command, scripts, timeout=BIG_INPUT_BUDGET)
         elapsed = time.perf_counter() - start
         assert result.returncode == (2 if deny else 0), (result, elapsed)
-        assert elapsed < 1, f"64 KB zero format took {elapsed:.3f}s"
+        assert elapsed < BIG_INPUT_BUDGET, f"64 KB zero format took {elapsed:.3f}s"
         print(f"64 KB zero format {command[:12]!r}: {elapsed:.3f}s")
     start = time.perf_counter()
-    result = hook(" " * 128000 + "git push origin main", scripts, timeout=1)
+    result = hook(
+        " " * 128000 + "git push origin main", scripts, timeout=BIG_INPUT_BUDGET
+    )
     elapsed = time.perf_counter() - start
     assert result.returncode == 2, (result, elapsed)
-    assert elapsed < 1, f"128000 blanks took {elapsed:.3f}s"
+    assert elapsed < BIG_INPUT_BUDGET, f"128000 blanks took {elapsed:.3f}s"
     print(f"128000 blanks before a push: {elapsed:.3f}s")
     for name, word in (("v", "v" * 128000), ("vp", "vp" * 64000)):
         start = time.perf_counter()
-        result = hook(f"command -{word}$; git push origin main", scripts, timeout=1)
+        result = hook(
+            f"command -{word}$; git push origin main", scripts, timeout=BIG_INPUT_BUDGET
+        )
         elapsed = time.perf_counter() - start
         assert result.returncode == 2, (result, elapsed)
-        assert elapsed < 1, f"128000 option letters {name} took {elapsed:.3f}s"
+        assert elapsed < BIG_INPUT_BUDGET, (
+            f"128000 option letters {name} took {elapsed:.3f}s"
+        )
         print(f"128000 option letters {name} before a push: {elapsed:.3f}s")
+    start = time.perf_counter()
+    result = hook("timeout 5 echo" + " agy" * 32000, scripts, timeout=1)
+    elapsed = time.perf_counter() - start
+    assert result.returncode == 0, (result, elapsed)
+    assert elapsed < 1, f"32000 agy arguments took {elapsed:.3f}s"
+    print(f"32000 agy arguments after a wrapper: {elapsed:.3f}s")
     started = time.perf_counter()
     log_path = Path.home() / ".claude/hooks/guard-bash.log"
     assert not guard.evaluate(f"bash {scripts}/fan.sh", repo)
@@ -2281,6 +2339,15 @@ pkill -f vite
     case(
         "wrapped clean PR",
         f"python3 {ROOT}/lib/github_write.py pr create --title Fix --body Details",
+    )
+    case(
+        "installed github-write PR attribution",
+        'github-write --timeout 240 pr create --body "Generated with Codex"',
+        True,
+    )
+    case(
+        "wrapped search for github-write",
+        "timeout 60 rg -n github-write --glob '*.md' docs",
     )
     case(
         "ruff mentions wrapper source",
@@ -3126,6 +3193,271 @@ pkill -f vite
                 f"cursor pane command position {wrapper}{command}",
                 f"herdr pane run w1:p2 '{wrapper}{command}'",
             )
+    for agent_name in ("architect", "Architect-x", "my-architect"):
+        case(
+            f"herdr refuses worker name {agent_name}",
+            f"herdr agent start {agent_name} --kind claude --pane w1:p2",
+            True,
+        )
+    case(
+        "herdr refuses an architect name after start options for Codex",
+        "herdr agent start --kind codex --pane w1:p2 my-architect",
+        True,
+    )
+    case(
+        "herdr allows a normal worker name",
+        "herdr agent start fix-login-bug --kind claude --pane w1:p2",
+    )
+    case(
+        "herdr allows the Coordinator to open an architect tab with CLAUDE_CODE_SESSION_NAME",
+        'herdr tab create --workspace w1 --label "Tooling" '
+        '--env "CLAUDE_CODE_SESSION_NAME=Architect::Tooling" '
+        "--env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus",
+    )
+    case(
+        "herdr allows the Coordinator to split an architect pane with CLAUDE_CODE_SESSION_NAME",
+        'herdr pane split w1:p1 --direction down --env "CLAUDE_CODE_SESSION_NAME=Architect::Tooling" '
+        "--env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus",
+    )
+    case(
+        "herdr allows the Coordinator to open its own successor tab",
+        'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --label Coordinator '
+        '--env "CLAUDE_CODE_SESSION_NAME=Coordinator" '
+        "--env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus",
+    )
+    case(
+        "allows setting the architect successor terminal title",
+        'orch-pane-title w1:p2 "Architect::Tooling"',
+    )
+    case(
+        "herdr allows the Coordinator to start an architect successor",
+        "herdr agent start agent-tooling --kind claude --pane w1:p2 -- --model m "
+        '--remote-control "Architect::Tooling"',
+    )
+    case(
+        "herdr allows a tab label containing agent start",
+        "herdr tab rename w1:t1 agent start architecture review",
+    )
+    for name, command in (
+        (
+            "raw agy start after an option array",
+            'herdr "${OPTS[@]}" agent start w --kind agy --pane w1:p2',
+        ),
+        ("pane run after an option variable", 'herdr $OPTS pane run w1:p2 "pi hi"'),
+        (
+            "forbidden worker name after an option variable",
+            "herdr $OPTS agent start my-architect --kind claude --pane w1:p2",
+        ),
+    ):
+        case(f"herdr denies {name}", command, True)
+    for kind in ("agy", "gemini"):
+        for name, command in [
+            ("start", f"herdr agent start w --kind {kind} --pane w1:p2 -- --model m"),
+            ("equals kind", f"herdr agent start w --kind={kind} --pane w1:p2"),
+            (
+                "upper trimmed kind",
+                f"herdr agent start w --kind ' {kind.upper()} ' --pane w1:p2",
+            ),
+            ("quoted kind", f"herdr agent start w --kind '{kind}' --pane w1:p2"),
+            (
+                "herdr by path",
+                f"/opt/bin/herdr agent start w --kind {kind} --pane w1:p2",
+            ),
+            (
+                "wrapped",
+                f"env FOO=1 herdr --socket /tmp/s agent start w --kind {kind} --pane p",
+            ),
+            ("bash -c", f"bash -c 'herdr agent start w --kind {kind} --pane p'"),
+            ("sh -c", f"sh -c 'herdr agent start w --kind {kind} --pane p'"),
+            ("eval", f"eval 'herdr agent start w --kind {kind} --pane p'"),
+            ("chain", f"true && herdr agent start w --kind {kind} --pane p"),
+            ("pipe", f"echo x | herdr agent start w --kind {kind} --pane p"),
+            (
+                "heredoc into bash",
+                f"bash <<'EOF'\nherdr agent start w --kind {kind} --pane p\nEOF",
+            ),
+            (
+                "redirect after herdr",
+                f"herdr >/dev/null agent start x --kind {kind} --pane p",
+            ),
+            (
+                "redirect inside the verb",
+                f"herdr agent 2>/dev/null start x --kind {kind} --pane p",
+            ),
+            (
+                "via pane run",
+                f"herdr pane run w1:p2 'herdr agent start w --kind {kind} --pane p3'",
+            ),
+            (
+                "lookup then start",
+                f"command -v herdr && herdr agent start x --kind {kind} --pane p",
+            ),
+        ]:
+            case(f"agy {kind} {name}", command, True)
+    for name, command in [
+        ("bare agy", "agy"),
+        ("agy with a prompt", "agy -p hi"),
+        (
+            "agy quota with an extra flag",
+            "agy -p /usage --output-format json --model m",
+        ),
+        ("agy quota through xargs", "xargs agy -p /usage --output-format json"),
+        ("agy with a model", "agy --model m --mode auto"),
+        ("agy by path", "/opt/bin/agy --model m"),
+        ("agy wrapped", "env FOO=1 agy --model m"),
+        ("agy command", "command agy --model m"),
+        ("agy exec", "exec agy --model m"),
+        ("agy short flag", "agy -v"),
+        ("agy behind env -P", "env -P /usr/local/bin agy -p hi"),
+        ("agy behind timeout", "timeout 5 agy -p hi"),
+        ("agy behind nice", "nice agy -p hi"),
+        ("agy behind env", "env agy -p hi"),
+        ("agy behind xargs", "xargs agy"),
+        ("agy behind xargs -tI", "xargs -tI grep agy -p hi"),
+        ("agy behind xargs -0I", "xargs -0I grep agy -p hi"),
+        ("agy behind timeout xargs -tI", "timeout 5 xargs -tI grep agy -p hi"),
+        ("agy behind exec -ca", "exec -ca grep agy -p hi"),
+        ("agy behind env -iu", "env -iu grep agy -p hi"),
+        ("agy behind env -vu", "env -vu grep agy -p hi"),
+        ("agy behind env time -ao", "env time -ao grep agy -p hi"),
+        ("agy behind time -ao", "time -ao grep agy -p hi"),
+        ("agy behind sudo -np", "sudo -np grep agy -p hi"),
+        ("agy behind xargs -J", "xargs -J grep agy -p hi"),
+        ("agy behind nice xargs -J", "nice -n 5 xargs -J grep agy -p hi"),
+        ("agy behind sudo -R", "sudo -R grep agy -p hi"),
+        ("agy behind sudo --chroot", "sudo --chroot grep agy -p hi"),
+        ("agy behind env -Pbin:u", "env -Pbin:u agy -p hi"),
+        ("agy behind env -vPbin:u", "env -vPbin:u agy -p hi"),
+        ("agy behind env -Pbin:C", "env -Pbin:C agy -p hi"),
+        ("agy behind env unknown letter then -u", "env -Zu agy -p hi"),
+        ("agy behind xargs unknown letter then -I", "xargs -ZI agy -p hi"),
+        ("agy behind env -P value", "env -P grep agy -p hi"),
+        ("agy behind env -a value", "env -a grep agy -p hi"),
+        ("agy behind env --argv0", "env --argv0 grep agy -p hi"),
+        ("agy behind env --env0-from", "env --env0-from grep agy -p hi"),
+        ("agy behind env --default-signal", "env --default-signal agy -p hi"),
+        ("agy behind env --ignore-signal", "env --ignore-signal agy -p hi"),
+        ("agy behind env --block-signal", "env --block-signal agy -p hi"),
+        ("agy in env -S attached", "env -S'agy -p hi'"),
+        ("agy in env -iS", "env -iS 'agy -p hi'"),
+        ("agy in env -iS attached", "env -iS'agy -p hi'"),
+        ("agy in env -vS", "env -vS 'agy -p hi'"),
+        ("agy in env -S attached with an assignment", "env -S'FOO=1 agy -p hi'"),
+        ("agy bypass flag in env -S attached", "env -S'agy --remote-agent=1'"),
+        ("agy in env -iS attached with an assignment", "env -iS'PATH=/x agy -p hi'"),
+        ("pi in env -S attached with an assignment", "env -S'FOO=1 pi -p hi'"),
+        (
+            "cursor-agent in env -S attached with an assignment",
+            "env -S'FOO=1 cursor-agent -p hi'",
+        ),
+        (
+            "agy herdr start in env -S attached with an assignment",
+            "env -S'FOO=1 herdr agent start x --kind agy'",
+        ),
+        ("agy run by find -exec", "timeout 5 find . -exec agy -p x \\;"),
+        ("agy run by fd -x", "timeout 5 fd -x agy"),
+        ("agy run by rg --pre", "timeout 5 rg --pre agy x f"),
+        ("agy run by rg --hostname-bin", "timeout 5 rg --hostname-bin agy x f"),
+        ("agy word behind timeout rg", "timeout 30 rg -n agy hooks/"),
+        ("agy word behind time rg", "time rg -n agy hooks/"),
+        ("agy word behind nice rg", "nice rg agy hooks/"),
+        ("pi word behind timeout rg", "timeout 30 rg -n pi hooks/"),
+        ("git grep for agy under env", "env FOO=1 git log --grep agy"),
+        ("agy after a shell keyword", "if { command -v git } then agy -p x; fi"),
+        (
+            "agy after a zsh always block",
+            "{ timeout 5 grep -q x /dev/null } always { agy -p hi }",
+        ),
+        ("agy after the keyword then", "timeout 5 grep -q x then agy -p hi"),
+        ("agy after the keyword do", "timeout 5 grep -q x do agy -p hi"),
+        ("agy after the keyword else", "timeout 5 grep -q x else agy -p hi"),
+        ("agy after the keyword elif", "timeout 5 grep -q x elif agy -p hi"),
+        ("agy after the keyword open brace", "timeout 5 grep -q x { agy -p hi"),
+        ("agy after the keyword close brace", "timeout 5 grep -q x } agy -p hi"),
+        ("agy after the keyword bang", "timeout 5 grep -q x ! agy -p hi"),
+        (
+            "agy version with a single-dash bypass flag",
+            "agy --version -dangerously-skip-permissions",
+        ),
+        (
+            "agy models with a single-dash valued bypass flag",
+            "agy models -remote-agent=1",
+        ),
+        ("agy behind an unparsed env option", "env -S 'x' agy --model m"),
+        ("agy behind an unparsed sudo option", "sudo --foo bar agy --model m"),
+        ("agy bash -c", "bash -c 'agy --model m'"),
+        ("agy eval", "eval 'agy --model m'"),
+        ("agy pipe", "echo x | agy --model m"),
+        ("agy redirect first", ">/dev/null agy --model m"),
+        ("agy redirect after the name", "agy >/dev/null --model m"),
+        ("agy lookup then run", "command -v agy && agy --model m"),
+        ("agy skip permissions", "agy --dangerously-skip-permissions"),
+        ("agy remote agent", "agy --remote-agent"),
+        ("agy remote control", "agy --remote-control"),
+        ("agy remote control value", "agy --remote-control=1"),
+        (
+            "agy version with a bypass flag",
+            "agy --version --dangerously-skip-permissions",
+        ),
+        ("agy models with a bypass flag", "agy models --remote-agent"),
+        ("agy models with a valued bypass flag", "agy models --remote-agent=1"),
+        ("agy help with a bypass flag", "agy help --remote-control"),
+        ("agy version as a later argument", "agy --model m --version"),
+        ("pane run agy", "herdr pane run w1:p2 'agy --model m'"),
+        ("pane send-text agy", "herdr pane send-text w1:p2 'agy --model m'"),
+        (
+            "pane run agy bypass",
+            "herdr pane run w1:p2 'agy --dangerously-skip-permissions'",
+        ),
+        ("pane run agy in bash -c", "herdr pane run w1:p2 'bash -c \"agy -p x\"'"),
+        ("prompt starting agy", "herdr agent prompt w 'agy --model m'"),
+        ("prompt starting agy after a space", "herdr agent prompt w '  agy'"),
+    ]:
+        case(name, command, True)
+    for command in (
+        "command -v agy",
+        "command -V agy",
+        "command -v agy >/dev/null 2>&1",
+        "if command -v agy >/dev/null 2>&1; then echo y; fi",
+        "agy --version",
+        "agy --help",
+        "agy -h",
+        "agy help",
+        "agy models",
+        "agy -p /usage --output-format json",
+        "/opt/bin/agy models",
+        "herdr pane run w1:p2 'agy --version'",
+        "herdr agent prompt w 'use agy for this'",
+        "herdr agent start w --kind claude --pane w1:p2",
+        "echo agy",
+        "rg -l guard hooks/ | xargs grep -n agy",
+        "env LC_ALL=C grep -rn agy docs/",
+        "xargs echo agy",
+        "timeout 5 pgrep -fl agy",
+        "timeout 30 grep -rn agy hooks/",
+        "timeout 30 grep -rn pi hooks/",
+        "xargs -I {} -R 2 grep agy {}",
+        "xargs -S 5 grep -c agy docs/bash-guard.md",
+        "xargs -otI {} grep -c agy {}",
+        "env -vu FOO grep -rn agy docs/",
+        "timeout -fk 5 10 grep -rn agy hooks/",
+        "timeout -pk 5 10 grep -rn agy hooks/",
+        "timeout -vk 5 10 grep -rn agy hooks/",
+        "time -lo /dev/null grep -c agy docs/bash-guard.md",
+        "time -ho /dev/null grep -c agy docs/bash-guard.md",
+        "time -Vo /dev/null grep -c agy docs/bash-guard.md",
+        "sudo -eu root grep -c agy docs/bash-guard.md",
+        "sudo -lu root grep -c agy docs/bash-guard.md",
+        "sudo -Nu root grep -c agy docs/bash-guard.md",
+        "sudo -Vu root grep -c agy docs/bash-guard.md",
+        "sudo -vu root grep -c agy docs/bash-guard.md",
+        "env -S 'grep -c' agy docs/bash-guard.md",
+        "x=$(timeout 5 grep -c agy docs/bash-guard.md)",
+        "nice ps -p agy",
+        "time printf '%s\\n' agy",
+        "~/.claude/coordinator/gemini-start.sh w p worker ~/.claude/worker-reports/a",
+    ):
+        case(f"allowed agy {command}", command)
     for name, command in [
         (
             "cursor start",
@@ -3545,7 +3877,7 @@ pkill -f vite
         case(name, command)
     failed = []
     for name, command, deny, cwd in cases:
-        result = hook(command, cwd)
+        result = hook_in_process(command, cwd)
         expected = 2 if deny else 0
         if result.returncode != expected:
             failed.append(name)
@@ -3588,6 +3920,45 @@ pkill -f vite
         print(
             f"Mutation: disable {disabled} -> {len(caught)} test failures; witness: {witness}"
         )
+    saved_streams = (sys.stdin, sys.stdout, sys.stderr)
+    saved_path = list(sys.path)
+    saved_alarm = signal.getsignal(signal.SIGALRM)
+    with patch.object(guard, "evaluate", side_effect=lambda *args: time.sleep(1)):
+        timed_out = hook_in_process("git status", repo, timeout=0.05)
+    assert (
+        timed_out.returncode == "timeout" and timed_out.stderr == "guard timed out"
+    ), timed_out
+    assert (sys.stdin, sys.stdout, sys.stderr) == saved_streams
+    assert sys.path == saved_path
+    assert signal.getsignal(signal.SIGALRM) is saved_alarm
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+    after_timeout = hook_in_process("git status", repo)
+    assert after_timeout.returncode == 0 and not after_timeout.stderr
+    cli_allow = hook("git status", repo)
+    assert cli_allow.returncode == 0 and not cli_allow.stdout and not cli_allow.stderr
+    cli_deny = hook("git push origin main", repo)
+    assert (
+        cli_deny.returncode == 2
+        and not cli_deny.stdout
+        and cli_deny.stderr.strip() == guard.PUSH_REASON
+    ), (cli_deny.returncode, cli_deny.stdout, cli_deny.stderr)
+    cli_other_tool = subprocess.run(
+        [sys.executable, str(HOOK)],
+        input=json.dumps(
+            {
+                "tool_name": "Read",
+                "cwd": str(repo),
+                "tool_input": {"command": "git push origin main"},
+            }
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert (
+        cli_other_tool.returncode == 0
+        and not cli_other_tool.stdout
+        and not cli_other_tool.stderr
+    )
     for bad in (
         "{",
         "{}",

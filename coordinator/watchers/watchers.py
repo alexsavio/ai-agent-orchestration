@@ -4,11 +4,14 @@
 import argparse
 import contextlib
 import fcntl
+import glob
 import importlib.util
 import json
+import math
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -22,10 +25,12 @@ import audit
 import discovery
 import question_remind
 import todo_answers
+import update_popup
 import watcher_runtime as runtime
 import worker_recycle as recycle_policy
 import worker_signals
 from question_lock import HELD, answers_lock, questions_directory
+from watch_timing import WATCH_TIMING
 from watcher_platform import (
     MissingMetric,
     balance_metrics,
@@ -49,18 +54,6 @@ MODES = (
     "answers",
 )
 
-WATCH_TIMING = {
-    "context": {"soft_budget": 120, "interval": 300, "heartbeat_grace": 900},
-    "workers": {"soft_budget": 120, "interval": 60, "heartbeat_grace": 900},
-    "hog": {"soft_budget": 120, "interval": 5, "heartbeat_grace": 900},
-    "balance": {"soft_budget": 300, "interval": 60, "heartbeat_grace": 900},
-    "host": {"soft_budget": 120, "interval": 60, "heartbeat_grace": 900},
-    "prs": {"soft_budget": 600, "interval": 60, "heartbeat_grace": 900},
-    "audit": {"soft_budget": 1800, "interval": 1800, "heartbeat_grace": 4500},
-    "pulls": {"soft_budget": 600, "interval": 150, "heartbeat_grace": 900},
-    "todo": {"soft_budget": 120, "interval": 60, "heartbeat_grace": 900},
-    "answers": {"soft_budget": 120, "interval": 60, "heartbeat_grace": 900},
-}
 YOUNG_PANE_SECONDS = 120
 HISTORY_BATCHES = 100
 CAPPED_HISTORY = ("audit", "pulls")
@@ -214,7 +207,8 @@ def worker_recycle(agent, value, owners):
     """`RECYCLE-WORKER-{SOFT,HARD} <pane> owner=<workspace> [<name>] <amount>` for a worker over the threshold whose workspace has
     an owner tag. Only the agent name labels it: a terminal title changes while the worker runs."""
     owner = owners.get(agent.get("workspace_id"))
-    stage = recycle_policy.stage(value) if owner else None
+    codex_home = _codex_home() if agent.get("agent") == "codex" else None
+    stage = recycle_policy.stage(value, codex_home=codex_home) if owner else None
     amount = (
         (
             f"{int(value['tokens']) // 1000}k"
@@ -248,15 +242,18 @@ def conditions(mode, raw):
         out = {}
         owners = workspace_owners(raw)
         for agent in agents(raw["herdr"]):
-            if agent.get("agent") != "claude":
+            kind = agent.get("agent")
+            if kind not in ("claude", "codex"):
                 continue
             label = agent.get("name") or agent.get("terminal_title_stripped") or ""
             sid = (agent.get("agent_session") or {}).get("value")
-            value = raw["usage"].get(sid, {})
+            value = raw["usage"].get(sid, {}) if sid else {}
             if not architect_like(agent):
                 line = worker_recycle(agent, value, owners)
                 if line:
                     out[sid] = line
+                continue
+            if kind != "claude":
                 continue
             if (
                 not sid
@@ -277,7 +274,7 @@ def conditions(mode, raw):
             rss, age = float(proc["rss"]), int(proc["age"])
             kind = (
                 "HOG"
-                if rss >= float(os.environ.get("ORCH_HOG_GB", 6)) * 1048576
+                if rss >= float(os.environ.get("ORCH_HOG_GB", 3)) * 1048576
                 else None
             )
             if Path(proc["comm"]).name == "git":
@@ -535,6 +532,7 @@ RECYCLE_LINES = (
 )
 WORKSPACE_FAILS = "workspaces:unreadable"
 WINDOW_WARN_PREFIX = "window-warning:"
+RECYCLE_READINGS = "recycle:readings"
 
 
 def workspace_failures(previous, raw):
@@ -563,17 +561,86 @@ def worker_untagged(key, line, raw):
     )
 
 
+def displayed_recycle_reading(line):
+    match = re.search(r" (\d+)(k|%)$", line)
+    if not match:
+        return None
+    amount = int(match[1])
+    # Saved display amounts represent a range.
+    if match[2] == "k":
+        return {"tokens": amount * 1000 + 999}
+    return {"remaining": 100 - (amount + 0.5)}
+
+
+def worker_window(current, saved, codex_home):
+    window = recycle_policy.model_window(current, codex_home=codex_home)
+    if window is None and current.get("model", saved.get("model")) == saved.get(
+        "model"
+    ):
+        return saved.get("window")
+    return window
+
+
+def below_recycle_limit(line, reading, current, codex_home):
+    if reading is None:
+        reading = displayed_recycle_reading(line)
+    if line.startswith("RECYCLE "):
+        has_current = (
+            current.get("tokens") is not None or current.get("remaining") is not None
+        )
+        return (has_current and recycle_amount(current) is None) or (
+            reading is not None and recycle_amount(reading) is None
+        )
+    if reading is None:
+        return False
+
+    window = worker_window(current, reading, codex_home)
+    usage = {
+        "window": reading.get("window", window),
+        **{
+            field: reading[field]
+            for field in ("tokens", "remaining")
+            if field in reading
+        },
+    }
+    tokens = recycle_policy.used_tokens(usage, codex_home=codex_home)
+    hard_stage = line.startswith("RECYCLE-WORKER-HARD ")
+    if tokens is None:
+        return not hard_stage and recycle_amount(usage) is None
+    soft, hard = recycle_policy.limits({"window": window}, codex_home=codex_home)
+    return tokens < (hard if hard_stage else soft)
+
+
 def reduce_context(before, after, raw):
-    previous = before or {}
-    after = dict(after)
+    previous = dict(before or {})
+    readings = previous.pop(RECYCLE_READINGS, {})
+    current_lines = after
+    after = dict(current_lines)
+    present = {
+        (agent.get("agent_session") or {}).get("value"): agent
+        for agent in agents(raw["herdr"])
+    }
+    rearmed = {
+        key
+        for key, line in previous.items()
+        if key in present
+        and line.startswith(RECYCLE_LINES)
+        and below_recycle_limit(
+            line,
+            readings.get(key),
+            raw["usage"].get(key, {}),
+            _codex_home() if present[key].get("agent") == "codex" else None,
+        )
+    }
     for key, line in after.items():
         old = previous.get(key, "")
         if (
-            old.startswith("RECYCLE-WORKER-HARD ")
+            key not in rearmed
+            and old.startswith("RECYCLE-WORKER-HARD ")
             and line.startswith("RECYCLE-WORKER-SOFT ")
             and old.split()[2] == line.split()[2]
         ):
-            # HARD stays latched per session and owner.
+            # HARD survives a same-owner SOFT dip while its saved reading qualifies.
             after[key] = line.replace("RECYCLE-WORKER-SOFT ", "RECYCLE-WORKER-HARD ", 1)
     moved = {
         key
@@ -582,18 +649,17 @@ def reduce_context(before, after, raw):
         and previous[key].startswith(RECYCLE_LINES + ("NOSENSOR ",))
         and subject_cleared(previous[key]) != subject_cleared(after[key])
     }
-    present = {
-        (a.get("agent_session") or {}).get("value") for a in agents(raw["herdr"])
-    }
+    replaced = moved | rearmed
     remembered = {
         key: value
         for key, value in previous.items()
         if not key.startswith("nosensor:")
         and key in present
+        and key not in rearmed
         and not (key not in after and worker_untagged(key, value, raw))
     }
     # A departed session clears before any start: a successor in the same pane shares the policy key.
-    events = [subject_cleared(previous[key]) for key in sorted(moved)]
+    events = [subject_cleared(previous[key]) for key in sorted(replaced)]
     events += [
         nosensor_cleared(value)
         for key, value in sorted(previous.items())
@@ -604,19 +670,35 @@ def reduce_context(before, after, raw):
         for key, value in sorted(previous.items())
         if key not in remembered
         and key not in after
+        and key not in rearmed
         and value.startswith(RECYCLE_LINES)
     ]
     events += [
         after[key]
         for key in sorted(after)
         if key not in previous
-        or key in moved
+        or key in replaced
         or (
             not after[key].startswith("RECYCLE-WORKER")
             and context_step(after[key]) > context_step(previous[key])
         )
     ]
     remembered.update(after)
+    saved_readings = {
+        key: reading for key, reading in readings.items() if key in remembered
+    }
+    for key, line in current_lines.items():
+        if not line.startswith(RECYCLE_LINES) or after[key] != line:
+            continue
+        reading = dict(raw["usage"][key])
+        if line.startswith("RECYCLE-WORKER"):
+            codex_home = _codex_home() if present[key].get("agent") == "codex" else None
+            window = worker_window(reading, readings.get(key, {}), codex_home)
+            if window is not None:
+                reading["window"] = window
+        saved_readings[key] = reading
+    if saved_readings:
+        remembered[RECYCLE_READINGS] = saved_readings
     owners = workspace_owners(raw)
     for agent in agents(raw["herdr"]):
         sid = (agent.get("agent_session") or {}).get("value")
@@ -627,15 +709,16 @@ def reduce_context(before, after, raw):
             remembered[marker] = previous[marker]
             continue
         value = raw["usage"].get(sid, {})
+        codex_home = _codex_home() if agent.get("agent") == "codex" else None
         if (
-            agent.get("agent") == "claude"
+            agent.get("agent") in ("claude", "codex")
             and not architect_like(agent)
             and owners.get(agent.get("workspace_id"))
             and (value.get("tokens") is not None or value.get("remaining") is not None)
-            and recycle_policy.model_window(value) is None
+            and recycle_policy.model_window(value, codex_home=codex_home) is None
         ):
             print(
-                f"context: {agent['pane_id']} model window unavailable; using configured worker hard limit {recycle_policy.limits(value)[1]} tokens (no clamp)",
+                f"context: {agent['pane_id']} model window unavailable; using configured worker hard limit {recycle_policy.limits(value, codex_home=codex_home)[1]} tokens (no clamp)",
                 file=sys.stderr,
             )
             remembered[marker] = "logged"
@@ -647,6 +730,49 @@ def reduce_context(before, after, raw):
     elif not fails and int(previous.get(WORKSPACE_FAILS, 0)) >= READ_FAILURES:
         events.append("context READ RECOVERED")
     return remembered, events
+
+
+def restore_hard_readings(before, events, usage):
+    readings = dict(before.get(RECYCLE_READINGS, {}))
+    missing = {
+        recycle_cleared(line): key
+        for key, line in before.items()
+        if key != RECYCLE_READINGS
+        and line.startswith("RECYCLE-WORKER-HARD ")
+        and key not in readings
+    }
+    # Legacy HARD lines can show a SOFT reading after the latch.
+    for batch in reversed(events):
+        if not missing:
+            break
+        for line in reversed(json.loads(batch["line"]).get("events", ())):
+            if not line.startswith("RECYCLE-WORKER-HARD "):
+                continue
+            key = missing.pop(
+                line if line.endswith(" cleared") else recycle_cleared(line), None
+            )
+            if key is None:
+                continue
+            reading = displayed_recycle_reading(line)
+            if reading is None:
+                continue
+            latest = displayed_recycle_reading(before[key]) or {}
+            if "remaining" in reading and "remaining" in latest:
+                reading = min(reading, latest, key=lambda value: value["remaining"])
+            elif latest:
+                window = usage.get(key, {}).get("window")
+                started_tokens = recycle_policy.used_tokens(
+                    dict(reading, window=window)
+                )
+                latest_tokens = recycle_policy.used_tokens(dict(latest, window=window))
+                if (
+                    started_tokens is not None
+                    and latest_tokens is not None
+                    and latest_tokens > started_tokens
+                ):
+                    reading = latest
+            readings[key] = reading
+    return {**before, RECYCLE_READINGS: readings}
 
 
 WORKER_STATUSES = ("working", "idle", "done", "blocked", "error", "waiting")
@@ -728,6 +854,44 @@ def reduce_idle(previous, raw, present):
         if entry.get("state") == "fired" and found.get(pane, {}).get("state") != "fired"
     ]
     return found, cleared + fired
+
+
+def reduce_architect_idle(previous, raw):
+    now = raw.get("observed_at")
+    if now is None:
+        return previous, []
+    threshold = int(os.environ.get("ORCH_ARCHITECT_IDLE_S", "1800"))
+    current, events = {}, []
+    for row in agents(raw):
+        if (row.get("tokens") or {}).get("role") != "architect" or row.get(
+            "agent_status"
+        ) not in IDLE_STATUSES:
+            continue
+        pane = row["pane_id"]
+        session = (row.get("agent_session") or {}).get("value")
+        seq = row.get("state_change_seq")
+        old = previous.get(pane, {})
+        old_session = old.get("session")
+        same_session = not (session and old_session and session != old_session)
+        old_seq = old.get("seq") if same_session else None
+        same_state = seq is None or old_seq is None or seq == old_seq
+        entry = dict(old) if old and same_session and same_state else dict(since=now)
+        entry["session"] = session or old_session
+        entry["seq"] = seq if seq is not None else old_seq
+        elapsed = now - entry["since"]
+        if not entry.get("fired") and elapsed >= threshold:
+            label = (
+                row.get("name")
+                or row.get("terminal_title_stripped")
+                or row.get("agent")
+            )
+            name = " ".join((label or "").split()) or "architect"
+            prefix, suffix = f"ARCHITECT IDLE {pane} ", f" {int(elapsed // 60)}m"
+            budget = max(1, alert_policy.LINE_LIMIT - len(prefix) - len(suffix))
+            events.append(prefix + name[:budget] + suffix)
+            entry["fired"] = True
+        current[pane] = entry
+    return current, events
 
 
 def worker_snapshot(raw, previous, bad):
@@ -979,6 +1143,9 @@ def reduce_workers(before, raw):
     unreadable.sort()
     events = readfail_changes("WORKER", previous.get("unreadable", []), unreadable)
     idle, idle_events = reduce_idle(previous.get("idle", {}), raw, present)
+    architect_idle, architect_idle_events = reduce_architect_idle(
+        previous.get("architect_idle", {}), raw
+    )
     for key in sorted(set(old_bad) | set(bad)):
         old, new = old_bad.get(key, {}), bad.get(key, {})
         pane = new.get("pane") or (present[key]["pane_id"] if key in present else None)
@@ -1038,6 +1205,7 @@ def reduce_workers(before, raw):
             "waiting_read_failures", previous.get("waiting_read_failures", [])
         ),
         idle=idle,
+        architect_idle=architect_idle,
     )
     if idle_done:
         result["idle_done_ids"] = sorted(idle_done)
@@ -1045,7 +1213,7 @@ def reduce_workers(before, raw):
         result["resumed_done_ids"] = sorted(resumed)
     if signal_ids:
         result["signal_ids"] = signal_ids
-    return result, events + idle_events
+    return result, events + idle_events + architect_idle_events
 
 
 def pull_owners(command, prs, failed=None, work=None):
@@ -1895,18 +2063,13 @@ def reduce_answers(before, raw):
 
 
 def acknowledge_answers(raw):
-    notices = []
     for slug, text, path, _ in raw.get("answers", []):
         if not path:
             continue
-        notice = worker_signals.bridge_user_answer(slug, text)
-        if notice:
-            notices.append(notice)
         processing = Path(path)
         processing.replace(
             processing.with_name(processing.name.removesuffix(".processing") + ".seen")
         )
-    return notices
 
 
 def reduce(mode, before, raw):
@@ -2182,8 +2345,17 @@ def cycle_pass(base, mode, collector, failures, budget):
         reduced = False
         try:
             with runtime.deadline(budget, mode, soft=True):
-                raw = collector(state["before"])
-                after, reduced_events = reduce(mode, state["before"], raw)
+                before = state["before"]
+                raw = collector(before)
+                if mode == "context" and before:
+                    if RECYCLE_READINGS in state:
+                        before = {**before, RECYCLE_READINGS: state[RECYCLE_READINGS]}
+                    before = restore_hard_readings(
+                        before, state["events"], raw["usage"]
+                    )
+                after, reduced_events = reduce(mode, before, raw)
+                if mode == "context":
+                    state[RECYCLE_READINGS] = after.pop(RECYCLE_READINGS, {})
             reduced = True
             if not state.get("baseline_pending") or mode == "answers":
                 events += reduced_events
@@ -2231,9 +2403,7 @@ def cycle_pass(base, mode, collector, failures, budget):
         if mode == "todo" and reduced:
             commit_todo_closures(raw)
         if mode == "answers" and reduced:
-            notices = acknowledge_answers(raw)
-            if notices:
-                line = publish_events(base, mode, state, notices)
+            acknowledge_answers(raw)
         if mode == "hog":
             log_events = log_hog_hits(base, state, hog_hits)
             if log_events:
@@ -2270,6 +2440,82 @@ def workspace_list():
         return None
 
 
+SESSION_USAGE_SUFFIXES = ("", ".tokens", ".usage", ".window", ".model")
+CODEX_ROLLOUT_TAIL_BYTES = 256 * 1024
+CODEX_STATE_DB = re.compile(r"state_(\d+)\.sqlite\Z")
+
+
+def _safe_sensor_name(value):
+    return bool(
+        isinstance(value, str)
+        and value
+        and value not in (".", "..")
+        and "/" not in value
+        and "\\" not in value
+        and "\x00" not in value
+        and not any(char.isspace() for char in value)
+    )
+
+
+def _session_anchor_ns(home, sid):
+    usage_dir = home / ".claude/context-usage"
+    newest = None
+    for suffix in SESSION_USAGE_SUFFIXES:
+        try:
+            mtime = (usage_dir / f"{sid}{suffix}").stat().st_mtime_ns
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    sessions_dir = home / ".claude/sessions"
+    try:
+        entries = list(sessions_dir.iterdir())
+    except OSError:
+        entries = ()
+    for entry in entries:
+        if entry.suffix != ".json":
+            continue
+        try:
+            data = json.loads(entry.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("sessionId") != sid:
+            continue
+        started = data.get("startedAt")
+        if (
+            isinstance(started, (int, float))
+            and not isinstance(started, bool)
+            and math.isfinite(started)
+            and started > 0
+        ):
+            started_ns = int(started * 1_000_000)
+            if newest is None or started_ns > newest:
+                newest = started_ns
+    return newest
+
+
+def pane_session(pane_id, sid):
+    if not _safe_sensor_name(pane_id) or not _safe_sensor_name(sid):
+        return sid
+    home = Path.home()
+    pane_file = home / ".claude/context-usage/panes" / pane_id
+    try:
+        with pane_file.open() as stream:
+            pane_mtime_ns = os.fstat(stream.fileno()).st_mtime_ns
+            raw = stream.read(257)
+    except (OSError, ValueError):
+        return sid
+    if len(raw) > 256:
+        return sid
+    candidate = raw.strip()
+    if not _safe_sensor_name(candidate) or candidate == sid:
+        return sid
+    anchor_ns = _session_anchor_ns(home, sid)
+    if anchor_ns is None or pane_mtime_ns <= anchor_ns:
+        return sid
+    return candidate
+
+
 def session_usage(sid):
     path = Path.home() / ".claude/context-usage" / sid
     try:
@@ -2285,6 +2531,193 @@ def session_usage(sid):
                 pass
         return value
     except Exception:
+        return {}
+
+
+def _codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def _codex_rollout_path(codex_home, sid):
+    sessions_dir = codex_home / "sessions"
+    try:
+        sessions_root = sessions_dir.resolve()
+        if not sessions_root.is_dir():
+            return None, None
+    except TimeoutError:
+        raise
+    except OSError:
+        return None, None
+    db_model = None
+    try:
+        databases = [
+            (int(match[1]), path)
+            for path in codex_home.glob("state_*.sqlite")
+            if (match := CODEX_STATE_DB.fullmatch(path.name))
+        ]
+    except TimeoutError:
+        raise
+    except OSError:
+        databases = []
+    if databases:
+        db_path = max(databases)[1]
+        try:
+            uri = db_path.resolve().as_uri() + "?mode=ro"
+            with contextlib.closing(
+                sqlite3.connect(uri, uri=True, timeout=0.1)
+            ) as conn:
+                conn.set_progress_handler(lambda: 1, 1_000_000)
+                try:
+                    row = conn.execute(
+                        "SELECT rollout_path, model FROM threads WHERE id = ?",
+                        (sid,),
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    row = conn.execute(
+                        "SELECT rollout_path, NULL FROM threads WHERE id = ?",
+                        (sid,),
+                    ).fetchone()
+            if row:
+                if isinstance(row[1], str) and row[1]:
+                    db_model = row[1]
+                if isinstance(row[0], str) and row[0]:
+                    candidate = Path(row[0]).resolve()
+                    if candidate.is_relative_to(sessions_root) and candidate.is_file():
+                        return candidate, db_model
+        except TimeoutError:
+            raise
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+    escaped = glob.escape(sid)
+    best = None
+    best_mtime = -1
+    for candidate in sessions_root.glob(
+        f"[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*-{escaped}.jsonl"
+    ):
+        try:
+            resolved = candidate.resolve()
+            if not resolved.is_relative_to(sessions_root) or not resolved.is_file():
+                continue
+            mtime = resolved.stat().st_mtime_ns
+        except TimeoutError:
+            raise
+        except OSError:
+            continue
+        if mtime > best_mtime:
+            best = resolved
+            best_mtime = mtime
+    return best, db_model
+
+
+def _codex_tail_usage(lines):
+    tokens = None
+    window = None
+    model = None
+    for line in reversed(lines):
+        if b'"token_count"' not in line and b'"turn_context"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        event_type = event.get("type")
+        if event_type == "turn_context" and model is None:
+            candidate = payload.get("model")
+            if isinstance(candidate, str) and candidate:
+                model = candidate
+        elif (
+            tokens is None
+            and event_type == "event_msg"
+            and payload.get("type") == "token_count"
+        ):
+            info = payload.get("info")
+            if not isinstance(info, dict):
+                continue
+            last = info.get("last_token_usage")
+            if not isinstance(last, dict):
+                continue
+            used = last.get("total_tokens")
+            if type(used) is not int or used <= 0:
+                continue
+            tokens = used
+            raw_window = info.get("model_context_window")
+            if type(raw_window) is int and raw_window > 0:
+                window = raw_window
+        if tokens is not None and (window is not None or model is not None):
+            break
+    return tokens, window, model
+
+
+def codex_session_usage(sid):
+    if not _safe_sensor_name(sid):
+        return {}
+    try:
+        path, db_model = _codex_rollout_path(_codex_home(), sid)
+        if path is None:
+            return {}
+        with path.open("rb") as stream:
+            first_line = stream.readline(CODEX_ROLLOUT_TAIL_BYTES + 1)
+            if first_line and len(first_line) <= CODEX_ROLLOUT_TAIL_BYTES:
+                try:
+                    header = json.loads(first_line)
+                except ValueError:
+                    header = None
+                if isinstance(header, dict) and header.get("type") == "session_meta":
+                    meta = header.get("payload")
+                    if not isinstance(meta, dict) or meta.get("id") != sid:
+                        return {}
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            offset = max(0, size - CODEX_ROLLOUT_TAIL_BYTES)
+            if offset > 0:
+                stream.seek(offset - 1)
+                raw_tail = stream.read(CODEX_ROLLOUT_TAIL_BYTES + 1)
+                preceding, chunk = raw_tail[:1], raw_tail[1:]
+                if preceding != b"\n":
+                    _, sep, chunk = chunk.partition(b"\n")
+                    if not sep:
+                        return {}
+            else:
+                stream.seek(0)
+                chunk = stream.read(CODEX_ROLLOUT_TAIL_BYTES)
+            tokens, window, model = _codex_tail_usage(chunk.splitlines())
+            if tokens is None:
+                return {}
+            if window is None and model is None:
+                model = db_model
+            if window is None and model is None and offset > 0:
+                stream.seek(0)
+                head = stream.read(CODEX_ROLLOUT_TAIL_BYTES)
+                for line in reversed(head.splitlines()):
+                    if b'"turn_context"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (
+                        isinstance(event, dict)
+                        and event.get("type") == "turn_context"
+                        and isinstance(event.get("payload"), dict)
+                    ):
+                        candidate = event["payload"].get("model")
+                        if isinstance(candidate, str) and candidate:
+                            model = candidate
+                            break
+        value = {"tokens": tokens}
+        if window is not None:
+            value["window"] = window
+        if model is not None:
+            value["model"] = model
+        return value
+    except TimeoutError:
+        raise
+    except (OSError, ValueError, RuntimeError):
         return {}
 
 
@@ -2629,7 +3062,16 @@ def collect(mode, before, scope="", base=None):
             sid = (agent.get("agent_session") or {}).get("value")
             if not sid:
                 continue
-            value = session_usage(sid)
+            kind = agent.get("agent")
+            if kind == "claude":
+                target = pane_session(agent.get("pane_id"), sid)
+                value = session_usage(target)
+                if not value and target != sid:
+                    value = session_usage(sid)
+            elif kind == "codex" and not architect_like(agent):
+                value = codex_session_usage(sid)
+            else:
+                continue
             if value:
                 usage[sid] = value
         return {"herdr": raw, "usage": usage, "workspaces": workspace_list()}
@@ -2782,6 +3224,25 @@ def main():
             if line:
                 with runtime.deadline(runtime.ITERATION_TIMEOUT, f"{mode} output"):
                     print(line, flush=True)
+            if mode == "answers" and not args.fixture and not args.preview_answers:
+                import quota_popup
+
+                for popup, name in (
+                    (update_popup.watch_pass, "update"),
+                    (quota_popup.watch_pass, "quota"),
+                ):
+                    with (
+                        runtime.deadline(
+                            2 * WATCH_TIMING["answers"]["soft_budget"], f"{name} popup"
+                        ),
+                        contextlib.suppress(
+                            OSError,
+                            ValueError,
+                            RuntimeError,
+                            subprocess.SubprocessError,
+                        ),
+                    ):
+                        popup()
 
 
 if __name__ == "__main__":
