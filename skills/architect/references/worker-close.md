@@ -6,7 +6,7 @@ Read this file before you close a worker, or act on a `WORKER IDLE` message. The
 
 ## Composer check
 
-`~/.claude/coordinator/composer-state.py <pane>` reads a Claude composer with ANSI. Dim text is a prompt suggestion, so it does not count as typed; a pending paste such as `[Pasted text #1 +29 lines]` does.
+`~/.claude/coordinator/composer-state.py <pane>` reads a Claude composer with ANSI, including borders that carry a session name. Dim text is a prompt suggestion, so it does not count as typed; a pending paste such as `[Pasted text #1 +29 lines]` does.
 
 - `empty` (exit 0): nothing is typed.
 - `typed: <text>` (exit 1): keep the worker.
