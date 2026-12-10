@@ -1317,7 +1317,7 @@ def post_review(args):
                 identity = orch_gate.worker_identity()
                 if not orch_gate.is_identity(identity):
                     raise orch_gate.GateError(
-                        "the reviewer session must be Claude, Codex or Gemini"
+                        "the reviewer session must be Claude, Codex, Gemini, Cursor or pi"
                     )
         except sweep_record.GateError as error:
             raise Failure(

@@ -20,6 +20,8 @@ An automated dispatcher inherits its invoking worker's Herdr pane context. Run `
 
 For a Gemini worker, use the verified pane's Herdr session ID for `--session`. When Herdr omits the session ID, use `agy-pane-` followed by the lowercase SHA-256 hex digest of the pane ID's UTF-8 bytes. The worker can use either supported sweep-agent runtime.
 
+For a pi worker, use `pi-session-` followed by the lowercase SHA-256 hex digest of the UTF-8 bytes of the session path that Herdr reports for `--session`.
+
 `ORCH_HERDR_SESSION_TIMEOUT_S` is how many seconds that Herdr session lookup may take; the default is 10, and it must be an integer from 1 to 86400.
 
 ## Agents

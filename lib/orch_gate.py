@@ -20,8 +20,9 @@ import sweep_record  # noqa: E402
 
 CHECKS = ("independent review", "finalize sweep", "pr-defend")
 FIELDS = "url,headRefOid,baseRefOid,baseRefName,author,reviews,comments"
-KINDS = {"claude", "codex", "agy"}
+KINDS = {"claude", "codex", "agy", "cursor", "pi"}
 AGY_PANE_PREFIX = "agy-pane-"
+PI_SESSION_PREFIX = "pi-session-"
 GateError = sweep_record.GateError
 
 
@@ -104,7 +105,14 @@ def worker_identity(timeout=10):
         kind = agent.get("agent")
         if kind == "agy" and agent.get("pane_id") != pane:
             raise ValueError("Herdr returned a different Gemini pane")
-        if kind == "agy" and agent.get("agent_session") is None:
+        if kind == "pi":
+            if agent.get("pane_id") != pane:
+                raise ValueError("Herdr returned a different pi pane")
+            if agent["agent_session"].get("kind") != "path":
+                raise ValueError("pi reported no session path")
+            path = agent["agent_session"]["value"]
+            value = PI_SESSION_PREFIX + hashlib.sha256(path.encode()).hexdigest()
+        elif kind == "agy" and agent.get("agent_session") is None:
             value = AGY_PANE_PREFIX + hashlib.sha256(pane.encode()).hexdigest()
         else:
             value = agent["agent_session"]["value"]
@@ -132,7 +140,9 @@ def read_record(path, head):
 
 def write_record(path, head, identity, **fields):
     if not is_identity(identity):
-        raise GateError("the writing session must be Claude, Codex or Gemini")
+        raise GateError(
+            "the writing session must be Claude, Codex, Gemini, Cursor or pi"
+        )
     record = {**identity, **fields, "head": head}
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -180,7 +190,9 @@ def read_authors(path, head):
 
 def record_author(path, head, identity):
     if not is_identity(identity):
-        raise GateError("the writing session must be Claude, Codex or Gemini")
+        raise GateError(
+            "the writing session must be Claude, Codex, Gemini, Cursor or pi"
+        )
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with path.with_suffix(".lock").open("a") as lock:

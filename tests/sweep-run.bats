@@ -1331,6 +1331,17 @@ json.dump(r,open(sys.argv[1],"w"))' "$TMP/record.json" "$mutation" "$runtime"
   [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
 }
 
+@test "a pi pane can attest a Claude sweep with its path key" {
+  local path=/sessions/worker.jsonl session
+  session=$(python3 -c 'import hashlib,sys; print("pi-session-" + hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$path")
+  printf '{"result":{"agent":{"agent":"pi","pane_id":"%s","agent_session":{"kind":"path","value":"%s"}}}}\n' "$HERDR_PANE_ID" "$path" >"$TMP/herdr-agent.json"
+
+  FAKE_FINDINGS=1 FAKE_PERSIST=1 run_sweep --runtime claude --no-comment
+  [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
+  run --separate-stderr "$ROOT/orch-sweep-record" check --record "$TMP/record.json" --head "$HEAD_SHA" --exact --session "$session"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
+}
+
 @test "ORCH_HERDR_SESSION_TIMEOUT_S is how long the herdr session lookup may take" {
   cat >"$TMP/bin/herdr" <<'EOF'
 #!/usr/bin/env bash
@@ -2058,6 +2069,15 @@ assert record == dict(session="worker-session", kind="codex", head=sys.argv[3],
                       event="COMMENTED")
 PY
   [ "$status" -eq 0 ]
+}
+
+@test "post-review refuses APPROVE from an unknown agent kind and posts nothing" {
+  base_opts_out
+  echo '{"result":{"agent":{"agent":"devin","agent_session":{"value":"worker-session"}}}}' >"$TMP/herdr-agent.json"
+  review APPROVE
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *'the reviewer session must be Claude, Codex, Gemini, Cursor or pi'* ]] || { printf '%s\n' "$stderr"; return 1; }
+  [ ! -e "$TMP/review.json" ]
 }
 
 @test "post-review does not replay an unrelated validation failure" {
