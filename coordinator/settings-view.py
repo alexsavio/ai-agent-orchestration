@@ -1011,6 +1011,11 @@ class App:
             items = editor.items
             items[old], items[editor.index] = items[editor.index], items[old]
 
+    def check_code(self):
+        """Input can arrive before the next refresh notices new code."""
+        if not self.outdated and self.code_changed():
+            self.load()
+
     def key(self, token):
         arrow = ARROW.fullmatch(token)
         shift_arrow = SHIFT_ARROW.fullmatch(token)
@@ -1020,9 +1025,7 @@ class App:
             token = SHIFT_ARROWS[shift_arrow[1] or shift_arrow[2]]
         elif len(token) != 1:
             return
-        # The key can arrive before the next refresh notices new code.
-        if not self.outdated and self.code_changed():
-            self.load()
+        self.check_code()
         if self.confirm_close:
             if token == "a":
                 self.closing = self.apply()
@@ -1090,6 +1093,7 @@ class App:
         self.closing = not self.confirm_close
 
     def escape(self):
+        self.check_code()
         if self.confirm_close:
             self.confirm_close = False
             return
