@@ -703,7 +703,7 @@ PY
   mkdir -p "$AGY_HOME"
   HOME="$fake_home" check
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"is no supported Claude or Codex subagent transcript or agy conversation"* ]]
+  [[ "$stderr" == *"is no supported agy conversation of session"* ]]
 }
 
 @test "a symlinked agy transcript is rejected" {
@@ -714,7 +714,7 @@ PY
   ln -s "$target" "$AGY_HOME/brain/$val_id/.system_generated/logs/transcript_full.jsonl"
   check
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"validator $val_id is no supported"* ]]
+  [[ "$stderr" == *"validator $val_id is no supported"* ]] || false
   rm -rf "$AGY_HOME/brain/$val_id"
   agy_script_fixture agy
   mv "$AGY_HOME/brain/$val_id" "$TMP/outside-dir"
@@ -772,11 +772,11 @@ PY
   agy_script_fixture claude
   check
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"validator bbbb0000-0000-0000-0000-000000000001 is no supported"* ]]
+  [[ "$stderr" == *"validator bbbb0000-0000-0000-0000-000000000001 is no supported Claude subagent transcript of session"* ]] || false
   agy_script_fixture codex
   check
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"validator bbbb0000-0000-0000-0000-000000000001 is no supported"* ]]
+  [[ "$stderr" == *"validator bbbb0000-0000-0000-0000-000000000001 is no supported Codex subagent transcript of session"* ]]
 }
 
 @test "an agy script transcript with a wrong binding header fails" {
