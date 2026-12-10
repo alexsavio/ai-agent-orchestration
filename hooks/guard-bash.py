@@ -1334,10 +1334,10 @@ def written_text(words, redirects):
 
 
 def command_entries(text, cwd):
-    redirects = []
+    redirects, stream = [], [0]
     return [
-        (words, where, pipeline, list(redirects))
-        for words, where, pipeline in commands(text, cwd, redirects)
+        (words, where, pipeline, list(redirects), stream[0])
+        for words, where, pipeline in commands(text, cwd, redirects, stream)
     ]
 
 
@@ -1375,9 +1375,12 @@ def stdin_program(words, where, pipeline, redirects, env, written):
 
 
 def runs(entries, disabled, pane=True):
-    """Yields (label, code, cwd, file) for each piece of code the commands run: inline shell text, shell stdin, script files and, with `pane`, herdr pane text."""
-    env, written = {}, {}
-    for words, where, pipeline, redirects in entries:
+    """Yields (label, code, cwd, file) for each piece of code the commands run: inline shell text, shell stdin, script files and, with `pane`, herdr pane text.
+    Each &> stream is another shell's reading of the whole command, so each starts with its own variables and files."""
+    env, written, current = {}, {}, 0
+    for words, where, pipeline, redirects, stream in entries:
+        if stream != current:
+            env, written, current = {}, {}, stream
         words = list(words)
         if words[0] == "builtin":
             words = words[1:]
@@ -1501,7 +1504,9 @@ def code_kills(code, cwd, disabled, depth, state, joined=False):
     try:
         entries = command_entries(code, cwd)
     except ValueError:
-        entries = [(words, cwd, [], []) for words, _ in fallback_stages(code) if words]
+        entries = [
+            (words, cwd, [], [], 0) for words, _ in fallback_stages(code) if words
+        ]
         return kill_words(entries, code)
     if kill_words(entries, code):
         return True
@@ -1567,7 +1572,7 @@ def guard_script_search_roots(raw, cwd, disabled):
         "guard_disk_script",
         "guard_written_script",
     )
-    for words, where, _, _ in entries:
+    for words, where, *_ in entries:
         words, _ = unwrap(list(words))
         for code in shell_programs(words):
             key = (code, where, nested, PANE_NEST[0])
@@ -1860,11 +1865,12 @@ class PipeView(Sequence):
         return self.stages[range(self.length)[index]]
 
 
-def commands(command, cwd, redirects=None):
-    """Yields (words, cwd, pipeline), pipeline being a PipeView of the pipe so far; redirects, when given, holds the segment's redirections at each yield.
-    Each command counts 1 + its words, redirections included, once per folder it may run in, over both &> streams."""
+def commands(command, cwd, redirects=None, stream=None):
+    """Yields (words, cwd, pipeline), pipeline being a PipeView of the pipe so far; redirects, when given, holds the segment's redirections at each yield, and stream the &> stream (0 or 1).
+    Each command, one of redirections only too, is a pipe stage and counts 1 + its words, redirections included, once per folder it may run in, over both &> streams."""
     segment = []
     pipeline = []
+    pipe_stages = 0
     stack = []
     currents = {str(cwd)}
     control_before = None
@@ -1874,22 +1880,26 @@ def commands(command, cwd, redirects=None):
     for token in shell_tokens(command):
         if token == STREAM_BREAK:
             dash_stream = True
-            segment, pipeline, stack = [], [], []
+            if stream is not None:
+                stream[0] = 1
+            segment, pipeline, pipe_stages, stack = [], [], 0, []
             currents, control_before, previous_status = {str(cwd)}, None, None
             continue
         if is_operator(token):
             found = redirections(segment) if redirects is not None else []
             raw_words = len(segment)
             segment = without_redirections(segment)
-            if segment:
-                pipeline.append(segment[:])
-                if len(pipeline) > PIPE_STAGE_LIMIT:
+            if raw_words:
+                pipe_stages += 1
+                if pipe_stages > PIPE_STAGE_LIMIT:
                     raise PipeTooLong(f"more than {PIPE_STAGE_LIMIT} stages in a pipe")
                 counted += (1 + raw_words) * len(currents)
                 if counted > COMMAND_WORD_LIMIT:
                     raise TooManyWords(
                         f"more than {COMMAND_WORD_LIMIT} words, counted per folder"
                     )
+            if segment:
+                pipeline.append(segment[:])
                 stages = PipeView(pipeline, len(pipeline))
                 for current in currents:
                     if redirects is not None:
@@ -1936,7 +1946,7 @@ def commands(command, cwd, redirects=None):
                 )
                 segment = []
             if token != "|":
-                pipeline = []
+                pipeline, pipe_stages = [], 0
             control_before = token if token in ("&&", "||") else None
             for c in token:
                 if c == "(":

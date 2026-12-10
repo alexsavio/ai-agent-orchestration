@@ -4279,6 +4279,8 @@ pkill -f vite
     fan_cd = "a" + "".join(f" && cd {fan}/d{number:02}" for number in range(58))
     pipe512 = "a" + " |a" * 511
     pane_doc = pane + shlex.quote("(true) <<'E'\nb\nE\npkill -f vite")
+    line40 = ": " + "x" * 40000
+    appends40 = f"echo '{line40}' >>s40.sh; " * 2
 
     def written_run(line):
         return f"echo {shlex.quote(line)} >a.sh\nbash a.sh"
@@ -4329,6 +4331,29 @@ pkill -f vite
         ("pipe of 513 stages", "a" + " |a" * 512),
         ("pipe of 513 stages in bash -c", "bash -c 'a" + " |a" * 512 + "'"),
         ("pipe of 513 stages in pane text", pane + "'a" + " |a" * 512 + "'"),
+        ("pipe of 513 stages, one of redirections only", "a |>b" + " |a" * 511),
+        (
+            "pipe of 512 stages, then one of redirections only",
+            "a" + " |a" * 511 + " |>b",
+        ),
+        ("pipe of 514 stages, two of redirections only", "a |>b |>c" + " |a" * 511),
+        (
+            "1453 redirection-only commands in 59 folders",
+            fan_cd + "; " + ">b; " * 1453,
+        ),
+        ("two 40 KB appends, then the script", appends40 + "bash s40.sh"),
+        (
+            "two 40 KB appends, then the script and &>",
+            appends40 + "bash s40.sh; true &>/dev/null",
+        ),
+        (
+            "two 40 KB appends that only the second &> reading writes",
+            f"true &>/dev/null echo '{line40}' >>s40.sh; " * 2 + "bash s40.sh",
+        ),
+        (
+            "300 KB bash -c body in both &> readings, one scan budget",
+            "bash -c ': " + "x" * 300000 + "' &>/dev/null",
+        ),
         (
             "inline program checked again in another folder",
             "bash -c 'rg foo'; cd /tmp; bash -c 'rg foo'",
@@ -4345,6 +4370,23 @@ pkill -f vite
         ("201 &> in a quoted heredoc", f"cat <<'E'\n{quiet}\nE"),
         ("201 &> in a commit message", f"git commit -m '{quiet}'"),
         ("pipe of 512 stages", "a" + " |a" * 511),
+        ("pipe of 512 stages, one of redirections only", "a |>b" + " |a" * 510),
+        (
+            "1452 redirection-only commands in 59 folders",
+            fan_cd + "; " + ">b; " * 1452,
+        ),
+        (
+            "40 KB append, then the script and &>",
+            f"echo '{line40}' >>s40.sh; bash s40.sh; true &>/dev/null",
+        ),
+        (
+            "&>, then a 40 KB append and the script",
+            f"true &>/dev/null; echo '{line40}' >>s40.sh; bash s40.sh",
+        ),
+        (
+            "70 KB written once, then the script and &>",
+            "echo ': " + "x" * 70000 + "' >>s70.sh; bash s70.sh; true &>/dev/null",
+        ),
         ("600 | in single quotes", f"echo '{bars}'"),
         ("600 | in double quotes", f'echo "{bars}"'),
         ("600 | in a quoted heredoc", f"cat <<'E'\n{bars}\nE"),
@@ -4660,8 +4702,28 @@ pkill -f vite
         ),
         (
             "pipe stage cap one stage early",
-            "len(pipeline) > PIPE_STAGE_LIMIT",
-            "len(pipeline) >= PIPE_STAGE_LIMIT",
+            "pipe_stages > PIPE_STAGE_LIMIT",
+            "pipe_stages >= PIPE_STAGE_LIMIT",
+        ),
+        (
+            "pipe stages counted after the redirections are removed",
+            "                pipe_stages += 1\n",
+            "                pipe_stages += bool(segment)\n",
+        ),
+        (
+            "commands of redirections only not counted",
+            "counted += (1 + raw_words) * len(currents)",
+            "counted += (1 + raw_words) * len(currents) * bool(segment)",
+        ),
+        (
+            "one file and variable state for both &> readings",
+            "            env, written, current = {}, {}, stream\n",
+            "            current = stream\n",
+        ),
+        (
+            "a scan budget for each run instead of one per check",
+            "if code_kills(code, where, disabled, 1, state):",
+            "if code_kills(code, where, disabled, 1, dict(state, left=SCRIPT_SCAN_BUDGET)):",
         ),
         ("no pipe stage cap", "PIPE_STAGE_LIMIT = 512", "PIPE_STAGE_LIMIT = 10**9"),
         (
