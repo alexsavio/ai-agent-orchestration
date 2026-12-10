@@ -1898,6 +1898,7 @@ class WatcherTests(IsolatedTestCase):
             "git fsmonitor--daemon run --detach --ipc-threads=8",
             "git -c user.name=Jane doe fsmonitor--daemon run",
             "git -c credential.helper=!gh auth git-credential fsmonitor--daemon run",
+            "git fsmonitor--daemon\trun",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.git_kinds(command), [])
@@ -1911,6 +1912,9 @@ class WatcherTests(IsolatedTestCase):
             "git -c a=b -C /r fetch origin",
             "git log --grep fsmonitor--daemon",
             "git log --grep fsmonitor--daemon run origin/main",
+            "git log --grep=fsmonitor--daemon run",
+            "git log --grep fsmonitor--daemon run -p",
+            "git log -S fsmonitor--daemon run --",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.git_kinds(command), ["GITLONG"])
