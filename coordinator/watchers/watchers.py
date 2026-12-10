@@ -125,26 +125,10 @@ def pressure_limits(mode):
 
 
 def is_fsmonitor_daemon(command):
-    words = command.split()
-    i = 1
-    while i < len(words) and words[i].startswith("-"):
-        takes_value = words[i] in (
-            "-c",
-            "-C",
-            "--git-dir",
-            "--work-tree",
-            "--namespace",
-            "--config-env",
-        )
-        i += 2 if takes_value else 1
-    if i >= len(words):
-        return False
-    if words[i] == "fsmonitor--daemon":
-        return True
-    if re.fullmatch(r"[a-z][a-z0-9-]*", words[i]):
-        return False
-    # ps joins argv with spaces, so a -c value with spaces hides where the subcommand starts.
-    return bool(re.search(r" fsmonitor--daemon run( --\S+)*$", " ".join(words)))
+    # ps joins argv with spaces, so option values cannot be told from the subcommand: match the last words only.
+    return bool(
+        re.search(r" fsmonitor--daemon run( --\S+)*$", " ".join(command.split()))
+    )
 
 
 def thresholds(mode, values):

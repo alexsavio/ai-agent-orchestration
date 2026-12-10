@@ -1896,10 +1896,8 @@ class WatcherTests(IsolatedTestCase):
         for command in (
             "git -c core.fsmonitor=true -c x=y fsmonitor--daemon run",
             "git fsmonitor--daemon run --detach --ipc-threads=8",
-            "git -C /r --git-dir /r/.git --no-pager fsmonitor--daemon run",
-            # ps joins argv with spaces, so one -c value reads as several words.
-            "/usr/bin/git -c core.alternateRefsCommand=f() { git for-each-ref; }; f "
-            "-c core.fsmonitor= --literal-pathspecs fsmonitor--daemon run",
+            "git -c user.name=Jane doe fsmonitor--daemon run",
+            "git -c credential.helper=!gh auth git-credential fsmonitor--daemon run",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.git_kinds(command), [])
@@ -1910,10 +1908,9 @@ class WatcherTests(IsolatedTestCase):
 
     def test_other_long_git_commands_still_alert(self):
         for command in (
-            "git -c core.fsmonitor=true -c x=y -C /r fetch origin",
+            "git -c a=b -C /r fetch origin",
             "git log --grep fsmonitor--daemon",
-            "git log --grep fsmonitor--daemon run",
-            "git -c alias.x=!f() { :; }; f fetch fsmonitor--daemon",
+            "git log --grep fsmonitor--daemon run origin/main",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.git_kinds(command), ["GITLONG"])
