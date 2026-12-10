@@ -645,12 +645,12 @@ def line_reading(reading):
 
 
 def readings(text):
-    """The readings a text needs: the shell's line joins; every pair joined when it has a backslash; and, when it has a backslash pair and a double quote, the shell's line joins with a pair in double quotes read as one backslash. mask_quoted cannot tell a `$(…)` inside double quotes, so that last reading is an extra one."""
+    """The readings a text needs: the shell's line joins; every pair joined when it has a backslash and a newline or ends in a backslash (else both joins leave it as it is); and, when it has a backslash pair and a double quote, the shell's line joins with a pair in double quotes read as one backslash. mask_quoted cannot tell a `$(…)` inside double quotes, so that last reading is an extra one."""
     yield "new"
-    if "\\" in text:
+    if "\\\n" in text or text.endswith("\\"):
         yield "old"
-        if '"' in text and "\\\\" in text:
-            yield "pairs"
+    if '"' in text and "\\\\" in text:
+        yield "pairs"
 
 
 def shell_tokens(command):
@@ -737,6 +737,8 @@ def flow_units(command):
         if depth == 0 and separator and separator not in ("|", "|&") and unit:
             yield before, unit, simple
             unit, before, simple = [], separator, True
+        elif token == STREAM_BREAK:
+            before = STREAM_BREAK
 
 
 def word_substitutions(word):
@@ -1168,6 +1170,8 @@ def broad_kill_text(raw, depth=0):
         units = [(None, [], False, fallback_stages(raw))]
     tainted = set()
     for before, unit, simple, stages in units:
+        if before == STREAM_BREAK:
+            tainted = set()
         kills = [words for words, wrapped in stages if broad_kill_stage(words, wrapped)]
         feeding = feeds_kill(stages)
         if (
@@ -1496,7 +1500,7 @@ def code_kills(code, cwd, disabled, depth, state, joined=False):
     if READING[0] == "new":
         state["left"] -= len(code)
     if state["left"] < 0:
-        raise ScanBudget(f"more than {SCRIPT_SCAN_BUDGET} bytes of code to scan")
+        raise ScanBudget(f"more than {SCRIPT_SCAN_BUDGET} characters of code to scan")
     if time.monotonic() >= state["deadline"]:
         raise ScanBudget(f"more than {SCRIPT_SCAN_SECONDS} seconds to scan")
     if broad_kill_text(code):

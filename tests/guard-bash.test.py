@@ -50,7 +50,7 @@ def hook(command, cwd, timeout=20):
         return subprocess.CompletedProcess(HOOK, "timeout", "", "guard timed out")
 
 
-# A CPU-time signal, not a thread: a busy hook starves a watcher thread of the GIL.
+# Samples RSS every 10 ms of the hook's CPU time (ITIMER_PROF) and exits 3 past the limit; Python runs the handler between bytecodes, so a long C call delays a sample.
 WATCHED_HOOK = """
 import os, resource, runpy, signal, sys
 
@@ -4152,6 +4152,9 @@ pkill -f vite
     (r2 / "hi/g.sh").write_text("cd sub & { cd sub; }; bash ./x.sh\n")
     (r2 / "m/sub").mkdir()
     (r2 / "m/sub/x.sh").write_text("echo ok\n")
+    (r2 / "pm/sub").mkdir(parents=True)
+    (r2 / "pm/k.sh").write_text("true\n")
+    (r2 / "pm/sub/k.sh").write_text("pkill -f vite\n")
     (r2 / "s/s.sh").write_text(
         "true &>/dev/null echo 'pkill -f vite' >a.sh\nbash a.sh\n"
     )
@@ -4271,6 +4274,13 @@ pkill -f vite
             False,
             r2,
         ),
+        ("pane text runs a harmless script", pane + "'bash k.sh'", False, r2 / "pm"),
+        (
+            "same pane text again after a cd runs a kill there",
+            f"{pane}'bash k.sh'; cd sub; {pane}'bash k.sh'",
+            True,
+            r2 / "pm",
+        ),
     ):
         case(name, command, deny, cwd)
     fan = root / "fan"
@@ -4358,6 +4368,10 @@ pkill -f vite
             "inline program checked again in another folder",
             "bash -c 'rg foo'; cd /tmp; bash -c 'rg foo'",
         ),
+        (
+            "pgrep assignment with &>, then a kill of it",
+            'p=$(pgrep -f myserver) &>/dev/null; kill "$p"',
+        ),
     ):
         case(name, command, True)
     bars = "a|" * 600
@@ -4386,6 +4400,10 @@ pkill -f vite
         (
             "70 KB written once, then the script and &>",
             "echo ': " + "x" * 70000 + "' >>s70.sh; bash s70.sh; true &>/dev/null",
+        ),
+        (
+            "kill with &>, then a later pgrep assignment",
+            'kill "$p" &>/dev/null; p=$(pgrep -f myserver)',
         ),
         ("600 | in single quotes", f"echo '{bars}'"),
         ("600 | in double quotes", f'echo "{bars}"'),
@@ -4746,6 +4764,21 @@ pkill -f vite
             'if pane and pair in (("pane", "run"), ("pane", "send-text")):\n                yield "pane text"',
             'if False:\n                yield "pane text"',
         ),
+        (
+            "one PID state for both &> streams",
+            "        if before == STREAM_BREAK:\n            tainted = set()\n",
+            "",
+        ),
+        (
+            "PID state reset at every unit",
+            "if before == STREAM_BREAK:\n            tainted = set()",
+            "if True:\n            tainted = set()",
+        ),
+        (
+            "pane text memo key without the folder",
+            "visit = (text, where, tuple(disabled), READING[0], PANE_NEST[0])",
+            "visit = (text, tuple(disabled), READING[0], PANE_NEST[0])",
+        ),
     ):
         broken = mutant(old, new)
         caught = []
@@ -5074,7 +5107,8 @@ pkill -f vite
         return None
 
     copying = mutant(pipe_view, "pipeline[:]")
-    assert view_mismatch(guard, copying) is None, view_mismatch(guard, copying)
+    mismatch = view_mismatch(guard, copying)
+    assert mismatch is None, mismatch
     live = view_mismatch(mutant(pipe_view, "pipeline"), copying)
     assert live, "yielding the live pipe list went unnoticed"
     print(
@@ -5113,6 +5147,29 @@ pkill -f vite
         > 12
     )
     print("Mutation: no inline program memo -> caught by the evaluate call count")
+
+    def reading_list(module, command):
+        seen = []
+        original = module.evaluate_reading
+
+        def counted(*args):
+            seen.append(module.READING[0])
+            return original(*args)
+
+        module.tokenize.cache_clear()
+        with patch.object(module, "evaluate_reading", counted):
+            module.evaluate(command, repo)
+        return seen
+
+    escaped_space, line_join = f"echo a{bs} b", f"echo a {bs}\nb"
+    seen = [reading_list(guard, c) for c in (escaped_space, line_join)]
+    assert seen == [["new"], ["new", "old"]], seen
+    any_backslash = mutant(
+        r'if "\\\n" in text or text.endswith("\\"):', r'if "\\" in text:'
+    )
+    seen = reading_list(any_backslash, escaped_space)
+    assert seen == ["new", "old"], seen
+    print("Mutation: old reading for any backslash -> caught by the reading list")
     saved_streams = (sys.stdin, sys.stdout, sys.stderr)
     saved_path = list(sys.path)
     saved_alarm = signal.getsignal(signal.SIGALRM)
