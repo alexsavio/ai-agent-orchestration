@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import types
 from pathlib import Path
 from unittest.mock import patch
@@ -5113,6 +5114,55 @@ pkill -f vite
     assert live, "yielding the live pipe list went unnoticed"
     print(
         f"Mutation: yield the live pipe list -> caught by the view check; first: {live}"
+    )
+    long_pipe = [["a"]] * 100_000
+
+    def slice_peak(module):
+        """Peak traced bytes of `[:-1]` on a long view, over the peak of one plain copy of the same length."""
+        view = module.PipeView(long_pipe, 99_000)
+        peaks = []
+        for take in (lambda: long_pipe[:98_999], lambda: view[:-1]):
+            tracemalloc.start()
+            try:
+                take()
+                peaks.append(tracemalloc.get_traced_memory()[1])
+            finally:
+                tracemalloc.stop()
+        return peaks[1] / peaks[0]
+
+    edges = (None, -12, -7, -3, -1, 0, 1, 3, 6, 7, 12)
+    grid = [
+        slice(start, stop, step)
+        for start in edges
+        for stop in edges
+        for step in (None, -3, -2, -1, 1, 2, 3)
+    ]
+
+    def slice_mismatch(module):
+        stages = [[str(n)] for n in range(10)]
+        for length in (0, 1, 6):
+            view = module.PipeView(stages, length)
+            for part in grid:
+                if view[part] != stages[:length][part]:
+                    return length, part
+        return None
+
+    peak = slice_peak(guard)
+    assert peak < 1.5, peak
+    wrong_slice = slice_mismatch(guard)
+    assert wrong_slice is None, wrong_slice
+    view_slice = "return [self.stages[i] for i in range(self.length)[index]]"
+    unbounded = slice_mismatch(mutant(view_slice, "return self.stages[index]"))
+    assert unbounded, "a slice past the view went unnoticed"
+    print(
+        f"Mutation: PipeView slice without the view bound -> caught by the slice grid; first: {unbounded}"
+    )
+    prefix_copy = slice_peak(
+        mutant(view_slice, "return self.stages[: self.length][index]")
+    )
+    assert prefix_copy >= 1.5, prefix_copy
+    print(
+        f"Mutation: PipeView slice copies the visible prefix first -> caught by the slice peak ({prefix_copy:.2f} x one copy)"
     )
     nested = ["eval ls", pane + "ls"]
     for module in (

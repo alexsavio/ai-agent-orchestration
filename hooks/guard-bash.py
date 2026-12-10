@@ -1865,7 +1865,7 @@ class PipeView(Sequence):
 
     def __getitem__(self, index):
         if isinstance(index, slice):
-            return self.stages[: self.length][index]
+            return [self.stages[i] for i in range(self.length)[index]]
         return self.stages[range(self.length)[index]]
 
 
