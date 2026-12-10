@@ -54,10 +54,11 @@ class SleepDeadlineTests(IsolatedTestCase):
             slept = []
 
             def sleeping_clock():
-                # Sleep only once the child has written; 5 s ends a child that never does.
+                # Sleep only once the child has written; the supervisor's own 3 s
+                # deadline ends a child that never does.
                 now = real_monotonic()
                 if not slept and now - started > 0.15:
-                    if read_pid(pidfile) is not None or now - started > 5:
+                    if read_pid(pidfile) is not None:
                         slept.append(now)
                 return wall + (3600 if slept else 0)
 
