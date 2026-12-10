@@ -14,8 +14,28 @@ from test_support import IsolatedTestCase
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 import github_poll as g
 
+# Tests patch g.time.monotonic, which is this process's time.monotonic.
+REAL_MONOTONIC = time.monotonic
+
+
+def read_pid(path):
+    """The pid a child wrote to path, or None until the whole line is there."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    return int(text) if text.endswith("\n") else None
+
 
 class SleepDeadlineTests(IsolatedTestCase):
+    def wait_pid(self, path, timeout=5):
+        until = REAL_MONOTONIC() + timeout
+        while (pid := read_pid(path)) is None:
+            if REAL_MONOTONIC() >= until:
+                self.fail(f"no complete pid in {path.name} after {timeout} s")
+            time.sleep(0.02)
+        return pid
+
     def test_sleep_expires_call_and_next_pass_retries(self):
         import tempfile
 
@@ -25,14 +45,21 @@ class SleepDeadlineTests(IsolatedTestCase):
                 sys.executable,
                 "-c",
                 "import os,time; from pathlib import Path; "
-                f"Path({str(pidfile)!r}).write_text(str(os.getpid())); time.sleep(60)",
+                f"Path({str(pidfile)!r}).write_text(f'{{os.getpid()}}\\n'); time.sleep(60)",
             ]
             real_monotonic = time.monotonic
             started = real_monotonic()
             wall = time.time()
 
+            slept = []
+
             def sleeping_clock():
-                return wall + (3600 if real_monotonic() - started > 0.15 else 0)
+                # Sleep only once the child has written; 5 s ends a child that never does.
+                now = real_monotonic()
+                if not slept and now - started > 0.15:
+                    if read_pid(pidfile) is not None or now - started > 5:
+                        slept.append(now)
+                return wall + (3600 if slept else 0)
 
             with (
                 patch.dict(os.environ, GITHUB_POLL_STATE_DIR=directory),
@@ -50,10 +77,10 @@ class SleepDeadlineTests(IsolatedTestCase):
 
                 with self.assertRaises(g.Deadline):
                     g.run(command, invoke, timeout=3)
-                self.assertLess(real_monotonic() - started, 1.5)
-                self.assertTrue(pidfile.exists())
+                pid = self.wait_pid(pidfile)
+                self.assertLess(real_monotonic() - slept[0], 1.35)
                 with self.assertRaises(ProcessLookupError):
-                    os.kill(int(pidfile.read_text()), 0)
+                    os.kill(pid, 0)
                 with patch.object(g, "SPACING", 0):
                     result = g.run(
                         ["gh"],
@@ -74,12 +101,24 @@ class SleepDeadlineTests(IsolatedTestCase):
                 "import os,signal,time; from pathlib import Path; "
                 "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
                 "child=os.fork(); "
-                f"Path({str(pidfile)!r}+('.descendant' if child == 0 else '')).write_text(str(os.getpid())); "
+                f"Path({str(pidfile)!r}+('.descendant' if child == 0 else '')).write_text(f'{{os.getpid()}}\\n'); "
                 "time.sleep(60)",
             ]
             real_monotonic = time.monotonic
             started = real_monotonic()
             wall = time.time()
+            paths = (pidfile, Path(str(pidfile) + ".descendant"))
+            slept = []
+
+            def sleeping_clock():
+                # Sleep only once both processes have written; 2 s ends ones that never do.
+                now = real_monotonic()
+                if not slept and now - started > 0.15:
+                    written = all(read_pid(path) is not None for path in paths)
+                    if written or now - started > 2:
+                        slept.append(now)
+                return wall + (3600 if slept else 0)
+
             real_spawn = subprocess.Popen
             read_fd, write_fd = os.pipe()
 
@@ -96,27 +135,21 @@ class SleepDeadlineTests(IsolatedTestCase):
                 with (
                     patch.object(g.subprocess, "Popen", side_effect=bounded_spawn),
                     patch.object(g.time, "monotonic", return_value=started),
-                    patch.object(
-                        g.time,
-                        "time",
-                        side_effect=lambda: (
-                            wall + (3600 if real_monotonic() - started > 0.15 else 0)
-                        ),
-                    ),
+                    patch.object(g.time, "time", side_effect=sleeping_clock),
                 ):
                     self.assertEqual(g.supervise(wall + 3, command), 124)
-                self.assertLess(real_monotonic() - started, 1.5)
-                for path in (pidfile, Path(str(pidfile) + ".descendant")):
-                    self.assertTrue(path.exists())
+                for path in paths:
+                    self.wait_pid(path)
+                self.assertLess(real_monotonic() - slept[0], 1.35)
                 # Both processes inherit the writer; EOF proves neither remains alive.
                 self.assertTrue(select.select([read_fd], [], [], 1)[0])
                 self.assertEqual(os.read(read_fd, 1), b"")
             finally:
                 os.close(read_fd)
-                for path in (pidfile, Path(str(pidfile) + ".descendant")):
-                    if path.exists():
+                for path in paths:
+                    if (pid := read_pid(path)) is not None:
                         try:
-                            os.kill(int(path.read_text()), signal.SIGKILL)
+                            os.kill(pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
 
@@ -200,7 +233,7 @@ class SleepDeadlineTests(IsolatedTestCase):
                     (
                         "import os,signal,time; from pathlib import Path; "
                         "signal.signal(signal.SIGTERM, signal.SIG_IGN); child=os.fork(); "
-                        f"Path({str(paths[0])!r} if child else {str(paths[1])!r}).write_text(str(os.getpid())); "
+                        f"Path({str(paths[0])!r} if child else {str(paths[1])!r}).write_text(f'{{os.getpid()}}\\n'); "
                         "time.sleep(60)"
                     ),
                 ]
@@ -216,15 +249,10 @@ class SleepDeadlineTests(IsolatedTestCase):
                     stderr=subprocess.PIPE,
                     start_new_session=True,
                 )
-                paths[2].write_text(str(process.pid))
+                paths[2].write_text(f"{process.pid}\n")
                 try:
-                    until = time.monotonic() + 3
-                    while (
-                        not all(path.exists() for path in paths[:2])
-                        and time.monotonic() < until
-                    ):
-                        time.sleep(0.01)
-                    self.assertTrue(all(path.exists() for path in paths[:2]))
+                    for path in paths[:2]:
+                        self.wait_pid(path)
                     kill = os.killpg if entire_group else os.kill
                     kill(int(paths[2].read_text()), signal.SIGKILL)
                     g.kill_capture(process)
@@ -236,9 +264,9 @@ class SleepDeadlineTests(IsolatedTestCase):
                     self.assertEqual(process.stdout.read(1), b"")
                 finally:
                     for path in paths:
-                        if path.exists():
+                        if (pid := read_pid(path)) is not None:
                             try:
-                                os.kill(int(path.read_text()), signal.SIGKILL)
+                                os.kill(pid, signal.SIGKILL)
                             except ProcessLookupError:
                                 pass
                     process.wait(timeout=1)
