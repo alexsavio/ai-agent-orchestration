@@ -1881,6 +1881,43 @@ class WatcherTests(IsolatedTestCase):
         raw[0]["rss"] = 2 * 1048576
         self.one("hog", raw, "GITBIG")
 
+    def git_kinds(self, command, rss=4096):
+        row = {
+            "pid": "42",
+            "rss": rss,
+            "age": 400,
+            "start": "one",
+            "comm": "/usr/bin/git",
+            "command": command,
+        }
+        return [key.rsplit(":", 1)[1] for key in w.conditions("hog", [row])]
+
+    def test_git_fsmonitor_daemon_is_not_long(self):
+        for command in (
+            "git -c core.fsmonitor=true -c x=y fsmonitor--daemon run",
+            "git fsmonitor--daemon run --detach --ipc-threads=8",
+            "git -C /r --git-dir /r/.git --no-pager fsmonitor--daemon run",
+            # ps joins argv with spaces, so one -c value reads as several words.
+            "/usr/bin/git -c core.alternateRefsCommand=f() { git for-each-ref; }; f "
+            "-c core.fsmonitor= --literal-pathspecs fsmonitor--daemon run",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.git_kinds(command), [])
+
+    def test_big_git_fsmonitor_daemon_still_alerts(self):
+        command = "git -c core.fsmonitor=true -c x=y fsmonitor--daemon run"
+        self.assertEqual(self.git_kinds(command, 2 * 1048576), ["GITBIG"])
+
+    def test_other_long_git_commands_still_alert(self):
+        for command in (
+            "git -c core.fsmonitor=true -c x=y -C /r fetch origin",
+            "git log --grep fsmonitor--daemon",
+            "git log --grep fsmonitor--daemon run",
+            "git -c alias.x=!f() { :; }; f fetch fsmonitor--daemon",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.git_kinds(command), ["GITLONG"])
+
     def test_machine_all_limits_jitter_and_recovery(self):
         bad_values = {
             "host": {
