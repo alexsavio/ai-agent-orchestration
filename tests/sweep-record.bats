@@ -503,9 +503,9 @@ agy_manual_check() {
   check
 }
 
-# agy_script_fixture [runtime]: writes a valid orch-sweep script record and its agy brain transcripts.
+# agy_script_fixture <runtime>: writes a valid orch-sweep script record and its agy brain transcripts.
 agy_script_fixture() {
-  local runtime=${1:-agy}
+  local runtime=$1
   python3 - "$REC" "$AGY_HOME" "$HEAD_SHA" "$ZERO_SHA" "$SESSION" "$runtime" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
