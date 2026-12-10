@@ -138,6 +138,7 @@ class CoverageTest(ViewCase):
             ("recycle.tokens", ("watchers", "sessions")),
             ("recycle.pct", ("script run", "watchers", "sessions")),
             ("heavy_slots.max", ("script run", "watchers", "sessions")),
+            ("pr.author", ("script run", "services", "install.sh")),
             ("herdr.bin", ("script run", "services", "install.sh")),
             ("watchers.python3", ("script run", "services", "install.sh")),
             ("review.finalize_commands", ("script run", "session")),

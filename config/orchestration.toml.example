@@ -15,7 +15,7 @@ timeout_s = 60
 blocks = ["model", "context", "repo", "worktree", "branch", "style", "usage"]
 
 [pr]
-# GitHub login whose open PRs the audit watches in the repos of the open workspaces ("@me" works); required by the audit watcher
+# GitHub login used by the acceptance gate and required by the audit watcher ("@me" works)
 author = ""
 # Only PRs updated on or after this date (YYYY-MM-DD); empty means no date filter
 since = ""

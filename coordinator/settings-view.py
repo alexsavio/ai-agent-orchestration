@@ -125,7 +125,6 @@ APPLIES = {
     ),
     **_applies(
         INSTALL,
-        "pr.author",
         "legacy.map_repo",
         "install.repo_path",
         "install.env",
@@ -139,6 +138,7 @@ APPLIES = {
     ),
     **_applies(
         SCRIPTS_AND_SERVICES,
+        "pr.author",
         "watchers.python3",
         "herdr.bin",
     ),
@@ -169,7 +169,7 @@ EFFECT = {
 HELP = {
     "doctor.ai": "Offers AI advice in the Doctor tab.",
     "doctor.timeout_s": "Limits how long Doctor waits for AI advice.",
-    "pr.author": "Chooses whose open pull requests the audit watches.",
+    "pr.author": "Identifies the GitHub account used by the audit and acceptance gate.",
     "pr.since": "Sets the earliest update date for pull requests in the audit.",
     "pr.bot_reviewer_login": "Chooses which review bot can trigger an alert.",
     "audit.packs_max": "Sets the Git pack file count that triggers an alert.",

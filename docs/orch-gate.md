@@ -4,8 +4,10 @@ Run `orch-gate check <pr-url>` from any directory. The command reads the PR,
 its committed base settings, and the merge base for published sweep evidence
 from GitHub. It prints one PASS or FAIL line for each requirement.
 
-- **Independent review.** The author runs `orch-gate record-author <pr-url>
-  --head <pushed-sha>` after opening the PR and after pushing each new head.
+- **Independent review.** The author of a PR opened under the configured
+  `pr.author` login (`ORCH_PR_AUTHOR`, also accepts `@me`) runs
+  `orch-gate record-author <pr-url> --head <pushed-sha>` after opening the PR
+  and after pushing each new head.
   After recovery or recycle, the successor author runs it again for the current
   head from the new pane.
   The reviewer submits approval with `orch-sweep post-review`, which records
@@ -13,9 +15,15 @@ from GitHub. It prints one PASS or FAIL line for each requirement.
   self-approval HTTP 422, it submits a COMMENT review beginning with
   `Verdict: APPROVE` on the same commit. The reviewer session must differ from
   every recorded author session. Two sessions can use the same agent family.
+  A PR opened under a different login can pass without an author session record.
+  If either login is unavailable, the author record is required. Every PR still
+  needs a recorded approval on its exact head.
 - **Finalize sweep.** The gate uses the published full `orch-sweep run` record
   and the same exact-head, live merge-base, and fix-dispute checks as
-  `orch-sweep-record gate`. An empty `review.finalize_commands` list in the
+  `orch-sweep-record gate`. An outside PR's sweep must be published under the
+  configured `pr.author` login. If resolving that setting fails, the gate
+  reports the error under independent review and marks the sweep as unchecked.
+  An empty `review.finalize_commands` list in the
   committed live base skips this requirement. [Sweep script](sweep-script.md)
 - **PR defense.** `/pr-defend` calls `orch-gate record-defend <pr-url> --head
   <sha>` after confirming its report still covers the live head and base.

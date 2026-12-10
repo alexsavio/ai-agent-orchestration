@@ -834,6 +834,34 @@ def gh_json(*args, deadline=None):
         raise GateError(f"gh {' '.join(args)}: not JSON: {error}") from error
 
 
+def github_login(deadline=None):
+    user = gh_json("api", "user", deadline=deadline)
+    login = user.get("login") if isinstance(user, dict) else None
+    if not isinstance(login, str) or not login:
+        raise GateError("cannot read the authenticated GitHub login")
+    return login.casefold()
+
+
+def configured_author_login(*, viewer=None, deadline=None):
+    try:
+        login = orch_settings.resolved_global(
+            orch_settings.config_path(os.environ), os.environ
+        )["ORCH_PR_AUTHOR"]
+    except orch_settings.ConfigError as error:
+        raise GateError(str(error)) from error
+    return (viewer or github_login(deadline)) if login == "@me" else login.casefold()
+
+
+def actor_login(actor):
+    return ((actor or {}).get("login") or "").casefold()
+
+
+def trusted_sweep_logins(author, own_login, reviewer):
+    if own_login and author != own_login:
+        return {own_login}
+    return {author, reviewer} - {""}
+
+
 def record_problem(record, head):
     """Why a published record fails schema validation, else None."""
     with tempfile.TemporaryDirectory(prefix="orch-gate-") as scratch:
@@ -968,7 +996,7 @@ def gate_evidence(
 ):
     latest = None
     for comment in comments:
-        if (comment.get("user") or {}).get("login") not in trusted:
+        if actor_login(comment.get("user")) not in trusted:
             continue
         record = comment_record(comment.get("body") or "")
         if (
@@ -979,7 +1007,9 @@ def gate_evidence(
         ):
             latest = (record, comment.get("id"))
     if not latest:
-        return f"no full orch-sweep comment by the reviewer or PR author for the exact head {head}"
+        return (
+            f"no full orch-sweep comment by a trusted login for the exact head {head}"
+        )
     record, cid = latest
     why = record_problem(record, head)
     if why:
@@ -1029,10 +1059,9 @@ def gate(url, head, review_body=None, record_info=None):
             record_info["disabled"] = True
         return None
     merge_base = pr_merge_base(base.get("sha"), head)
-    me = gh_json("api", "user").get("login")
-    trusted = {me, (pr.get("user") or {}).get("login")} - {None}
-    if not me:
-        raise GateError("cannot read the reviewer login")
+    me = github_login()
+    own_login = configured_author_login(viewer=me)
+    trusted = trusted_sweep_logins(actor_login(pr.get("user")), own_login, me)
     pages = gh_json(
         "api", "--paginate", "--slurp", f"repos/{repo}/issues/{number}/comments"
     )
@@ -1045,7 +1074,7 @@ def gate(url, head, review_body=None, record_info=None):
             r
             for page in reviews
             for r in page
-            if (r.get("user") or {}).get("login") == me
+            if actor_login(r.get("user")) == me
             and r.get("commit_id") == head
             and r.get("submitted_at")
         ]

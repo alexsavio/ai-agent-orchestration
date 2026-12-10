@@ -205,14 +205,17 @@ def independent(reviewer, author):
     return True
 
 
-def approval(pr, records):
+def approval(pr, records, author, own_login, deadline):
     head = pr["headRefOid"]
     try:
         authors = read_authors(records / "author.json", head)
+        if not authors:
+            if author and own_login is None:
+                own_login = sweep_record.configured_author_login(deadline=deadline)
+            if not (author and own_login and author != own_login):
+                return None, "no author session record for the head"
     except GateError as error:
         return None, str(error)
-    if not authors:
-        return None, "no author session record for the head"
     for review in reversed(pr["reviews"]):
         node = review.get("id", "")
         if not isinstance(node, str) or not sweep_record.TOKEN.fullmatch(node):
@@ -233,7 +236,7 @@ def approval(pr, records):
     return None, "no independent recorded approval on this head"
 
 
-def sweep_problem(pr, review, deadline):
+def sweep_problem(pr, review, author, own_login, deadline):
     repo, _ = pr_parts(pr["url"])
     base = pr["baseRefOid"]
     comments = [
@@ -245,11 +248,9 @@ def sweep_problem(pr, review, deadline):
         for comment in pr["comments"]
         if (match := re.search(r"#issuecomment-(\d+)$", comment.get("url") or ""))
     ]
-    trusted = {
-        actor["login"]
-        for actor in (pr.get("author"), (review or {}).get("author"))
-        if actor and actor.get("login")
-    }
+    trusted = sweep_record.trusted_sweep_logins(
+        author, own_login, sweep_record.actor_login((review or {}).get("author"))
+    )
     head = pr["headRefOid"]
     return sweep_record.gate_evidence(
         pr["url"],
@@ -283,12 +284,24 @@ def check(
             return pr
         head = pr["headRefOid"]
         records = record_dir(pr["url"], head)
-        review, review_issue = approval(pr, records)
+        author = sweep_record.actor_login(pr.get("author"))
         finalize = sweep_record.finalize_enabled(config)
+        own_login = None
         try:
-            sweep_issue = sweep_problem(pr, review, deadline) if finalize else None
+            if finalize:
+                own_login = sweep_record.configured_author_login(deadline=deadline)
+            review, review_issue = approval(pr, records, author, own_login, deadline)
         except GateError as error:
-            sweep_issue = str(error)
+            review, review_issue = None, str(error)
+        sweep_issue = None
+        if finalize:
+            if own_login is None:
+                sweep_issue = "not checked because the configured GitHub login could not be resolved"
+            else:
+                try:
+                    sweep_issue = sweep_problem(pr, review, author, own_login, deadline)
+                except GateError as error:
+                    sweep_issue = str(error)
         defense = read_record(records / "defend.json", head)
     except (
         GateError,
