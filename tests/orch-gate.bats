@@ -606,6 +606,29 @@ PY
   [ ! -e "$RECORDS/author.json" ]
 }
 
+@test "a pi pane with a relative session path is refused" {
+  fixture 'finalize_commands = []'
+  rm "$RECORDS/author.json"
+  pane_herdr pi path
+  AUTHOR_SESSION=sessions/a.jsonl run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'cannot identify the Herdr session'* ]] || return 1
+  [ ! -e "$RECORDS/author.json" ]
+}
+
+@test "a pi reply without a pane id is refused" {
+  fixture 'finalize_commands = []'
+  rm "$RECORDS/author.json"
+  cat >"$BATS_TEST_TMPDIR/bin/herdr" <<'SH'
+#!/bin/sh
+printf '{"result":{"agent":{"agent":"pi","agent_session":{"kind":"path","value":"/sessions/author.jsonl"}}}}\n'
+SH
+  run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Herdr returned a different pi pane'* ]] || return 1
+  [ ! -e "$RECORDS/author.json" ]
+}
+
 @test "a Cursor pane without a session cannot record" {
   fixture 'finalize_commands = []'
   rm "$RECORDS/author.json"

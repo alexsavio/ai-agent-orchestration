@@ -111,7 +111,7 @@ def worker_identity(timeout=10):
             if agent["agent_session"].get("kind") != "path":
                 raise ValueError("pi reported no session path")
             path = agent["agent_session"]["value"]
-            if not isinstance(path, str) or not path:
+            if not isinstance(path, str) or not os.path.isabs(path):
                 raise ValueError("invalid pi session path")
             value = PI_SESSION_PREFIX + hashlib.sha256(path.encode()).hexdigest()
         elif kind == "agy" and agent.get("agent_session") is None:

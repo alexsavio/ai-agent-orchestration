@@ -27,10 +27,11 @@ and defense records are `author.json` and `defend.json`. Review records use
 agent kind, and worker identity. Claude, Codex, Gemini and Cursor use Herdr
 session IDs. When Herdr omits a Gemini session ID, the gate derives a key from
 the verified pane ID. Herdr reports a pi session as a file path, so the gate
-checks the pane and derives a key from that path. A Cursor pane without a
-session ID, and a pi session without a path, cannot record. Run the
-record-writing commands on the same machine as the gate from the pane that
-performed the work. Missing evidence fails the corresponding check.
+checks the pane and derives a key from the exact path string that Herdr reports.
+A Cursor pane without a session ID, and a pi session without an absolute path,
+cannot record. Run the record-writing commands on the same machine as the gate
+from the pane that performed the work. Missing evidence fails the corresponding
+check.
 
 Use `github-write --timeout 60 pr ready <pr-url>` to mark the PR ready and
 `github-write --timeout 60 pr merge <pr-url> --squash` to merge it. A failed
