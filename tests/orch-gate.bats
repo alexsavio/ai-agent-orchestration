@@ -521,40 +521,40 @@ reviewed_by() {
   run "$ROOT/orch-gate" check "$PR"
 }
 
+# all_pass <status> <output>: the gate passed all three checks.
 all_pass() {
-  [ "$status" -eq 0 ] &&
-    [[ "$output" == *'PASS independent review'* ]] &&
-    [[ "$output" == *'PASS finalize sweep'* ]] &&
-    [[ "$output" == *'PASS pr-defend'* ]]
+  [ "$1" -eq 0 ] &&
+    [[ "$2" == *'PASS independent review'* ]] &&
+    [[ "$2" == *'PASS finalize sweep'* ]] &&
+    [[ "$2" == *'PASS pr-defend'* ]]
 }
 
 @test "a Cursor author passes the gate with a review from another Cursor session" {
   fixture 'finalize_commands = []'
   rm "$RECORDS/author.json"
   pane_herdr cursor
-  export AUTHOR_SESSION=6a97a4ec-741a-4132-891e-3ef18d9442de
-  "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  AUTHOR_SESSION=6a97a4ec-741a-4132-891e-3ef18d9442de \
+    "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
   reviewed_by 00000000-0000-4000-8000-000000000002 cursor
-  all_pass || { printf '%s\n' "$output"; return 1; }
+  all_pass "$status" "$output" || { printf '%s\n' "$output"; return 1; }
 }
 
 @test "a pi author passes the gate with a review from another pi session" {
   fixture 'finalize_commands = []'
   rm "$RECORDS/author.json"
   pane_herdr pi path
-  export AUTHOR_SESSION=/sessions/author.jsonl
-  "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  AUTHOR_SESSION=/sessions/author.jsonl "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
   reviewed_by /sessions/reviewer.jsonl pi
-  all_pass || { printf '%s\n' "$output"; return 1; }
+  all_pass "$status" "$output" || { printf '%s\n' "$output"; return 1; }
 }
 
 @test "a pi session resumed in another pane cannot approve its own head" {
   fixture 'finalize_commands = []'
   rm "$RECORDS/author.json"
   pane_herdr pi path
-  export AUTHOR_SESSION=/sessions/author.jsonl
-  "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
-  reviewed_by "$AUTHOR_SESSION" pi
+  local author=/sessions/author.jsonl
+  AUTHOR_SESSION=$author "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  reviewed_by "$author" pi
   [ "$status" -eq 1 ]
   [[ "$output" == *'FAIL independent review - no independent recorded approval'* ]] || return 1
 }
@@ -563,10 +563,10 @@ all_pass() {
   fixture 'finalize_commands = []'
   rm "$RECORDS/author.json"
   pane_herdr pi path
-  export AUTHOR_SESSION=/sessions/author.jsonl
-  run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  local author=/sessions/author.jsonl
+  AUTHOR_SESSION=$author run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
   [ "$status" -eq 0 ]
-  python3 - "$RECORDS/author.json" "$AUTHOR_SESSION" <<'PY'
+  python3 - "$RECORDS/author.json" "$author" <<'PY'
 import hashlib, json, sys
 
 with open(sys.argv[1]) as source:
@@ -580,8 +580,7 @@ PY
   fixture 'finalize_commands = []'
   rm "$RECORDS/author.json"
   pane_herdr pi path
-  export AUTHOR_SESSION=/sessions/author.jsonl
-  REPORTED_PANE=other-pane run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  REPORTED_PANE=other-pane AUTHOR_SESSION=/sessions/author.jsonl run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
   [ "$status" -eq 1 ]
   [[ "$output" == *'Herdr returned a different pi pane'* ]] || return 1
   [ ! -e "$RECORDS/author.json" ]
@@ -592,6 +591,16 @@ PY
   rm "$RECORDS/author.json"
   pane_herdr pi id
   run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'cannot identify the Herdr session'* ]] || return 1
+  [ ! -e "$RECORDS/author.json" ]
+}
+
+@test "a pi pane with an empty session path is refused" {
+  fixture 'finalize_commands = []'
+  rm "$RECORDS/author.json"
+  pane_herdr pi path
+  AUTHOR_SESSION='' run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
   [ "$status" -eq 1 ]
   [[ "$output" == *'cannot identify the Herdr session'* ]] || return 1
   [ ! -e "$RECORDS/author.json" ]
