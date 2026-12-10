@@ -590,7 +590,7 @@ PY
   fixture 'finalize_commands = []'
   rm "$RECORDS/author.json"
   pane_herdr pi id
-  run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  AUTHOR_SESSION=/sessions/author.jsonl run "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
   [ "$status" -eq 1 ]
   [[ "$output" == *'cannot identify the Herdr session'* ]] || return 1
   [ ! -e "$RECORDS/author.json" ]
