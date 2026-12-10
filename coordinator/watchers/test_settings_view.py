@@ -1088,7 +1088,8 @@ class OutdatedCodeTest(ViewCase):
         self.change_code(copy)
         before = self.path.read_bytes()
         frame = self.shown(app)
-        self.assertIn(update_check.UPDATED, frame)
+        self.assertIn(update_check.CODE_CHANGED, frame)
+        self.assertNotIn("Updated.", frame)
         self.assertNotIn(self.BROKEN, frame)
         self.assertNotIn("unknown key", frame)
         self.assertNotIn("u Update now", frame)
@@ -1100,7 +1101,7 @@ class OutdatedCodeTest(ViewCase):
         self.select(app, "pr.author")
         setting = s.BY_KEY["pr.author"]
         self.assertEqual(
-            app.save(setting, "x", app.value(setting)), update_check.UPDATED
+            app.save(setting, "x", app.value(setting)), update_check.CODE_CHANGED
         )
         self.assertEqual(app.pending, {})
         self.assertEqual(self.path.read_bytes(), before)
@@ -1115,7 +1116,7 @@ class OutdatedCodeTest(ViewCase):
         self.change_code(copy)
         before = self.path.read_bytes()
         self.assertFalse(app.apply())
-        self.assertEqual(app.status, update_check.UPDATED)
+        self.assertEqual(app.status, update_check.CODE_CHANGED)
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_doctor_does_nothing_after_the_code_changed(self):
@@ -1138,6 +1139,33 @@ class OutdatedCodeTest(ViewCase):
         app.show_tab(self.view.DOCTOR_TAB)
         self.change_code(copy)
         app.load()
+        with patch.object(self.view.doctor_tab, "start_batch") as start:
+            self.keys(app, "\r")
+        start.assert_not_called()
+
+    def test_key_before_the_next_refresh_starts_no_check(self):
+        for tab in (self.view.UPDATE_TAB, self.view.DOCTOR_TAB):
+            with self.subTest(tab=tab):
+                copy = self.schema()
+                app = self.app()
+                app.show_tab(tab - 1)
+                self.change_code(copy)
+                with patch.object(self.updates, "check") as check:
+                    self.keys(app, RIGHT)
+                self.assertEqual(app.tab, tab)
+                check.assert_not_called()
+                app.doctor.open.assert_not_called()
+
+    def test_key_before_the_next_refresh_runs_no_doctor_preview(self):
+        copy = self.schema()
+        app = self.app()
+        panel = self.view.doctor_tab.DoctorTab(self.env)
+        self.addCleanup(panel.close)
+        panel.results = {"Tool": unittest.mock.Mock(command=["true"])}
+        panel.mode = "update"
+        app.doctor, app.on_doctor = panel, True
+        app.show_tab(self.view.DOCTOR_TAB)
+        self.change_code(copy)
         with patch.object(self.view.doctor_tab, "start_batch") as start:
             self.keys(app, "\r")
         start.assert_not_called()

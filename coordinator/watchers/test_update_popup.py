@@ -16,7 +16,7 @@ import time
 import unittest
 from collections import namedtuple
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_support import IsolatedTestCase
 
@@ -1514,7 +1514,8 @@ class OutdatedCodeTest(IsolatedTestCase):
         app.load()
         app.render()
         frame = " ".join(self.frame().split())
-        self.assertIn(update_check.UPDATED, frame)
+        self.assertIn(update_check.CODE_CHANGED, frame)
+        self.assertNotIn("Updated.", frame)
         self.assertNotIn(self.BROKEN, frame)
         self.assertNotIn("unknown key", frame)
         self.assertNotIn("u update now", frame)
@@ -1562,6 +1563,38 @@ class OutdatedCodeTest(IsolatedTestCase):
             with patch.object(update_check, "inspect_clone", side_effect=OSError):
                 app.start_checks()
         seed.assert_not_called()
+
+    def test_check_in_flight_starts_no_doctor_after_the_code_changed(self):
+        for detected in (True, False):
+            with self.subTest(detected=detected):
+                copy = self.schema()
+                release = threading.Event()
+                self.addCleanup(release.set)
+
+                # Only the fetch waits; the local seed finds nothing.
+                def slow_inspect(*_, fetch, release=release, **__):
+                    if fetch:
+                        release.wait(30)
+                    return {
+                        "error": "",
+                        "offer": fetch,
+                        "count": 1,
+                        "subjects": ["x"],
+                        "update_sha": "abc",
+                    }
+
+                doctor = Mock(return_value={"models": [], "tools": []})
+                with patch.object(update_check, "inspect_clone", slow_inspect):
+                    app = self.view.App(
+                        self.env, io.StringIO(), lambda: self.size, doctor_fn=doctor
+                    )
+                    self.addCleanup(app.close)
+                    copy.write_text("new schema\n")
+                    if detected:
+                        app.load()
+                    release.set()
+                    app.doctor_thread.join(30)
+                doctor.assert_not_called()
 
     def test_broken_file_with_unchanged_code_still_shows_the_error(self):
         self.schema()

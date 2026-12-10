@@ -1020,6 +1020,9 @@ class App:
             token = SHIFT_ARROWS[shift_arrow[1] or shift_arrow[2]]
         elif len(token) != 1:
             return
+        # The key can arrive before the next refresh notices new code.
+        if not self.outdated and self.code_changed():
+            self.load()
         if self.confirm_close:
             if token == "a":
                 self.closing = self.apply()

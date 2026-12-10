@@ -271,9 +271,9 @@ def file_watch(path):
 
 
 def reopen_line(updates):
-    """What to show once the code changed; a failed update is never called updated."""
-    failed = updates.ran and updates.lines[-1:][0].startswith(FAILED)
-    return CODE_CHANGED if failed else UPDATED
+    """What to show once the code changed; only our own successful update is "Updated"."""
+    succeeded = updates.ran and not updates.lines[-1:][0].startswith(FAILED)
+    return UPDATED if succeeded else CODE_CHANGED
 
 
 def format_status(info, heading="Update available:", tail=".", shown=SHOWN):

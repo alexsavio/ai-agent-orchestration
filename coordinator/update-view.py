@@ -266,7 +266,13 @@ class App:
                 )
                 sha = info["update_sha"]
                 self.check_found = (token, repo, lines, offer, sha)
-            if offer and not self.advisor_loaded:
+            # The popup can go stale during the fetch.
+            if (
+                offer
+                and not self.advisor_loaded
+                and token is self.check_token
+                and not self.code_changed()
+            ):
                 cached = update_popup.cached_advice(
                     self.environ, sha, self.clock(), repo
                 )
@@ -497,7 +503,7 @@ class App:
 
     def body_lines(self, width):
         if self.outdated and not self.updates.ran:
-            raw = [update_check.UPDATED]
+            raw = [update_check.CODE_CHANGED]
         elif self.clone_unknown():
             raw = [BROKEN_FILE]
         elif self.pending_update:
