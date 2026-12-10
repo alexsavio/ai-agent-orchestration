@@ -17,7 +17,8 @@ seed_installer_repos() (
   mkdir -p "$HOME" "$SRC"
   configure_fixture_git
 
-  (cd "$ROOT" && tar --exclude=.git --exclude=node_modules --exclude=__pycache__ --exclude='*.pyc' -cf - .) | (cd "$SRC" && tar -xf -)
+  # Not tar: GNU tar fails when a directory changes during the read, as when a parallel test adds __pycache__.
+  python3 -I -c 'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__", "*.pyc"))' "$ROOT" "$SRC"
   git -C "$SRC" init -q
   git -C "$SRC" add -A
   git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm fixture
