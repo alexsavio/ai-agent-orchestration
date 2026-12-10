@@ -469,7 +469,7 @@ def codex_session_transcripts(agent_id):
     return matches
 
 
-AGY_META_TAG = re.compile(r"\n<([A-Z][A-Z0-9_]*)>")
+AGY_META_TAG = re.compile(r"\s*\n<([A-Z][A-Z0-9_]*)>")
 AGY_SUBAGENT_HEADER = re.compile(
     r"\A(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n\n)?"
     r"<SYSTEM_MESSAGE>\n\[Message\] timestamp=\S+ sender=([A-Za-z0-9_-]+) "
@@ -510,6 +510,7 @@ def agy_brain_transcript(agent_id):
 
 def agy_trailing_metadata(tail):
     """Whether tail consists solely of agy's trailing <TAG>...</TAG> metadata blocks."""
+    tail = tail.rstrip()
     pos = 0
     while pos < len(tail):
         match = AGY_META_TAG.match(tail, pos)
@@ -524,16 +525,19 @@ def agy_trailing_metadata(tail):
 
 
 def agy_user_request(text):
-    """Unwrap agy's <USER_REQUEST> envelope and trailing metadata blocks."""
+    """The request inside agy's <USER_REQUEST> envelope, or "" when it is malformed.
+
+    Text without the wrapper is returned unchanged.
+    """
     if not isinstance(text, str):
         return ""
-    if text.startswith("<USER_REQUEST>\n"):
-        rest = text[len("<USER_REQUEST>\n") :]
-        if "\n</USER_REQUEST>" in rest:
-            body, tail = rest.rsplit("\n</USER_REQUEST>", 1)
-            if agy_trailing_metadata(tail):
-                return body
-    return text
+    if not text.startswith("<USER_REQUEST>"):
+        return text
+    opening, _, rest = text.partition("\n")
+    body, close, tail = rest.rpartition("\n</USER_REQUEST>")
+    if opening == "<USER_REQUEST>" and close and agy_trailing_metadata(tail):
+        return body
+    return ""
 
 
 def agy_subagent_message(text):

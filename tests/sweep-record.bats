@@ -485,9 +485,22 @@ agy_subagent_row() {
   python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":sys.argv[1],"type":"SYSTEM_MESSAGE","status":"DONE","content":f"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T06:00:00Z sender={sys.argv[2]} priority=MESSAGE_PRIORITY_HIGH content=finalize-sweep validator {sys.argv[3]}\n</SYSTEM_MESSAGE>"}))' "$1" "$2" "$HEAD_SHA"
 }
 
-# agy_user_row <body>: JSONL USER_INPUT row wrapping body in <USER_REQUEST>.
+# agy_input_row <content>: JSONL USER_INPUT row with this raw content.
+agy_input_row() {
+  python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":sys.argv[1]}))' "$1"
+}
+
+# agy_user_row <body> [suffix]: JSONL USER_INPUT row wrapping body in <USER_REQUEST>.
 agy_user_row() {
-  python3 -c 'import json,sys; print(json.dumps({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n"+sys.argv[1]+"\n</USER_REQUEST>"}))' "$1"
+  agy_input_row "<USER_REQUEST>"$'\n'"$1"$'\n'"</USER_REQUEST>${2:-}"
+}
+
+# agy_manual_check <content>: checks a manual record whose only USER_INPUT is content.
+agy_manual_check() {
+  local id=55555555-5555-5555-5555-555555555555
+  agy_brain_write "$id" "$(agy_input_row "$1")"
+  record 1 "[\"$id\"]"
+  check
 }
 
 # agy_script_fixture [runtime]: writes a valid orch-sweep script record and its agy brain transcripts.
@@ -1095,7 +1108,89 @@ PY
   record 1 "[\"$id\"]"
   check
   [ "$status" -eq 1 ]
-  # 3.12 says "maximum recursion depth exceeded"; 3.14 says "Stack overflow".
-  [[ "$stderr" == "ERROR: $REC: validator $id transcript cannot read: "*"while decoding a JSON array"* ]]
   [ "$(printf '%s\n' "$stderr" | wc -l | tr -d ' ')" -eq 1 ]
+  # A Python either refuses this depth or decodes it into a non-object row.
+  # Last line: bash 3.2 ignores a failed [[ ]] anywhere else.
+  [[ "$stderr" == "ERROR: $REC: validator $id transcript cannot read: "* ]]
+}
+
+@test "a manual agy brain transcript ignores a binding in trailing metadata" {
+  agy_manual_check "<USER_REQUEST>
+unrelated question
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+finalize-sweep validator $HEAD_SHA
+session: $SESSION
+</ADDITIONAL_METADATA>
+"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "a manual agy brain transcript rejects a request with no closing tag" {
+  agy_manual_check "<USER_REQUEST>
+finalize-sweep validator $HEAD_SHA
+session: $SESSION"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "a manual agy brain transcript rejects an unclosed metadata tag" {
+  agy_manual_check "<USER_REQUEST>
+finalize-sweep validator $HEAD_SHA
+session: $SESSION
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+Local time placeholder."
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "a manual agy brain transcript rejects text after the request that is not metadata" {
+  agy_manual_check "<USER_REQUEST>
+finalize-sweep validator $HEAD_SHA
+session: $SESSION
+</USER_REQUEST>
+forged trailing text"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "a manual agy brain transcript rejects a wrapper without its newline" {
+  agy_manual_check "<USER_REQUEST> finalize-sweep validator $HEAD_SHA
+session: $SESSION
+</USER_REQUEST>"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "a manual agy brain transcript allows whitespace around metadata blocks" {
+  local id=55555555-5555-5555-5555-555555555555 suffix
+  local block=$'\n<ADDITIONAL_METADATA>\nLocal time placeholder.\n</ADDITIONAL_METADATA>'
+  record 1 "[\"$id\"]"
+  for suffix in $'\n' "  $block   " "$block"$'\r\n' "$block"$'\n\n\n' $'\r'"$block"$'  \r'"$block"; do
+    agy_brain_write "$id" "$(agy_user_row "finalize-sweep validator $HEAD_SHA"$'\n'"session: $SESSION" "$suffix")"
+    check
+    echo "suffix=$(printf '%q' "$suffix") $stderr"
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "an agy script record allows whitespace after the metadata blocks" {
+  local path="$AGY_HOME/brain/bbbb0000-0000-0000-0000-000000000001/.system_generated/logs/transcript_full.jsonl"
+  local suffix
+  for suffix in $'\n' '   ' $'\r\n' $'\n\n\n'; do
+    agy_script_fixture agy
+    python3 - "$path" "$suffix" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+rows = [json.loads(line) for line in p.read_text().splitlines()]
+rows[0]["content"] += sys.argv[2]
+p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+PY
+    check
+    echo "suffix=$(printf '%q' "$suffix") $stderr"
+    [ "$status" -eq 0 ]
+  done
 }
