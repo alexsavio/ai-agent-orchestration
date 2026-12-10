@@ -1370,6 +1370,8 @@ class App:
         self.on_doctor = looking
         self.watch_update()
         self.updates.poll()
+        if self.error == update_check.INSTALLING and not self.updates.busy():
+            self.load()
         self.shown_update = self.update_state()
         size = self.size()
         width, height = size.columns or 80, size.lines or 24

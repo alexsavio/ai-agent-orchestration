@@ -1045,7 +1045,7 @@ class OutdatedCodeTest(ViewCase):
         app.tick()
         return " ".join(self.frame().split())
 
-    def run_update(self, code):
+    def start_update(self, code):
         copy = self.schema()
         stub = self.origin / "install.sh"
         stub.write_text(
@@ -1061,7 +1061,10 @@ class OutdatedCodeTest(ViewCase):
         self.assertIn("u Update now", frame)
         self.keys(app, "u")
         self.updates.process.wait(60)
-        frame = self.shown(app)
+        return app
+
+    def run_update(self, code):
+        frame = self.shown(self.start_update(code))
         self.assertNotIn(self.BROKEN, frame)
         self.assertNotIn("unknown key", frame)
         self.assertIn("done link", frame)
@@ -1071,6 +1074,18 @@ class OutdatedCodeTest(ViewCase):
         import update_check
 
         self.assertIn(update_check.UPDATED, self.run_update(0))
+
+    def test_a_finished_update_leaves_no_installing_line(self):
+        import update_check
+
+        app = self.start_update(0)
+        app.load()  # A refresh that still sees the update running.
+        self.assertEqual(app.error, update_check.INSTALLING)
+        app.tick()
+        frame = " ".join(self.frame().split())
+        self.assertIn("done link", frame)
+        self.assertNotIn(update_check.INSTALLING, frame)
+        self.assertIn(update_check.UPDATED, frame)
 
     def test_own_failed_update_keeps_its_reason(self):
         frame = self.run_update(1)
