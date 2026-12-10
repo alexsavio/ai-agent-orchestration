@@ -4351,8 +4351,8 @@ pkill -f vite
             f"true &>/dev/null echo '{line40}' >>s40.sh; " * 2 + "bash s40.sh",
         ),
         (
-            "300 KB bash -c body in both &> readings, one scan budget",
-            "bash -c ': " + "x" * 300000 + "' &>/dev/null",
+            "270 KB shell stdin in both &> readings, one scan budget",
+            "echo '" + ": x" * 90000 + "' | bash &>/dev/null",
         ),
         (
             "inline program checked again in another folder",
