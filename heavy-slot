@@ -82,6 +82,8 @@ CHILD_PID=
 WATCH_PID=
 SLOT_FILE=
 LOCK_HELD=0
+LOCK_TAKING=0
+PENDING_SIGNAL=
 
 case $SLOT_MAX in ''|*[!0-9]*|0) printf 'heavy-slot: ORCH_HEAVY_SLOTS_MAX must be a positive integer\n' >&2; exit 64 ;; esac
 case $KILL_GRACE in ''|*[!0-9]*) printf 'heavy-slot: ORCH_HEAVY_SLOTS_KILL_GRACE must be a non-negative integer\n' >&2; exit 64 ;; esac
@@ -245,9 +247,7 @@ count_or_prune() {
   SLOT_COUNT=0
   if [ -d "$SLOT_DIR" ]; then
     trap '[ "$LOCK_HELD" -eq 0 ] || release_lock' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
+    trap_signals
     take_lock "$(( $(date +%s) + LOCK_MAX_AGE ))" || return "$?"
     scan_slots || return "$?"
     release_lock
@@ -301,7 +301,20 @@ clear_lock() {
 take_lock() {
   local deadline=${1:-} job_pid=${2:-} holder started reclaim_status
   mkdir -p "$SLOT_DIR" 2>/dev/null || { cannot_write_slot_dir; return $?; }
-  while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+  # A trap runs between any two commands, so a signal could land between mkdir and
+  # LOCK_HELD=1 and strand the lock. forward_signal holds it back while LOCK_TAKING is 1.
+  while :; do
+    LOCK_TAKING=1
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      printf '%s\n' "$$" >"$LOCK_DIR/pid"
+      date +%s >"$LOCK_DIR/started"
+      LOCK_HELD=1
+      LOCK_TAKING=0
+      handle_pending_signal
+      return 0
+    fi
+    LOCK_TAKING=0
+    handle_pending_signal
     if [ -n "$job_pid" ] && ! is_pid_live "$job_pid"; then return 1; fi
     if ! test -d "$LOCK_DIR"; then
       probe_slot_dir
@@ -326,9 +339,6 @@ take_lock() {
     fi
     sleep 1
   done
-  printf '%s\n' "$$" >"$LOCK_DIR/pid"
-  date +%s >"$LOCK_DIR/started"
-  LOCK_HELD=1
 }
 
 release_lock() {
@@ -346,6 +356,8 @@ release_lock() {
 
 cleanup() {
   local status=$? slot_pid='' pid_group='' deadline
+  # An exit from a signal trap in here would leave the rest of the cleanup undone.
+  trap '' INT TERM HUP
   stop_watch
   stop_probe
   [ "$LOCK_HELD" -eq 1 ] && release_lock
@@ -376,8 +388,26 @@ terminate_group() {
   is_group_live "$pgid" && kill -KILL -- "-$pgid" 2>/dev/null || true
 }
 
+trap_signals() {
+  trap 'forward_signal INT 130' INT
+  trap 'forward_signal TERM 143' TERM
+  trap 'forward_signal HUP 129' HUP
+}
+
+handle_pending_signal() {
+  local pending=$PENDING_SIGNAL
+  [ -n "$pending" ] || return 0
+  PENDING_SIGNAL=
+  # shellcheck disable=SC2086 # Two words: signal name and exit code.
+  forward_signal $pending
+}
+
 forward_signal() {
   local code=$2
+  if [ "$LOCK_TAKING" -eq 1 ]; then
+    PENDING_SIGNAL="$1 $2"
+    return 0
+  fi
   KILL_CODE=$code
   if [ -n "$CHILD_PID" ] && is_pid_live "$CHILD_PID"; then
     # Bash starts asynchronous children with SIGINT ignored. On macOS's Bash
@@ -510,7 +540,9 @@ take_slot() {
   JOB_NAME=$name
   SLOT_FILE="$SLOT_DIR/$name"
   deadline=$(( $(date +%s) + max ))
+  trap '[ "$LOCK_HELD" -eq 0 ] || release_lock' EXIT
   while :; do
+    trap_signals
     if ! take_lock "$deadline"; then
       printf 'NEED SLOT: %s waited %ss for one of %s heavy slots\n' "$name" "$WAIT_MAX" "$SLOT_MAX" >&2
       exit 75
@@ -533,9 +565,6 @@ take_slot() {
     fi
     if [ "$SLOT_COUNT" -lt "$SLOT_MAX" ]; then
       trap cleanup EXIT
-      trap 'forward_signal INT 130' INT
-      trap 'forward_signal TERM 143' TERM
-      trap 'forward_signal HUP 129' HUP
       mkdir -p "$NOTES_DIR" 2>/dev/null && printf '%s\n' "$NOTE" >"$NOTES_DIR/$name" 2>/dev/null
       JOB_START=$(date +%s)
       exec 3<&0
@@ -566,6 +595,8 @@ take_slot() {
       exit "$status"
     fi
     release_lock
+    # While it waits for a slot, a signal ends take at once, not after the sleep.
+    trap - INT TERM HUP
     if [ "$waited" -eq 0 ]; then
       waited=1
       emit_event WAIT "$$" "slots=$SLOT_COUNT/$SLOT_MAX"

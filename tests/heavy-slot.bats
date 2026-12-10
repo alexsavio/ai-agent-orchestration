@@ -1075,6 +1075,107 @@ twice_signal() {
   twice_signal HUP
 }
 
+# lock_signal <TERM|HUP|INT> <first|identity|cleanup> <mkdir|date>: send the signal while take is
+# between making the slot lock and recording that it holds it. A PATH shim makes that command slow.
+lock_signal() {
+  local sig=$1 when=$2 tool=$3 name=agent-locksig tries=0 code
+  case $sig in HUP) code=129 ;; INT) code=130 ;; TERM) code=143 ;; esac
+  mkdir "$TMP/shim"
+  cat >"$TMP/shim/$tool" <<'SHIM'
+#!/bin/bash
+real=/bin/${0##*/}
+slot=$ORCH_HEAVY_SLOTS_DIR/agent-locksig
+lock=$ORCH_HEAVY_SLOTS_DIR/.lock
+armed() {
+  [ ! -e "$TEST_ROOT/in-window" ] || return 1
+  case $SHIM_WHEN in
+    first) [ ! -e "$slot" ] ;;
+    identity) [ -e "$slot" ] ;;
+    cleanup) [ -e "$TEST_ROOT/job-ended" ] ;;
+  esac
+}
+hold() { : >"$TEST_ROOT/in-window"; sleep 1; }
+if [ "${0##*/}" = date ]; then
+  # `date +%s >lock/started`: the redirect has made the empty file, the lock has its pid.
+  [ -e "$lock/started" ] && [ ! -s "$lock/started" ] && armed && hold
+  exec "$real" "$@"
+fi
+"$real" "$@" || exit
+case ${1:-} in */.lock) armed && hold ;; esac
+exit 0
+SHIM
+  chmod +x "$TMP/shim/$tool"
+  # A background job starts with INT ignored, and bash cannot trap an ignored signal.
+  # shellcheck disable=SC2016 # Python and the child Bash receive these programs literally.
+  SHIM_WHEN=$when PATH="$TMP/shim:$PATH" ORCH_HEAVY_SLOTS_KILL_GRACE=1 python3 -c \
+    'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+    "$HELPER" take "$name" -- bash -c \
+    'echo $$ >"$TEST_ROOT/job.pid"; [ "$SHIM_WHEN" = cleanup ] && { until [ -e "$ORCH_HEAVY_SLOTS_DIR/.ids/agent-locksig" ]; do sleep 0.05; done; : >"$TEST_ROOT/job-ended"; exit 0; }; trap "" TERM HUP INT; sleep 20' &
+  pid=$!
+  while [ ! -e "$TMP/in-window" ] && [ "$tries" -lt 100 ]; do sleep 0.05; tries=$((tries + 1)); done
+  [ -e "$TMP/in-window" ]
+  kill -"$sig" "$pid"
+  status=0
+  wait "$pid" || status=$?
+  # A signal during cleanup comes after the job's end: take keeps the job's status.
+  [ "$when" = cleanup ] && code=0
+  [ "$status" -eq "$code" ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/.lock" ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/$name" ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/.ids/$name" ]
+  [ "$when" = first ] || ! kill -0 "$(cat "$TMP/job.pid")" 2>/dev/null
+}
+
+# bats test_tags=macos
+@test "HUP just after the identity lock is made frees the slot and the lock" {
+  lock_signal HUP identity mkdir
+}
+
+# bats test_tags=macos
+@test "TERM just after the identity lock is made frees the slot and the lock" {
+  lock_signal TERM identity mkdir
+}
+
+# bats test_tags=macos
+@test "INT just after the identity lock is made frees the slot and the lock" {
+  lock_signal INT identity mkdir
+}
+
+# bats test_tags=macos
+@test "TERM while the identity lock gets its start time frees the slot and the lock" {
+  lock_signal TERM identity date
+}
+
+# bats test_tags=macos
+@test "HUP just after the first lock is made leaves no lock behind" {
+  lock_signal HUP first mkdir
+  [ ! -e "$TMP/job.pid" ]
+}
+
+# bats test_tags=macos
+@test "TERM while the ended job's cleanup takes the lock still frees the slot" {
+  lock_signal TERM cleanup mkdir
+}
+
+# bats test_tags=macos
+@test "TERM while take waits for a slot ends it at once" {
+  ORCH_HEAVY_SLOTS_MAX=1 "$HELPER" take agent-holder -- sleep 30 &
+  holder=$!
+  wait_for_file "$ORCH_HEAVY_SLOTS_DIR/agent-holder"
+  ORCH_HEAVY_SLOTS_MAX=1 "$HELPER" take agent-waiter -- true &
+  pid=$!
+  wait_for_file "$(EVENTS)"
+  sleep 1
+  SECONDS=0
+  kill -TERM "$pid"
+  status=0
+  wait "$pid" || status=$?
+  [ "$status" -eq 143 ]
+  # The pause between two tries is 5 to 10 s, so a trap held for the sleep takes 4 s or more.
+  [ "$SECONDS" -le 2 ]
+  kill -TERM "$holder"
+}
+
 @test "the long-run watcher outlives its RUNLONG line and is gone when the job ends" {
   # shellcheck disable=SC2016 # The child Bash expands $1.
   ORCH_HEAVY_SLOTS_LONG_RUN=1 in_own_session "$HELPER" take agent-wstop-fired -- bash -c 'until [ -e "$1" ]; do sleep 0.1; done' _ "$TMP/release" &
