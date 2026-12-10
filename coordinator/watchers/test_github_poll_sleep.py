@@ -16,6 +16,9 @@ import github_poll as g
 
 # Tests patch g.time.monotonic, which is this process's time.monotonic.
 REAL_MONOTONIC = time.monotonic
+# The sleep tests expire through their fake clock. A real deadline this long lets
+# a slow runner start the children, and cannot pass for the sleep path.
+DEADLINE = 30
 
 
 def read_pid(path):
@@ -54,7 +57,7 @@ class SleepDeadlineTests(IsolatedTestCase):
             slept = []
 
             def sleeping_clock():
-                # Sleep only once the child has written; the supervisor's own 3 s
+                # Sleep only once the child has written; the supervisor's own
                 # deadline ends a child that never does.
                 now = real_monotonic()
                 if not slept and now - started > 0.15:
@@ -70,14 +73,19 @@ class SleepDeadlineTests(IsolatedTestCase):
 
                 def invoke(env, fds):
                     self.assertEqual(
-                        float(env["GITHUB_POLL_MONOTONIC_DEADLINE"]), started + 3
+                        float(env["GITHUB_POLL_MONOTONIC_DEADLINE"]),
+                        started + DEADLINE,
                     )
+                    # Outlasts the supervisor, which owns the real deadline.
                     return g.capture(
-                        g.supervised(command, env), env=env, pass_fds=fds, timeout=10
+                        g.supervised(command, env),
+                        env=env,
+                        pass_fds=fds,
+                        timeout=DEADLINE + 10,
                     )
 
                 with self.assertRaises(g.Deadline):
-                    g.run(command, invoke, timeout=3)
+                    g.run(command, invoke, timeout=DEADLINE)
                 pid = self.wait_pid(pidfile)
                 self.assertLess(real_monotonic() - slept[0], 1.35)
                 with self.assertRaises(ProcessLookupError):
@@ -112,11 +120,11 @@ class SleepDeadlineTests(IsolatedTestCase):
             slept = []
 
             def sleeping_clock():
-                # Sleep only once both processes have written; 2 s ends ones that never do.
+                # Sleep only once both processes have written; 20 s ends ones that never do.
                 now = real_monotonic()
                 if not slept and now - started > 0.15:
                     written = all(read_pid(path) is not None for path in paths)
-                    if written or now - started > 2:
+                    if written or now - started > 20:
                         slept.append(now)
                 return wall + (3600 if slept else 0)
 
@@ -128,7 +136,7 @@ class SleepDeadlineTests(IsolatedTestCase):
                 os.close(write_fd)
                 wait = process.wait
                 process.wait = lambda timeout=None: wait(
-                    timeout=3 if timeout is None else timeout
+                    timeout=DEADLINE if timeout is None else timeout
                 )
                 return process
 
@@ -138,9 +146,12 @@ class SleepDeadlineTests(IsolatedTestCase):
                     patch.object(g.time, "monotonic", return_value=started),
                     patch.object(g.time, "time", side_effect=sleeping_clock),
                 ):
-                    self.assertEqual(g.supervise(wall + 3, command), 124)
+                    self.assertEqual(g.supervise(wall + DEADLINE, command), 124)
                 for path in paths:
                     self.wait_pid(path)
+                self.assertTrue(
+                    slept, "the code under test never read the jumped clock"
+                )
                 self.assertLess(real_monotonic() - slept[0], 1.35)
                 # Both processes inherit the writer; EOF proves neither remains alive.
                 self.assertTrue(select.select([read_fd], [], [], 1)[0])
