@@ -1566,7 +1566,7 @@ class OutdatedCodeTest(IsolatedTestCase):
 
     @contextlib.contextmanager
     def finished_check_after_code_change(self, detected=False):
-        """A fetch that ends after the code changed; yields the app and its Doctor."""
+        """A fetch that ends after the code changed; yields the app, its Doctor and mark_shown."""
         copy = self.schema()
         release = threading.Event()
         self.addCleanup(release.set)
@@ -1584,9 +1584,13 @@ class OutdatedCodeTest(IsolatedTestCase):
             }
 
         doctor = Mock(return_value={"models": [], "tools": []})
-        with patch.object(update_check, "inspect_clone", slow_inspect):
+        self.out = io.StringIO()
+        with (
+            patch.object(update_check, "inspect_clone", slow_inspect),
+            patch.object(update_popup, "mark_shown") as shown,
+        ):
             app = self.view.App(
-                self.env, io.StringIO(), lambda: self.size, doctor_fn=doctor
+                self.env, self.out, lambda: self.size, doctor_fn=doctor
             )
             self.addCleanup(app.close)
             copy.write_text("new schema\n")
@@ -1594,12 +1598,12 @@ class OutdatedCodeTest(IsolatedTestCase):
                 app.load()
             release.set()
             app.doctor_thread.join(30)
-            yield app, doctor
+            yield app, doctor, shown
 
     def test_check_in_flight_starts_no_doctor_after_the_code_changed(self):
         for detected in (True, False):
             with self.subTest(detected=detected):
-                with self.finished_check_after_code_change(detected) as (_, doctor):
+                with self.finished_check_after_code_change(detected) as (_, doctor, _):
                     pass
                 doctor.assert_not_called()
 
@@ -1647,14 +1651,24 @@ class OutdatedCodeTest(IsolatedTestCase):
         self.assertFalse(app.closing)
 
     def test_found_check_before_the_next_refresh_shows_no_offer(self):
-        with (
-            self.finished_check_after_code_change() as (app, _),
-            patch.object(update_popup, "mark_shown") as shown,
-        ):
-            shown.reset_mock()
+        with self.finished_check_after_code_change() as (app, _, shown):
             app.poll()
-        shown.assert_not_called()
-        self.assertFalse(app.updates.offer)
+            shown.assert_not_called()
+            self.assertFalse(app.updates.offer)
+
+    def test_the_redraw_check_sees_the_outdated_state(self):
+        app = self.make_app()
+        before = app.state_snapshot()
+        app.outdated = not app.outdated
+        self.assertNotEqual(app.state_snapshot(), before)
+
+    def test_found_check_before_the_next_refresh_shows_the_reopen_line(self):
+        with self.finished_check_after_code_change() as (app, _, _):
+            app.tick()
+            frame = " ".join(self.frame().split())
+        self.assertTrue(app.outdated)
+        self.assertIn(update_check.CODE_CHANGED, frame)
+        self.assertNotIn(update_check.CHECKING, frame)
 
     def test_broken_file_with_unchanged_code_still_shows_the_error(self):
         self.schema()

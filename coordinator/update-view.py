@@ -305,7 +305,8 @@ class App:
         if self.check_found is not None:
             token, repo, lines, offer, sha = self.check_found
             self.check_found = None
-            if token is self.check_token and not self.code_changed():
+            self.check_code()
+            if token is self.check_token:
                 self.updates.lines, self.updates.offer = lines, offer
                 self.updates.update_sha = sha if offer else ""
                 self.offered_clone = repo if offer else None
@@ -341,6 +342,7 @@ class App:
             self.advisor,
             self.doctor_thread is not None,
             self.tool_log,
+            self.outdated,
         )
 
     def _launch_update(self):

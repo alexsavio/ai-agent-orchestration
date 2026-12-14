@@ -53,13 +53,13 @@ On a selected setting, `u` selects its default. `/` matches the full key (for ex
 - **Apply.** The footer counts changes still waiting to be applied. `a` checks for a running Feed Monitor with a heartbeat at most 180 seconds old, writes confirmed changes together, and appends one `SETTINGS APPLY <key>, <key> ...` line to the Coordinator's feed. The Coordinator handles any follow-up steps for the changed settings ([the rule](../skills/coordinate/SKILL.md)). If a staged edit conflicts with a value on disk, select its row and press `r` to discard that edit before applying the rest.
 - If notification fails after the write, the saved values stay on disk. On the close prompt, `a` applies any new edits and retries the notification, then closes on success. Press `s` to discard new edits, drop the notification, and close. Esc returns to the editor.
 
-When the installed settings code changes after the popup opened, every tab shows the reopen line in place of settings file errors, and the popup allows no check, update or edit until it is reopened. An update this popup ran keeps its steps and result on screen. While that update still runs, the tabs show its progress, and the reopen line appears after it ends.
+When the installed settings code changes after the popup opened, every tab shows the reopen line in place of settings file errors, and the popup starts no check or update and saves or applies no edit until it is reopened; an editor that is already open still takes typing. An update this popup ran keeps its steps and result on screen. While that update still runs, the tabs show its progress, and the reopen line appears after it ends.
 
 Limits: file 1 MiB, text field 4096 characters, list 200 entries, filter 64 characters, 3 write attempts when another program changes the file. One settings popup per Herdr session.
 
 ## ⬆️ Update from the popup
 
-Each time the `update` tab opens, it runs `git fetch` in the background in the clone `install.repo_path` names and compares the checked-out commit with its upstream. It shows `Checking for updates...`, then one of:
+Each time the `update` tab opens, unless the installed settings code changed under the popup (see above), it runs `git fetch` in the background in the clone `install.repo_path` names and compares the checked-out commit with its upstream. It shows `Checking for updates...`, then one of:
 
 - `Orchestrator is up to date.`
 - `Update available: N new changes.`, the subjects of up to 8 commits that affect installed files, newest first, and `and N more`.
