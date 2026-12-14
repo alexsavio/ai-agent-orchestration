@@ -1881,6 +1881,48 @@ class WatcherTests(IsolatedTestCase):
         raw[0]["rss"] = 2 * 1048576
         self.one("hog", raw, "GITBIG")
 
+    def test_git_fsmonitor_daemon_skips_gitlong_only(self):
+        raw = [
+            {
+                "pid": "42",
+                "rss": 1000,
+                "age": 180,
+                "start": "one",
+                "comm": "/usr/bin/git",
+                "command": (
+                    "/opt/homebrew/bin/git -c protocol.ext.allow=never "
+                    '-c core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref '
+                    "--format='%(objectname)'; }; f -c submodule.recurse=false "
+                    "fsmonitor--daemon run"
+                ),
+            },
+            {
+                "pid": "44",
+                "rss": 1000,
+                "age": 180,
+                "start": "two",
+                "comm": "/opt/Git Tools/bin/git",
+                "command": "/opt/Git Tools/bin/git fsmonitor--daemon run",
+            },
+        ]
+        self.assertIsNone(self.cycle("hog", raw))
+        self.assertEqual(w.conditions("hog", raw), {})
+        raw[0]["rss"] = 2 * 1048576
+        self.one("hog", raw, "GITBIG")
+
+    def test_git_other_subcommand_with_global_opts_still_raises_gitlong(self):
+        raw = [
+            {
+                "pid": "43",
+                "rss": 1000,
+                "age": 180,
+                "start": "one",
+                "comm": "/usr/bin/git",
+                "command": "git -C /repo -c core.fsmonitor=true status",
+            }
+        ]
+        self.one("hog", raw, "GITLONG")
+
     def test_machine_all_limits_jitter_and_recovery(self):
         bad_values = {
             "host": {
