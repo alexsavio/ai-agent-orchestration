@@ -1097,7 +1097,7 @@ class App:
         if self.confirm_close:
             self.confirm_close = False
             return
-        if self.doctor_open() and self.doctor.escape():
+        if self.doctor_open() and not self.outdated and self.doctor.escape():
             return
         if self.field:
             self.field = None
@@ -1109,6 +1109,7 @@ class App:
             self.request_close()
 
     def click(self, column, line):
+        self.check_code()
         if self.confirm_close or self.field or self.editor:
             return
         if line in self.statusline_hits:

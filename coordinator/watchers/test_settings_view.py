@@ -1183,6 +1183,47 @@ class OutdatedCodeTest(ViewCase):
                     self.keys(app, "\r")
                 start.assert_not_called()
 
+    def click_before_the_refresh(self, send):
+        copy = self.schema()
+        app = self.app()
+        app.render()
+        self.change_code(copy)
+        send(app, self.view.VALUE_COLUMN, next(iter(app.hits)))
+        self.assertIsNone(app.field)
+        self.assertIsNone(app.editor)
+        self.assertEqual(app.pending, {})
+
+    def test_click_before_the_next_refresh_opens_no_editor(self):
+        self.click_before_the_refresh(lambda app, column, line: app.click(column, line))
+
+    def test_fed_click_before_the_next_refresh_opens_no_editor(self):
+        self.click_before_the_refresh(
+            lambda app, column, line: app.feed(f"\x1b[<0;{column};{line}M")
+        )
+
+    def test_escape_on_an_outdated_doctor_tab_closes_the_popup(self):
+        copy = self.schema()
+        app = self.app()
+        panel = self.view.doctor_tab.DoctorTab(self.env)
+        self.addCleanup(panel.close)
+        panel.mode = "log"
+        app.doctor, app.on_doctor = panel, True
+        app.show_tab(self.view.DOCTOR_TAB)
+        self.change_code(copy)
+        app.load()
+        self.keys(app, ESC)
+        self.assertEqual(panel.mode, "log")
+        self.assertTrue(app.closing)
+
+    def test_key_between_the_update_exit_and_the_poll_leaves_no_installing_line(self):
+        import update_check
+
+        app = self.start_update(0)
+        self.assertTrue(app.updates.busy())
+        self.keys(app, "down")
+        self.assertNotEqual(app.error, update_check.INSTALLING)
+        self.assertNotIn(update_check.INSTALLING, " ".join(self.frame().split()))
+
     def test_broken_file_with_unchanged_code_still_shows_the_error(self):
         import update_check
 

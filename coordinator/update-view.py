@@ -305,7 +305,7 @@ class App:
         if self.check_found is not None:
             token, repo, lines, offer, sha = self.check_found
             self.check_found = None
-            if token is self.check_token:
+            if token is self.check_token and not self.code_changed():
                 self.updates.lines, self.updates.offer = lines, offer
                 self.updates.update_sha = sha if offer else ""
                 self.offered_clone = repo if offer else None
@@ -412,7 +412,13 @@ class App:
             if until is not None:
                 self.remind(until)
 
+    def check_code(self):
+        """Input can arrive before the next refresh notices new code."""
+        if not self.outdated and self.code_changed():
+            self.load()
+
     def key(self, token):
+        self.check_code()
         arrow = ARROW.fullmatch(token)
         if arrow:
             if not (self.picker and self.picker["mode"] == "type"):
@@ -447,12 +453,14 @@ class App:
             self.later()
 
     def escape(self):
+        self.check_code()
         if self.picker:
             self.picker, self.status = None, ""
         else:
             self.later()
 
     def click(self, column, line):
+        self.check_code()
         for row, first, last, name in self.hits:
             if row == line and first <= column <= last:
                 self.action(name)

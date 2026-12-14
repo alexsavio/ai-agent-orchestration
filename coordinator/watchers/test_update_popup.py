@@ -1596,6 +1596,82 @@ class OutdatedCodeTest(IsolatedTestCase):
                     app.doctor_thread.join(30)
                 doctor.assert_not_called()
 
+    def stale_app(self, copy):
+        """An offered popup; the caller changes the code before the next refresh."""
+        copy.write_text("old schema\n")
+        app = self.make_app()
+        self.assertTrue(app.offered())
+        return app
+
+    def test_leaving_before_the_next_refresh_dismisses_nothing(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        for how in ("q", "\x1b", "click"):
+            with self.subTest(how=how):
+                app = self.stale_app(copy)
+                hit = next(h for h in app.hits if h[3] == "later")
+                copy.write_text("new schema\n")
+                with patch.object(update_popup, "dismiss") as dismiss:
+                    if how == "click":
+                        app.click(hit[1], hit[0])
+                    else:
+                        self.keys(app, how)
+                dismiss.assert_not_called()
+                self.assertTrue(app.closing)
+
+    def test_reminder_key_before_the_next_refresh_opens_no_picker(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        app = self.stale_app(copy)
+        copy.write_text("new schema\n")
+        self.keys(app, "r")
+        self.assertIsNone(app.picker)
+
+    def test_reminder_pick_before_the_next_refresh_schedules_nothing(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        app = self.stale_app(copy)
+        self.keys(app, "r")
+        self.assertIsNotNone(app.picker)
+        copy.write_text("new schema\n")
+        with patch.object(update_popup, "schedule_remind") as schedule:
+            self.keys(app, next(iter(self.view.PICK_KEYS)))
+        schedule.assert_not_called()
+        self.assertFalse(app.closing)
+
+    def test_found_check_before_the_next_refresh_shows_no_offer(self):
+        copy = self.schema()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow_inspect(*_, fetch, **__):
+            if fetch:
+                release.wait(30)
+            return {
+                "error": "",
+                "offer": fetch,
+                "count": 1,
+                "subjects": ["x"],
+                "update_sha": "abc",
+            }
+
+        doctor = Mock(return_value={"models": [], "tools": []})
+        with (
+            patch.object(update_check, "inspect_clone", slow_inspect),
+            patch.object(update_popup, "mark_shown") as shown,
+        ):
+            app = self.view.App(
+                self.env, io.StringIO(), lambda: self.size, doctor_fn=doctor
+            )
+            self.addCleanup(app.close)
+            copy.write_text("new schema\n")
+            release.set()
+            app.doctor_thread.join(30)
+            shown.reset_mock()
+            app.poll()
+        shown.assert_not_called()
+        self.assertFalse(app.updates.offer)
+
     def test_broken_file_with_unchanged_code_still_shows_the_error(self):
         self.schema()
         self.add_new_key()
