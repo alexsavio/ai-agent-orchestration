@@ -1184,23 +1184,16 @@ class OutdatedCodeTest(ViewCase):
                     self.keys(app, "\r")
                 start.assert_not_called()
 
-    def click_before_the_refresh(self, send):
+    def test_click_before_the_next_refresh_opens_no_editor(self):
         copy = self.schema()
         app = self.app()
         app.render()
         self.change_code(copy)
-        send(app, self.view.VALUE_COLUMN, next(iter(app.hits)))
+        column, line = self.view.VALUE_COLUMN, next(iter(app.hits))
+        app.feed(f"\x1b[<0;{column};{line}M")
         self.assertIsNone(app.field)
         self.assertIsNone(app.editor)
         self.assertEqual(app.pending, {})
-
-    def test_click_before_the_next_refresh_opens_no_editor(self):
-        self.click_before_the_refresh(lambda app, column, line: app.click(column, line))
-
-    def test_fed_click_before_the_next_refresh_opens_no_editor(self):
-        self.click_before_the_refresh(
-            lambda app, column, line: app.feed(f"\x1b[<0;{column};{line}M")
-        )
 
     def test_escape_on_an_outdated_doctor_tab_closes_the_popup(self):
         copy = self.schema()
@@ -1221,7 +1214,7 @@ class OutdatedCodeTest(ViewCase):
 
         app = self.start_update(0)
         self.assertTrue(app.updates.busy())
-        self.keys(app, "down")
+        self.keys(app, DOWN)
         self.assertNotEqual(app.error, update_check.INSTALLING)
         self.assertNotIn(update_check.INSTALLING, " ".join(self.frame().split()))
 

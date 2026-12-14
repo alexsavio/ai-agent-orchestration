@@ -1564,36 +1564,43 @@ class OutdatedCodeTest(IsolatedTestCase):
                 app.start_checks()
         seed.assert_not_called()
 
+    @contextlib.contextmanager
+    def finished_check_after_code_change(self, detected=False):
+        """A fetch that ends after the code changed; yields the app and its Doctor."""
+        copy = self.schema()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        # Only the fetch waits; the local seed finds nothing.
+        def slow_inspect(*_, fetch, **__):
+            if fetch:
+                release.wait(30)
+            return {
+                "error": "",
+                "offer": fetch,
+                "count": 1,
+                "subjects": ["x"],
+                "update_sha": "abc",
+            }
+
+        doctor = Mock(return_value={"models": [], "tools": []})
+        with patch.object(update_check, "inspect_clone", slow_inspect):
+            app = self.view.App(
+                self.env, io.StringIO(), lambda: self.size, doctor_fn=doctor
+            )
+            self.addCleanup(app.close)
+            copy.write_text("new schema\n")
+            if detected:
+                app.load()
+            release.set()
+            app.doctor_thread.join(30)
+            yield app, doctor
+
     def test_check_in_flight_starts_no_doctor_after_the_code_changed(self):
         for detected in (True, False):
             with self.subTest(detected=detected):
-                copy = self.schema()
-                release = threading.Event()
-                self.addCleanup(release.set)
-
-                # Only the fetch waits; the local seed finds nothing.
-                def slow_inspect(*_, fetch, release=release, **__):
-                    if fetch:
-                        release.wait(30)
-                    return {
-                        "error": "",
-                        "offer": fetch,
-                        "count": 1,
-                        "subjects": ["x"],
-                        "update_sha": "abc",
-                    }
-
-                doctor = Mock(return_value={"models": [], "tools": []})
-                with patch.object(update_check, "inspect_clone", slow_inspect):
-                    app = self.view.App(
-                        self.env, io.StringIO(), lambda: self.size, doctor_fn=doctor
-                    )
-                    self.addCleanup(app.close)
-                    copy.write_text("new schema\n")
-                    if detected:
-                        app.load()
-                    release.set()
-                    app.doctor_thread.join(30)
+                with self.finished_check_after_code_change(detected) as (_, doctor):
+                    pass
                 doctor.assert_not_called()
 
     def stale_app(self, copy):
@@ -1640,33 +1647,10 @@ class OutdatedCodeTest(IsolatedTestCase):
         self.assertFalse(app.closing)
 
     def test_found_check_before_the_next_refresh_shows_no_offer(self):
-        copy = self.schema()
-        release = threading.Event()
-        self.addCleanup(release.set)
-
-        def slow_inspect(*_, fetch, **__):
-            if fetch:
-                release.wait(30)
-            return {
-                "error": "",
-                "offer": fetch,
-                "count": 1,
-                "subjects": ["x"],
-                "update_sha": "abc",
-            }
-
-        doctor = Mock(return_value={"models": [], "tools": []})
         with (
-            patch.object(update_check, "inspect_clone", slow_inspect),
+            self.finished_check_after_code_change() as (app, _),
             patch.object(update_popup, "mark_shown") as shown,
         ):
-            app = self.view.App(
-                self.env, io.StringIO(), lambda: self.size, doctor_fn=doctor
-            )
-            self.addCleanup(app.close)
-            copy.write_text("new schema\n")
-            release.set()
-            app.doctor_thread.join(30)
             shown.reset_mock()
             app.poll()
         shown.assert_not_called()
