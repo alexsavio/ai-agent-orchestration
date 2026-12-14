@@ -1589,9 +1589,7 @@ class OutdatedCodeTest(IsolatedTestCase):
             patch.object(update_check, "inspect_clone", slow_inspect),
             patch.object(update_popup, "mark_shown") as shown,
         ):
-            app = self.view.App(
-                self.env, self.out, lambda: self.size, doctor_fn=doctor
-            )
+            app = self.view.App(self.env, self.out, lambda: self.size, doctor_fn=doctor)
             self.addCleanup(app.close)
             copy.write_text("new schema\n")
             if detected:
