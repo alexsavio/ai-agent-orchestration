@@ -22,3 +22,6 @@ The user set the rule that an architect obeys the Coordinator themselves ("It mu
 
 A quiet pass is how a regression ships.
 
+Reviewer workspaces left open hold file handles, clutter the sidebar, and imply work that is not happening.
+
+An initiative page holds the facts a successor needs in one place; a fact kept in a separate memory file is one the successor does not read, and contradicts.

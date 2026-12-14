@@ -19,8 +19,18 @@ FOOTER = (
 )
 
 
-def screen(*composer_lines, above="\x1b[0m\x1b[38;2;153;153;153m✻ Crunched\x1b[0m\r"):
-    return "\n".join([above, RULE, *composer_lines, RULE, FOOTER])
+def rule(text):
+    return f"\x1b[0m\x1b[38;2;136;136;136m{text}\x1b[0m\r"
+
+
+def screen(
+    *composer_lines,
+    above="\x1b[0m\x1b[38;2;153;153;153m✻ Crunched\x1b[0m\r",
+    top=RULE,
+    bottom=RULE,
+    footer=FOOTER,
+):
+    return "\n".join([above, top, *composer_lines, bottom, footer])
 
 
 class TypedTextTest(IsolatedTestCase):
@@ -109,6 +119,78 @@ class TypedTextTest(IsolatedTestCase):
             composer.typed_text(RULE + "\nDo you want to proceed?\n" + RULE)
         )
 
+    def test_named_top_border_reads_empty_and_typed(self):
+        colored = (
+            "\x1b[0m\x1b[38;2;136;136;136m── "
+            "\x1b[38;2;255;255;255mdemo-session"
+            "\x1b[38;2;136;136;136m " + "─" * 24 + "\x1b[0m\r"
+        )
+        borders = (
+            rule("── demo-session " + "─" * 24),
+            rule("─ demo-session " + "─" * 25),
+            rule("demo-session " + "─" * 27),
+            rule("── long-demo-session-name ─"),
+            rule("─ long-demo-session-name ─"),
+            rule("─" * 24 + " demo-session ─"),
+            rule("─" * 24 + " demo-session"),
+            colored,
+        )
+        suggestion = '❯\xa0\x1b[0m\x1b[2mTry "hello"\x1b[0m\r'
+        for border in borders:
+            with self.subTest(border=border):
+                self.assertEqual(composer.typed_text(screen("❯\xa0\r", top=border)), "")
+                self.assertEqual(
+                    composer.typed_text(screen(suggestion, top=border)), ""
+                )
+                self.assertEqual(
+                    composer.typed_text(screen("❯\xa0hello\r", top=border)), "hello"
+                )
+
+    def test_named_bottom_border_reads_empty_and_typed(self):
+        borders = (
+            rule("── demo-session " + "─" * 24),
+            rule("── long-demo-session-name ─"),
+            rule("demo-session " + "─" * 27),
+        )
+        for border in borders:
+            with self.subTest(border=border):
+                self.assertEqual(
+                    composer.typed_text(screen("❯\xa0\r", bottom=border)), ""
+                )
+                self.assertEqual(
+                    composer.typed_text(screen("❯\xa0hello\r", bottom=border)), "hello"
+                )
+
+    def test_prompt_ending_with_rule_stays_typed(self):
+        for line, expected in (
+            ("❯\xa0note ───\r", "note ───"),
+            ("❯\xa0" + "─" * 10 + "\r", "─" * 10),
+            ("!\xa0" + "─" * 10 + "\r", "!\xa0" + "─" * 10),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(composer.typed_text(screen(line)), expected)
+
+    def test_indented_named_rule_stays_inside_the_composer(self):
+        nested = "── demo-session " + "─" * 10
+        typed = composer.typed_text(screen("❯\xa0keep this\r", f"  {nested}\r"))
+        self.assertEqual(typed, f"keep this\n{nested}")
+
+    def test_divider_below_footer_does_not_count_as_typed(self):
+        footer = f"{FOOTER}\n{rule('─' * 24 + ' demo-session ─')}"
+        self.assertEqual(composer.typed_text(screen("❯\xa0\r", footer=footer)), "")
+
+    def test_non_rule_dash_lines_are_not_borders(self):
+        for fake in (
+            "─\r",
+            "──\r",
+            "─   ─\r",
+            "plain ─ text\r",
+            "─ item\r",
+            "text ─\r",
+        ):
+            with self.subTest(fake=fake):
+                self.assertIsNone(composer.typed_text(screen("❯\xa0\r", top=fake)))
+
 
 class MainTest(IsolatedTestCase):
     def run_main(self, stdout="", error=None):
@@ -140,3 +222,13 @@ class MainTest(IsolatedTestCase):
     def test_failed_read_exits_two(self):
         failure = subprocess.CalledProcessError(1, "herdr")
         self.assertEqual(self.run_main(error=failure)[:2], (2, "unknown"))
+
+    def test_named_border_empty_exits_zero(self):
+        named = rule("── demo-session " + "─" * 24)
+        self.assertEqual(self.run_main(screen("❯\xa0\r", top=named))[:2], (0, "empty"))
+
+    def test_named_border_typed_exits_one(self):
+        named = rule("── demo-session " + "─" * 24)
+        self.assertEqual(
+            self.run_main(screen("❯\xa0hello\r", top=named))[:2], (1, "typed: hello")
+        )

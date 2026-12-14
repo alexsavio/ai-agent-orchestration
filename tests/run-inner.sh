@@ -24,7 +24,7 @@ for suite in $suites; do
   esac
 done
 if [ "${#bats_files[@]}" -gt 0 ]; then
-  if [ "$jobs" -gt 1 ] && parallel --version 2>/dev/null | grep -q '^GNU parallel'; then
+  if [ "$jobs" -gt 1 ] && grep -q '^GNU parallel' < <(parallel --version 2>/dev/null); then
     bats --jobs "$jobs" "$@" "${bats_files[@]}"
   else
     [ "$jobs" -le 1 ] || printf 'GNU parallel not found; bats runs one test at a time\n'

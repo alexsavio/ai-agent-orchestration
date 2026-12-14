@@ -12,10 +12,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import orch_settings
+
 from coordinator.watchers import agy_conversation
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -802,13 +806,23 @@ class GateError(Exception):
     """A gate that cannot read GitHub, Git or its settings."""
 
 
-def gh_json(*args):
+def github_timeout(deadline):
+    timeout = (
+        GH_TIMEOUT if deadline is None else min(GH_TIMEOUT, deadline - time.monotonic())
+    )
+    if timeout <= 0:
+        raise GateError("GitHub gate deadline exceeded")
+    return timeout
+
+
+def gh_json(*args, deadline=None):
+    timeout = github_timeout(deadline)
     try:
         done = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT
+            ["gh", *args], capture_output=True, text=True, timeout=timeout
         )
     except subprocess.TimeoutExpired:
-        raise GateError(f"gh {' '.join(args)} timed out after {GH_TIMEOUT}s") from None
+        raise GateError(f"gh {' '.join(args)} timed out after {timeout:.3g}s") from None
     except OSError as error:
         raise GateError(f"cannot run gh: {error}") from error
     if done.returncode:
@@ -818,6 +832,34 @@ def gh_json(*args):
         return json.loads(done.stdout)
     except ValueError as error:
         raise GateError(f"gh {' '.join(args)}: not JSON: {error}") from error
+
+
+def github_login(deadline=None):
+    user = gh_json("api", "user", deadline=deadline)
+    login = user.get("login") if isinstance(user, dict) else None
+    if not isinstance(login, str) or not login:
+        raise GateError("cannot read the authenticated GitHub login")
+    return login.casefold()
+
+
+def configured_author_login(*, viewer=None, deadline=None):
+    try:
+        login = orch_settings.resolved_global(
+            orch_settings.config_path(os.environ), os.environ
+        )["ORCH_PR_AUTHOR"]
+    except orch_settings.ConfigError as error:
+        raise GateError(str(error)) from error
+    return (viewer or github_login(deadline)) if login == "@me" else login.casefold()
+
+
+def actor_login(actor):
+    return ((actor or {}).get("login") or "").casefold()
+
+
+def trusted_sweep_logins(author, own_login, reviewer):
+    if own_login and author != own_login:
+        return {own_login}
+    return {author, reviewer} - {""}
 
 
 def record_problem(record, head):
@@ -835,24 +877,46 @@ def record_problem(record, head):
     return None
 
 
-def finalize_enabled(repo, base):
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import orch_settings
+def base_settings_text(base, filename):
+    listed = gate_git("ls-tree", "--name-only", base, "--", filename)
+    return gate_git("show", f"{base}:{filename}") if listed.strip() else ""
 
-    if "ORCH_REVIEW_FINALIZE_COMMANDS" in os.environ:
-        return bool(os.environ["ORCH_REVIEW_FINALIZE_COMMANDS"])
+
+def github_settings_text(repo, base, filename, deadline):
+    tree = gh_json("api", f"repos/{repo}/git/trees/{base}", deadline=deadline)["tree"]
+    for entry in tree:
+        if entry["path"] == filename:
+            blob = gh_json(
+                "api", f"repos/{repo}/git/blobs/{entry['sha']}", deadline=deadline
+            )
+            return base64.b64decode(blob["content"]).decode()
+    return ""
+
+
+def committed_settings(repo, base, *, remote=False, deadline=None):
     if not isinstance(base, str) or not SHA.fullmatch(base):
         raise GateError("the PR response has no valid base.sha")
-    listed = gate_git("ls-tree", "--name-only", base, "--", orch_settings.REPO_FILE)
-    text = (
-        gate_git("show", f"{base}:{orch_settings.REPO_FILE}") if listed.strip() else ""
-    )
+    filename = orch_settings.REPO_FILE
+    label = f"{repo}@{base}:{filename}"
     try:
-        return bool(
-            orch_settings.load_remote(repo, base, text)["ORCH_REVIEW_FINALIZE_COMMANDS"]
+        text = (
+            github_settings_text(repo, base, filename, deadline)
+            if remote
+            else base_settings_text(base, filename)
         )
-    except (orch_settings.ConfigError, OSError) as error:
-        raise GateError(f"cannot read finalize settings: {error}") from error
+        return {
+            setting.key: value
+            for setting, value in orch_settings.validate(
+                orch_settings.parse(text, label), label, "repo"
+            ).items()
+        }
+    except (OSError, ValueError) as error:
+        raise GateError(f"cannot read committed settings: {error}") from error
+
+
+def finalize_enabled(config):
+    setting = orch_settings.BY_KEY[orch_settings.FINALIZE_SETTING]
+    return bool(config.get(setting.key, setting.default))
 
 
 def pr_merge_base(base, head):
@@ -866,6 +930,13 @@ def pr_merge_base(base, head):
             f"git cannot find the merge base of live base {base} and {head}"
         )
     return found.strip()
+
+
+def github_merge_base(repo, base, head, *, deadline):
+    comparison = gh_json(
+        "api", f"repos/{repo}/compare/{base}...{head}?per_page=1", deadline=deadline
+    )
+    return comparison["merge_base_commit"]["sha"]
 
 
 def review_disputes(body):
@@ -911,10 +982,66 @@ class OpenFix(str):
     """A valid reusable record whose remaining fixes need reviewer assessment."""
 
 
+def gate_evidence(
+    url,
+    head,
+    base_ref,
+    merge_base,
+    trusted,
+    comments,
+    review_body,
+    record_info=None,
+    *,
+    check_ancestry=False,
+):
+    latest = None
+    for comment in comments:
+        if actor_login(comment.get("user")) not in trusted:
+            continue
+        record = comment_record(comment.get("body") or "")
+        if (
+            record
+            and record.get("pr") == url
+            and record.get("head") == head
+            and record.get("kind") == "full"
+        ):
+            latest = (record, comment.get("id"))
+    if not latest:
+        return (
+            f"no full orch-sweep comment by a trusted login for the exact head {head}"
+        )
+    record, cid = latest
+    why = record_problem(record, head)
+    if why:
+        return why
+    if check_ancestry:
+        why = gate_since(record["base"], head)
+        if why:
+            return why
+    merge_base = merge_base()
+    if record["base"] != merge_base:
+        return f"the PR base changed since the full sweep: it swept from {record['base']}, and {base_ref} gives {merge_base}; run orch-sweep run"
+    if record_info is not None:
+        record_info["comment_id"] = cid
+    if record["open_fix"] and callable(review_body):
+        review_body = review_body()
+    disputes = review_disputes(review_body if isinstance(review_body, str) else None)
+    undisputed = [
+        f"{cid}/{item['id']}"
+        for item in record["items"]
+        if item["class"] == "fix" and (cid, item["id"]) not in disputes
+    ]
+    if undisputed:
+        return OpenFix(
+            f"the full sweep of {head} has {len(undisputed)} open fix findings; disputes parsed: {len(disputes)}; undisputed: {', '.join(undisputed)}"
+        )
+    return None
+
+
 def gate(url, head, review_body=None, record_info=None):
     """Why the PR may not be approved, else None; raises GateError on a failed read.
 
-    record_info, when supplied, receives the validated comment id for CLI output.
+    record_info, when supplied, receives the sweep status for CLI output.
     """
     match = GATE_PR_URL.fullmatch(url)
     if not match:
@@ -926,44 +1053,20 @@ def gate(url, head, review_body=None, record_info=None):
     live = (pr.get("head") or {}).get("sha")
     if live != head:
         return f"the PR head is {live}, not {head}"
-    if not finalize_enabled(repo, (pr.get("base") or {}).get("sha")):
+    base = pr.get("base") or {}
+    if not finalize_enabled(committed_settings(repo, base.get("sha"))):
+        if record_info is not None:
+            record_info["disabled"] = True
         return None
-    base_ref = (pr.get("base") or {}).get("ref")
-    merge_base = pr_merge_base((pr.get("base") or {}).get("sha"), head)
-    me = gh_json("api", "user").get("login")
-    trusted = {me, (pr.get("user") or {}).get("login")} - {None}
-    if not me:
-        raise GateError("cannot read the reviewer login")
+    merge_base = pr_merge_base(base.get("sha"), head)
+    me = github_login()
+    own_login = configured_author_login(viewer=me)
+    trusted = trusted_sweep_logins(actor_login(pr.get("user")), own_login, me)
     pages = gh_json(
         "api", "--paginate", "--slurp", f"repos/{repo}/issues/{number}/comments"
     )
-    latest = None
-    for comment in (c for page in pages for c in page):
-        if (comment.get("user") or {}).get("login") not in trusted:
-            continue
-        record = comment_record(comment.get("body") or "")
-        if (
-            record
-            and record.get("pr") == url
-            and record.get("head") == head
-            and record.get("kind") == "full"
-        ):
-            latest = (record, comment.get("id"))
-    if not latest:
-        return f"no full orch-sweep comment by the reviewer or PR author for the exact head {head}"
-    record, cid = latest
-    why = record_problem(record, head)
-    if why:
-        return why
-    why = gate_since(record["base"], head)
-    if why:
-        return why
-    if record["base"] != merge_base:
-        return f"the PR base changed since the full sweep: it swept from {record['base']}, and {base_ref} gives {merge_base}; run orch-sweep run"
-    if record_info is not None:
-        record_info["comment_id"] = cid
-    has_fixes = record["open_fix"]
-    if review_body is None and has_fixes:
+
+    def latest_review_body():
         reviews = gh_json(
             "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/reviews"
         )
@@ -971,24 +1074,23 @@ def gate(url, head, review_body=None, record_info=None):
             r
             for page in reviews
             for r in page
-            if (r.get("user") or {}).get("login") == me
+            if actor_login(r.get("user")) == me
             and r.get("commit_id") == head
             and r.get("submitted_at")
         ]
-        review_body = (
-            max(own, key=lambda r: r["submitted_at"]).get("body") if own else ""
-        )
-    disputes = review_disputes(review_body)
-    undisputed = [
-        f"{cid}/{item['id']}"
-        for item in record["items"]
-        if item["class"] == "fix" and (cid, item["id"]) not in disputes
-    ]
-    if undisputed:
-        return OpenFix(
-            f"the full sweep of {head} has {len(undisputed)} open fix findings; disputes parsed: {len(disputes)}; undisputed: {', '.join(undisputed)}"
-        )
-    return None
+        return max(own, key=lambda r: r["submitted_at"]).get("body") if own else ""
+
+    return gate_evidence(
+        url,
+        head,
+        base.get("ref"),
+        lambda: merge_base,
+        trusted,
+        (c for page in pages for c in page),
+        latest_review_body if review_body is None else review_body,
+        record_info,
+        check_ancestry=True,
+    )
 
 
 class Parser(argparse.ArgumentParser):
@@ -1024,6 +1126,8 @@ def main(argv):
             return 2
         if record_info.get("comment_id"):
             print(f"RECORD_COMMENT {record_info['comment_id']}", flush=True)
+        if record_info.get("disabled"):
+            print("SWEEP_DISABLED")
         if found:
             if isinstance(found, OpenFix):
                 print("RECORD_REUSABLE", flush=True)

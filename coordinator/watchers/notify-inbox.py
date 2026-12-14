@@ -552,7 +552,7 @@ def snapshot_lines(mode, before):
         return [
             line
             for key, line in before.items()
-            if not key.startswith(w.WINDOW_WARN_PREFIX)
+            if key != w.RECYCLE_READINGS and not key.startswith(w.WINDOW_WARN_PREFIX)
         ]
     if mode == "hog":
         return list(before.values())
@@ -730,6 +730,7 @@ def history(base, cursor, modes, now, late=None):
                 seen = 0
         if mode in ("workers", "todo") and late is not None:
             prefixes = (
+                "ARCHITECT IDLE ",
                 "WORKER DONE ",
                 "WORKER QUESTION ",
                 "WORKER ANSWER ",
@@ -777,6 +778,7 @@ def history(base, cursor, modes, now, late=None):
                         for line in alert.get("events", [])
                         if not line.startswith(
                             (
+                                "ARCHITECT IDLE ",
                                 "WORKER DONE ",
                                 "WORKER QUESTION ",
                                 "WORKER ANSWER ",

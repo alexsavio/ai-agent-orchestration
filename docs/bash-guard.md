@@ -8,7 +8,7 @@ For agy (Gemini) workers, `hooks/guard-bash-agy.py` sends each `run_command` and
 
 It denies:
 
-- A raw `herdr agent start` of any kind whose Herdr agent name contains `architect`, ignoring case. The Coordinator can still pass an architect's Claude session name to `--name` or `--remote-control` after `--`.
+- A raw `herdr agent start` of any kind whose Herdr agent name contains `architect`, ignoring case. The Coordinator can still pass an architect's Claude session name to `--remote-control` after `--`, and to `--env CLAUDE_CODE_SESSION_NAME=…` on `tab create` or `pane split`.
 - `git push` to `main` or `master` in code repositories (including `--all`, `--mirror`, `:` and glob refspecs). Push a branch and open a PR; GitHub wiki remotes are allowed.
 - AI attribution in commit messages, PR titles and PR bodies, such as `Co-Authored-By: Claude` or "Generated with Claude Code".
 - Broad process kills. Stop your own pid instead.

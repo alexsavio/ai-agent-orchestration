@@ -106,6 +106,7 @@ APPLIES = {
         "workers.wait_s",
         "workers.wait_repeat_s",
         "workers.idle_s",
+        "architects.idle_s",
     ),
     **_applies(
         BOTH,
@@ -124,7 +125,6 @@ APPLIES = {
     ),
     **_applies(
         INSTALL,
-        "pr.author",
         "legacy.map_repo",
         "install.repo_path",
         "install.env",
@@ -138,6 +138,7 @@ APPLIES = {
     ),
     **_applies(
         SCRIPTS_AND_SERVICES,
+        "pr.author",
         "watchers.python3",
         "herdr.bin",
     ),
@@ -168,7 +169,7 @@ EFFECT = {
 HELP = {
     "doctor.ai": "Offers AI advice in the Doctor tab.",
     "doctor.timeout_s": "Limits how long Doctor waits for AI advice.",
-    "pr.author": "Chooses whose open pull requests the audit watches.",
+    "pr.author": "Identifies the GitHub account used by the audit and acceptance gate.",
     "pr.since": "Sets the earliest update date for pull requests in the audit.",
     "pr.bot_reviewer_login": "Chooses which review bot can trigger an alert.",
     "audit.packs_max": "Sets the Git pack file count that triggers an alert.",
@@ -247,6 +248,7 @@ HELP = {
     "workers.wait_s": "Sets how long a worker can be idle or done before the first waiting alert.",
     "workers.wait_repeat_s": "Sets how often waiting and failed-answer alerts repeat.",
     "workers.idle_s": "Sets how long a worker without an open pull request can sit idle before an alert.",
+    "architects.idle_s": "Sets how long a tagged architect can sit idle or done before an alert goes to the Coordinator.",
     "pr_tabs.org": "Chooses the GitHub organization for the PR Tabs extension.",
     "pr_tabs.default_repo": "Chooses the default repository for pull request numbers.",
     "pr_tabs.repos": "Chooses which repositories can be opened by pull request number.",
@@ -262,7 +264,7 @@ TABS = (
     ("Models", ("providers", "models", "pi")),
     ("Workers", ("workers", "recycle", "heavy_slots", "review", "guard", "focus")),
     ("GitHub", ("pr", "pr_tabs", "audit", "legacy")),
-    ("Watchers", ("watchers", "alerts", "hog", "host")),
+    ("Watchers", ("watchers", "architects", "alerts", "hog", "host")),
     ("Herdr", ("herdr", "user_todo", "user_questions", "remote_control")),
     ("Doctor", ()),
     ("Update", ()),
