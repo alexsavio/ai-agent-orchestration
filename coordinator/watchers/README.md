@@ -78,7 +78,13 @@ Operational steps:
    Use this exact full-path form, as one Bash call on its own: never chain it with `&&`, `;` or a pipe, because auto mode denies a chained call.
    `install.sh` adds the matching allow rule to `~/.claude/settings.json`, so the session runs it itself and does not ask the user. If auto mode still blocks it, tell the user once.
    `bind-self.py` writes only `coordinator.json` or `architect-<id>.json` in `~/.claude/coordinator/watchers/bindings` (the resolved path must be there); any other `--output` exits with an error and writes nothing.
-2. Laptop sleep suspends watcher execution; heartbeats can be stale after wake.
+2. On an architect recycle, before starting the successor, the Coordinator runs
+   `python3 ~/.claude/coordinator/watchers/initiative-check.py --handoff <memory>/handoff_<initiative>.md --architect "<session name>"`.
+   It reads only: the newest live `~/.claude/sessions/<pid>.json` with that `name` gives the session start, and
+   `initiative_<initiative>.md` next to the handoff and the handoff itself must be modified after it; the handoff must hold a filled
+   `Big picture changes since last handoff:` line. Exit 0 prints `OK`, exit 1 prints one `REFUSE:` line, exit 2 means no live
+   session by that name or a handoff not named `handoff_<initiative>.md`.
+3. Laptop sleep suspends watcher execution; heartbeats can be stale after wake.
    A stale heartbeat alone does not identify a blocked syscall. Inspect stderr
    for `watcher deadline exceeded` before attributing a gap to a hang.
 
@@ -154,7 +160,7 @@ The feed is mode 0600 and append-only; each batch is one `O_APPEND` write of who
 
 | Line | Where | Why |
 |---|---|---|
-| `context: RECYCLE`, `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD`, `workers: WORKER IDLE`, `WORKER` blocked/error/dead, `pulls: RED/CHANGES/THREADS/APPROVED*/COPILOT/COMMENTED/MERGED`, `host: HOST … (danger)`, `HOG`/`GITBIG`/`GITLONG` start, `todo: TODO <n> new`, `TODO READFAIL`, `answers:`, `STATE RESET`, `HEARTBEAT STALE`, `unparsed` | feed (+ native as before) | The reader must do something new. |
+| `context: RECYCLE`, `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD`, `workers: WORKER IDLE`, `workers: ARCHITECT IDLE`, `WORKER` blocked/error/dead, `pulls: RED/CHANGES/THREADS/APPROVED*/COPILOT/COMMENTED/MERGED`, `host: HOST … (danger)`, `HOG`/`GITBIG`/`GITLONG` start, `todo: TODO <n> new`, `TODO READFAIL`, `answers:`, `STATE RESET`, `HEARTBEAT STALE`, `unparsed` | feed (+ native as before) | The reader must do something new. |
 | `workers: WORKER WAITING … ESCALATE` start | feed + native to the Coordinator | The worker waited for the alert and its repeat (both now fyi); the Coordinator looks. |
 | `workers: WORKER WAITING` start and `REPEAT` | fyi | A worker waiting on a review is normal; the state is known. |
 | `balance: BALANCE READFAIL …` start and clear | fyi | Flaps with the sampler; the sustained form is `balance read failed <n> times`, which stays in the feed. |
@@ -179,7 +185,7 @@ Keys: `host:<metric>`, `balance:<metric>`, `hog:<pid>/<process>`, `gitbig:<pid>/
 
 ### The Coordinator's Monitor
 
-`feed-actions.regex` holds the action pattern, one extended regular expression per line (usable with `grep -E -f`); `feed_actions.py` reads it for the Monitor and the notifier. The Coordinator runs one Monitor on `~/.claude/coordinator/watchers/feed-monitor.sh`, which runs `feed_follow.py`: it prints each action line, with a pulls line cut to `pulls: <kind> <repo>#<n> (<reason>); read the PR on GitHub`, so no PR title or detail reaches the Coordinator. The follower opens the feed at its end before it touches `prod-context/coordinator-feed.monitor` (then every 60 seconds), and follows rotation by inode like `tail -F`, so no line written while it starts is missed. TERM stops the follower and removes the heartbeat only if this Monitor is the newest one (it records its pid in `coordinator-feed.monitor.owner` at start); a follower recreates a missing heartbeat and prints one stderr line. Action lines: `RECYCLE` start, HOST `danger`, pulls `APPROVED*`, `RED`, `CHANGES`, `THREADS`, `COPILOT`, `COMMENTED` and `MERGED` starts, `TODO <n> new`, `TODO READFAIL`, `ANSWER`, `SETTINGS APPLY` (the settings popup writes it to the feed itself), `WORKER` blocked, error or dead/disappeared, `HOG`, `GITBIG` and `GITLONG` starts, `BALANCE LOAD5` starts, and `HEARTBEAT STALE` starts.
+`feed-actions.regex` holds the action pattern, one extended regular expression per line (usable with `grep -E -f`); `feed_actions.py` reads it for the Monitor and the notifier. The Coordinator runs one Monitor on `~/.claude/coordinator/watchers/feed-monitor.sh`, which runs `feed_follow.py`: it prints each action line, with a pulls line cut to `pulls: <kind> <repo>#<n> (<reason>); read the PR on GitHub`, so no PR title or detail reaches the Coordinator. The follower opens the feed at its end before it touches `prod-context/coordinator-feed.monitor` (then every 60 seconds), and follows rotation by inode like `tail -F`, so no line written while it starts is missed. TERM stops the follower and removes the heartbeat only if this Monitor is the newest one (it records its pid in `coordinator-feed.monitor.owner` at start); a follower recreates a missing heartbeat and prints one stderr line. Action lines: `RECYCLE` start, HOST `danger`, pulls `APPROVED*`, `RED`, `CHANGES`, `THREADS`, `COPILOT`, `COMMENTED` and `MERGED` starts, `TODO <n> new`, `TODO READFAIL`, `ANSWER`, `SETTINGS APPLY` (the settings popup writes it to the feed itself), `WORKER` blocked, error or dead/disappeared, `ARCHITECT IDLE` starts, `HOG`, `GITBIG` and `GITLONG` starts, `BALANCE LOAD5` starts, and `HEARTBEAT STALE` starts.
 
 The Monitor's follower writes `<inode> <attached> <consumed>` into its heartbeat: the feed file it reads, where it started reading it, and how far it has read; it attaches under `prod-context/coordinator-feed.lock`, and the notifier writes each batch under the same lock. When no live Monitor (heartbeat at most 180 seconds old) will read the batch, the notifier sends its action lines to the Coordinator binding through the native channel. When one will, the native copy waits in the outbox and is dropped once the record shows the batch was read, or sent when the Monitor goes away or has not read it within 20 seconds. Delivery to the Coordinator is at least once: a Monitor that stalls past those 20 seconds and then resumes prints an action that was already sent natively. Each pending batch records where it goes in the feed before it is written, so a restart finishes exactly that batch (a batch from an older notifier, with no recorded place, counts as written when the feed ends with its exact bytes); a write cut short is cut off and written again whole. Routine lines never go through the native channel, and neither do fyi lines. Native messages wait in the cursor's `outbox` until sent: a binding's queued messages go together and in order, one attempt per binding at most every 60 seconds, each dropped with a stderr note after an hour; past 200 queued messages each binding's messages merge into one before any is dropped.
 
@@ -197,7 +203,7 @@ A PR event reaches its owner within the 150-second interval, the poll's own read
 
 Hog runs every 5 seconds with `--loop --interval 5` in both platform services.
 HOG means one process has an RSS of at least 3 GB; GITBIG means git RSS is at least 2 GB;
-GITLONG means git age is at least 180 seconds. Configured thresholds override these defaults.
+GITLONG means git age is at least 180 seconds, except `git fsmonitor--daemon`. Configured thresholds override these defaults.
 Alerts include RSS, age, the process name (`comm=[…]`, which keys feed delivery), a command capped at 300 characters and up to five parents.
 A hit alerts once per PID, start time and kind; when that hit ends, the watcher emits
 `<KIND> pid=<pid> comm=[<process>] cleared`. Every hit on every scan is appended to `<state-dir>/hog.log` and fsynced. At 1 MiB the log rotates to
@@ -314,6 +320,15 @@ blocker alerts. Dedupe survives service restarts.
 - **Workspace list.** The owner tag comes from the `herdr workspace list` that every workers pass reads (`WORKER WAITING` uses it too). When it cannot be read, saved periods are kept and no line is written.
 - **Delivery.** The notifier sends each start natively to `bindings/architect-<owner>.json` and writes it to the feed, as it does for `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD`; until that binding file exists it waits in the outbox, like `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD` (one try per 60 seconds, dropped after an hour). The Coordinator's Monitor does not print it. The architect checks the worker and closes the pane with `close-worker.sh` when the task is done ([`skills/architect/references/worker-close.md`](../../skills/architect/references/worker-close.md)).
 - **State.** `idle` in `workers.json`: per pane, `owner`, `since`, `retry` (earliest next check), and `state` (`open_pr` while a PR is open, `fired` after the line).
+
+### ARCHITECT IDLE
+
+`ARCHITECT IDLE <pane> <name> <minutes>m` is a Coordinator feed action for a pane tagged
+`role=architect`. The workers watcher uses its existing 60-second `herdr agent list` poll.
+The timer starts on the first idle or done observation and fires once at or after
+`architects.idle_s` (default 1800 seconds). A blocked, working, or other non-idle
+status ends the period. A change in the session ID or Herdr's effective-state
+sequence starts a fresh period. The elapsed time is reported in whole minutes.
 
 ### close-worker.sh
 

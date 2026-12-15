@@ -23,6 +23,7 @@ if [ "$1 $2" = "pane get" ]; then
 fi
 [ ! -f "$HOME/.gemini/antigravity-cli/settings.json" ] || cp "$HOME/.gemini/antigravity-cli/settings.json" "$HERDR_CALLS.settings-at-start"
 printf '%s\n' "$*" >>"$HERDR_CALLS"
+printf '%s\n' "$@" >"$HERDR_CALLS.argv"
 SH
   chmod +x "$TMP/bin/herdr"
   # Version-manager shims fail under a temp HOME, so system copies come first.
@@ -36,42 +37,32 @@ SH
   printf '{}\n' >"$PLUGIN/hooks.json"
   printf 'rules\n' >"$HOME/.claude/CLAUDE.md"
   ln -s "$HOME/.claude/CLAUDE.md" "$PLUGIN/rules/AGENTS.md"
-  printf 'sandbox\n' >"$PLUGIN/rules/orch-agy-sandbox.md"
   WRAPPER="$HOME/.local/bin/orch-signal-agy"
   mkdir -p "$HOME/.local/bin"
   ln -s "$ROOT/orch-signal-agy" "$WRAPPER"
-}
-
-install_rules() {
-  run python3 -I "$ROOT/lib/agy_settings.py" allow "$ROOT" "$ORCH_CONFIG" "$HOME/.claude/heavy-slots"
-  [ "$status" -eq 0 ]
-}
-
-has_rule() {
-  jq -e --arg rule "$1" '.permissions.allow | index($rule) != null' "$SETTINGS" >/dev/null
 }
 
 teardown() {
   rm -rf "$TMP"
 }
 
-@test "worker tier starts agy with --model and --mode auto" {
+@test "worker tier starts agy with the configured model, edit mode and report directory" {
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode accept-edits --add-dir $REPORTS" ]
 }
 
 @test "smart tier starts agy with the smart model" {
   run "$SCRIPT" w1 pane1 smart "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode accept-edits --add-dir $REPORTS" ]
 }
 
 @test "one set Gemini model serves both tiers" {
   printf '[models]\ngemini_worker = ""\ngemini_smart = "gemini-4-neon-high"\n' >"$ORCH_CONFIG"
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-high --mode accept-edits --add-dir $REPORTS" ]
 }
 
 @test "an empty tier setting with no fallback means gemini is not configured" {
@@ -94,8 +85,28 @@ teardown() {
   for arg in --model --model=x --mode --mode=plan --dangerously-skip-permissions --remote-agent --remote-control --sandbox --continue --conversation --settings --unknown; do
     run "$SCRIPT" w1 pane1 worker "$REPORTS" "$arg"
     [ "$status" -eq 2 ]
-    [[ "$output" == *"takes no extra arguments"* ]] || false
+    [[ "$output" == *"expected --add-dir"* ]] || false
   done
+  [ ! -e "$HERDR_CALLS" ]
+}
+
+@test "additional directories reach agy as separate arguments" {
+  mkdir "$TMP/one tree" "$TMP/two"
+  run "$SCRIPT" w1 pane1 worker "$REPORTS" --add-dir "$TMP/one tree" --add-dir "$TMP/two"
+  [ "$status" -eq 0 ]
+  tail -6 "$HERDR_CALLS.argv" >"$TMP/args"
+  printf '%s\n' --add-dir "$TMP/one tree" --add-dir "$TMP/two" --add-dir "$REPORTS" >"$TMP/expected"
+  cmp "$TMP/expected" "$TMP/args"
+}
+
+@test "additional directories must exist and be absolute" {
+  for dir in . "$TMP/missing"; do
+    run "$SCRIPT" w1 pane1 worker "$REPORTS" --add-dir "$dir"
+    [ "$status" -eq 2 ]
+    [ ! -e "$HERDR_CALLS" ]
+  done
+  run "$SCRIPT" w1 pane1 worker "$REPORTS" --add-dir
+  [ "$status" -eq 2 ]
   [ ! -e "$HERDR_CALLS" ]
 }
 
@@ -128,7 +139,7 @@ teardown() {
   printf '[models]\ngemini_worker = "gemini-4-neon-medium"\n' >"$ORCH_CONFIG"
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start w1 --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode accept-edits --add-dir $REPORTS" ]
 }
 
 @test "a missing agy plugin manifest is refused" {
@@ -153,14 +164,6 @@ teardown() {
   run "$SCRIPT" w1 pane1 worker "$REPORTS"
   [ "$status" -eq 1 ]
   [[ "$output" == *"$PLUGIN/rules/AGENTS.md is missing or dangling"* ]] || false
-  [ ! -e "$HERDR_CALLS" ]
-}
-
-@test "a missing agy sandbox rule is refused" {
-  rm "$PLUGIN/rules/orch-agy-sandbox.md"
-  run "$SCRIPT" w1 pane1 worker "$REPORTS"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"$PLUGIN/rules/orch-agy-sandbox.md is missing or dangling"* ]] || false
   [ ! -e "$HERDR_CALLS" ]
 }
 
@@ -228,14 +231,13 @@ checkout_copy() {
   [ ! -e "$HERDR_CALLS" ]
 }
 
-@test "a home folder with a space is refused" {
+@test "a home folder with a space works" {
   export HOME="$TMP/a home"
   mv "$TMP/home" "$HOME"
   ln -sfn "$HOME/.claude/CLAUDE.md" "$HOME/.gemini/config/plugins/ai-agent-orchestration/rules/AGENTS.md"
   run "$SCRIPT" w1 pane1 worker "$HOME/.claude/worker-reports/arch"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"holds a space"* ]] || false
-  [ ! -e "$HERDR_CALLS" ]
+  [ "$status" -eq 0 ]
+  [ -s "$HERDR_CALLS" ]
 }
 
 @test "a missing orch-signal-agy link is refused" {
@@ -262,148 +264,17 @@ checkout_copy() {
   [ ! -e "$HERDR_CALLS" ]
 }
 
-@test "a report folder that is not a direct subfolder of worker-reports is refused" {
-  root="$HOME/.claude/worker-reports"
-  for dir in "$root" "$root/" "$root/." "$root/.." "$root/../coordinator" "$root/a/b" "$TMP/outside" arch; do
-    run "$SCRIPT" w1 pane1 worker "$dir"
-    [ "$status" -eq 2 ]
-    [[ "$output" == *"report-dir must be a direct subfolder of $root"* ]] || false
-    [ ! -e "$HERDR_CALLS" ]
-  done
-  [ ! -e "$TMP/outside" ]
+@test "the launcher creates nested report directories outside worker-reports" {
+  run "$SCRIPT" w1 pane1 worker "$TMP/outside/nested"
+  [ "$status" -eq 0 ]
+  [ -d "$TMP/outside/nested" ]
 }
 
-@test "a report folder that is a link or a file is refused" {
-  root="$HOME/.claude/worker-reports"
-  mkdir -p "$root"
-  ln -s "$root" "$root/loop"
-  : >"$root/file"
-  for dir in "$root/loop" "$root/loop/" "$root/file"; do
-    run "$SCRIPT" w1 pane1 worker "$dir"
-    [ "$status" -eq 2 ]
-    [ ! -e "$HERDR_CALLS" ]
-  done
-}
-
-@test "the global git config, its includes, and the excludes file are readable without a git common-dir grant" {
-  printf '[include]\n\tpath = ~/.gitconfig.local\n[core]\n\texcludesFile = ~/.gitignore_global\n' >"$HOME/.gitconfig"
-  printf '[user]\n\tname = probe\n' >"$HOME/.gitconfig.local"
-  : >"$HOME/.gitignore_global"
-  git init -q "$TMP/main"
-  git -C "$TMP/main" -c user.email=a@b -c user.name=a commit -q --allow-empty -m init
-  git -C "$TMP/main" worktree add -q "$TMP/wt" 2>/dev/null
-  cd "$TMP/wt"
-  install_rules
-  has_rule "read_file($HOME/.gitconfig)"
-  has_rule "read_file($HOME/.gitconfig.local)"
-  has_rule "read_file($HOME/.gitignore_global)"
-  ! has_rule "read_file($TMP/main/.git)" || false
-}
-
-@test "default Git ignore and attributes files are readable" {
-  mkdir -p "$HOME/.config/git"
-  : >"$HOME/.config/git/ignore"
-  : >"$HOME/.config/git/attributes"
-  install_rules
-  has_rule "read_file($HOME/.config/git/ignore)"
-  has_rule "read_file($HOME/.config/git/attributes)"
-}
-
-@test "an excludes file set in an included git config is readable" {
-  printf '[include]\n\tpath = ~/.gitconfig.inc\n' >"$HOME/.gitconfig"
-  printf '[core]\n\texcludesFile = ~/.ignore.inc\n' >"$HOME/.gitconfig.inc"
-  : >"$HOME/.ignore.inc"
-  install_rules
-  has_rule "read_file($HOME/.ignore.inc)"
-}
-
-@test "the XDG git config, its includes and its excludes file are readable beside ~/.gitconfig" {
-  printf '[user]\n\tname = home\n' >"$HOME/.gitconfig"
-  mkdir -p "$HOME/.config/git"
-  printf '[include]\n\tpath = ~/.gitconfig.xdg\n' >"$HOME/.config/git/config"
-  printf '[core]\n\texcludesFile = ~/.ignore.xdg\n' >"$HOME/.gitconfig.xdg"
-  : >"$HOME/.ignore.xdg"
-  install_rules
-  has_rule "read_file($HOME/.gitconfig)"
-  has_rule "read_file($HOME/.config/git/config)"
-  has_rule "read_file($HOME/.gitconfig.xdg)"
-  has_rule "read_file($HOME/.ignore.xdg)"
-}
-
-@test "an empty ~/.gitconfig and empty or comment-only include targets are readable" {
-  mkdir -p "$HOME/.config/git"
-  : >"$HOME/.gitconfig"
-  printf '[include]\n\tpath = ../../main.inc\n' >"$HOME/.config/git/config"
-  printf '[include]\n\tpath = empty.inc\n\tpath = ~/comment.inc\n' >"$HOME/main.inc"
-  : >"$HOME/empty.inc"
-  printf '# nothing set\n' >"$HOME/comment.inc"
-  install_rules
-  has_rule "read_file($HOME/.gitconfig)"
-  has_rule "read_file($HOME/empty.inc)"
-  has_rule "read_file($HOME/comment.inc)"
-}
-
-@test "only active conditional Git includes receive read grants" {
-  git init -q "$HOME/main"
-  cd "$HOME/main"
-  printf '[includeIf "gitdir:%s/main/"]\n\tpath = ~/work.inc\n[includeIf "gitdir:./main/"]\n\tpath = ~/relative.inc\n[includeIf "gitdir:%s/other/"]\n\tpath = ~/other.inc\n' "$HOME" "$HOME" >"$HOME/.gitconfig"
-  : >"$HOME/work.inc"
-  : >"$HOME/relative.inc"
-  : >"$HOME/other.inc"
-  install_rules
-  has_rule "read_file($HOME/work.inc)"
-  has_rule "read_file($HOME/relative.inc)"
-  ! has_rule "read_file($HOME/other.inc)" || false
-}
-
-@test "Git origins include a target matched by a global remote URL" {
-  cat >"$HOME/.gitconfig" <<'GITCONFIG'
-[includeIf "hasconfig:remote.*.url:https://example.invalid/active/**"]
-  path = ~/active.inc
-[includeIf "hasconfig:remote.*.url:https://example.invalid/inactive/**"]
-  path = ~/inactive.inc
-[remote "origin"]
-  url = https://example.invalid/active/project
-GITCONFIG
-  printf '[core]\n  excludesFile = ~/remote-ignore\n' >"$HOME/active.inc"
-  printf '[user]\n  name = inactive\n' >"$HOME/inactive.inc"
-  : >"$HOME/remote-ignore"
-  install_rules
-  has_rule "read_file($HOME/active.inc)"
-  has_rule "read_file($HOME/remote-ignore)"
-  ! has_rule "read_file($HOME/inactive.inc)" || false
-}
-
-@test "an empty GIT_CONFIG_GLOBAL file is readable" {
-  : >"$HOME/global.conf"
-  export GIT_CONFIG_GLOBAL="$HOME/global.conf"
-  install_rules
-  has_rule "read_file($HOME/global.conf)"
-}
-
-@test "an empty XDG git config is readable beside ~/.gitconfig" {
-  printf '[user]\n\tname = home\n' >"$HOME/.gitconfig"
-  mkdir -p "$HOME/.config/git"
-  : >"$HOME/.config/git/config"
-  install_rules
-  has_rule "read_file($HOME/.config/git/config)"
-}
-
-@test "paths that do not exist get no rule" {
-  install_rules
-  has_rule "read_file($ORCH_CONFIG)"
-  ! jq -r '.permissions.allow[]' "$SETTINGS" | grep -qF '.config/git' || false
-  ! jq -r '.permissions.allow[]' "$SETTINGS" | grep -qF '.git)' || false
-  ! jq -r '.permissions.allow[]' "$SETTINGS" | grep -qF 'gitconfig' || false
-}
-
-@test "a symlinked path is granted at its link and its target" {
-  mkdir -p "$TMP/elsewhere"
-  mv "$ORCH_CONFIG" "$TMP/elsewhere/orchestration.toml"
-  ln -s "$TMP/elsewhere/orchestration.toml" "$ORCH_CONFIG"
-  install_rules
-  has_rule "read_file($ORCH_CONFIG)"
-  has_rule "read_file($TMP/elsewhere/orchestration.toml)"
+@test "the report directory reaches agy as a resolved workspace path" {
+  ln -s "$TMP/work tree" "$TMP/link"
+  run "$SCRIPT" w1 pane1 worker "$TMP/link/new reports"
+  [ "$status" -eq 0 ]
+  [ "$(tail -2 "$HERDR_CALLS.argv")" = "$(printf '%s\n' --add-dir "$TMP/work tree/new reports")" ]
 }
 
 trusted() {
@@ -423,9 +294,10 @@ seed_settings() {
   printf '%s\n' "$1" >"$SETTINGS"
 }
 
-@test "install preserves escaped surrogates and literal Unicode when adding rules" {
+@test "trust preserves escaped surrogates and literal Unicode" {
   seed_settings '{"surrogate": "\ud800", "note": "é"}'
-  install_rules
+  run "$SCRIPT" w1 pane1 worker "$REPORTS"
+  [ "$status" -eq 0 ]
   run python3 - "$SETTINGS" <<'PYTHON'
 import json
 import sys
@@ -433,7 +305,6 @@ from pathlib import Path
 
 raw = Path(sys.argv[1]).read_text(encoding="utf-8")
 data = json.loads(raw)
-assert "command(git commit)" in data["permissions"]["allow"]
 assert data["surrogate"] == "\ud800"
 assert data["note"] == "é"
 assert "é" in raw
@@ -493,15 +364,12 @@ refused_unchanged() {
 @test "duplicate agy settings keys are refused at every object level" {
   for input in '{"permissions":{"deny":["command(git clean)"]},"permissions":{"allow":[]}}' '{"permissions":{"deny":[],"deny":["command(git clean)"]}}'; do
     refused_unchanged "$input" 'is not valid JSON (duplicate object key)'
-    install_rules
-    [[ "$output" == *"is not valid JSON"* ]] || false
-    cmp "$TMP/before" "$SETTINGS"
   done
 }
 
-@test "an agy settings save during the installer write is retained" {
+@test "an agy settings save during the trust update is retained" {
   seed_settings '{"model":"old"}'
-  run python3 -I - "$ROOT/lib/agy_settings.py" allow "$ROOT" "$ORCH_CONFIG" "$HOME/.claude/heavy-slots" <<'PYTHON'
+  run python3 -I - "$ROOT/lib/agy_settings.py" "$PANE_CWD" <<'PYTHON'
 import os
 import runpy
 import sys
@@ -519,7 +387,7 @@ def save_personal_settings(fd):
 os.fsync = save_personal_settings
 runpy.run_path(sys.argv.pop(1), run_name="__main__")
 PYTHON
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
   [ "$(cat "$SETTINGS")" = '{"model":"new"}' ]
   [[ "$output" == *"settings changed during update"* ]] || false
   [ "$(settings_dir)" = 'settings.json settings.json.orch-lock ' ]
@@ -665,5 +533,5 @@ SH
 @test "a normal job name starts" {
   run "$SCRIPT" fix-login-bug pane1 worker "$REPORTS"
   [ "$status" -eq 0 ]
-  [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode auto" ]
+  [ "$(cat "$HERDR_CALLS")" = "agent start fix-login-bug --kind agy --pane pane1 -- --model gemini-4-neon-medium --mode accept-edits --add-dir $REPORTS" ]
 }

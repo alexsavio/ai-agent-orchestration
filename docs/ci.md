@@ -37,7 +37,7 @@ This includes the PR watch loop (`skills/review-prs/scripts/prs.py`), GitHub
 polling (`lib/github_poll.py`), and sweep code and launchers
 (`lib/sweep_run.py`, `orch-sweep` and `orch-sweep-record`).
 The short suite also covers changes to the settings and update views,
-update checks, inbox notifier, close-worker entry point, agy sandbox settings
+update checks, inbox notifier, close-worker entry point, agy workspace trust
 and signal wrapper, and the sweep agent fixture.
 Changes to the test runner, shared installer fixtures and isolation helpers, or CI
 configuration also select the short suite, which runs Bats cases tagged

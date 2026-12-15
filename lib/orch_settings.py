@@ -165,7 +165,7 @@ SETTINGS = [
         "ORCH_PR_AUTHOR",
         "str",
         "",
-        'GitHub login whose open PRs the audit watches in the repos of the open workspaces ("@me" works); required by the audit watcher',
+        'GitHub login used by the acceptance gate and required by the audit watcher ("@me" works)',
     ),
     _g(
         "pr.since",
@@ -754,6 +754,14 @@ SETTINGS = [
         "Seconds idle or done before WORKER IDLE (no open PR)",
     ),
     _g(
+        "architects.idle_s",
+        "ORCH_ARCHITECT_IDLE_S",
+        "int",
+        1800,
+        "Seconds idle or done before ARCHITECT IDLE",
+        minimum=1,
+    ),
+    _g(
         "pr_tabs.org",
         "ORCH_PR_TABS_ORG",
         "str",
@@ -794,7 +802,7 @@ SETTINGS = [
         "ORCH_BIG_REPO",
         "bool",
         False,
-        "Broad Git reads (git grep, cat-file over all objects) are blocked in this repo",
+        "Broad Git reads (git grep, cat-file over all objects) are blocked in this repo, and orch-sweep prompts steer agents to directory-scoped rg",
     ),
     _r(
         "audit.merge_gate_checks",
@@ -1601,7 +1609,8 @@ def example(scope):
         header = (
             f"# Repo settings. Commit this as {REPO_FILE} at the repo root; personal overrides go in\n"
             f"# {LOCAL_FILE} next to it (git-ignored). The settings loader gives exported ORCH_*\n"
-            "# values precedence. The acceptance gate reads its settings from the committed live base.\n"
+            "# values precedence. The acceptance gate reads repository policy from the committed live base.\n"
+            "# It reads the author login from global pr.author or ORCH_PR_AUTHOR.\n"
         )
     return render(values, lines, header)
 

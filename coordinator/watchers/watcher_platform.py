@@ -390,11 +390,17 @@ def read_slots(directory=None):
                 continue
             if not stat.S_ISREG(info.st_mode):
                 continue
-            pid = int(path.read_text().strip())
-            if pid <= 0:
-                raise ValueError("slot PID must be positive")
+            fields = path.read_text().split()
+            if len(fields) not in (1, 2):
+                raise ValueError("slot record must contain a PID and optional PGID")
+            pid, pgid = int(fields[0]), int(fields[-1])
+            if pid <= 0 or pgid <= 0:
+                raise ValueError("slot PID and PGID must be positive")
             rows[key] = dict(
-                name=path.name, directory=False, pid=pid, alive=process_alive(pid)
+                name=path.name,
+                directory=False,
+                pid=pid,
+                alive=process_alive(pid) or process_alive(-pgid),
             )
         except FileNotFoundError:
             continue

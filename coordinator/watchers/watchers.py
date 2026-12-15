@@ -233,6 +233,9 @@ def worker_recycle(agent, value, owners):
     )
 
 
+FSMONITOR_DAEMON = re.compile(r"\sfsmonitor--daemon\s+(?:run|start)(?:\s+--\S+)*\s*$")
+
+
 def conditions(mode, raw):
     if mode in PRESSURE_SETTINGS:
         return thresholds(
@@ -286,6 +289,7 @@ def conditions(mode, raw):
                 kind = kind or (
                     "GITLONG"
                     if age >= int(os.environ.get("ORCH_HOG_GIT_AGE_S", 180))
+                    and not FSMONITOR_DAEMON.search(proc.get("command") or "")
                     else None
                 )
             if kind:
@@ -532,6 +536,7 @@ RECYCLE_LINES = (
 )
 WORKSPACE_FAILS = "workspaces:unreadable"
 WINDOW_WARN_PREFIX = "window-warning:"
+RECYCLE_READINGS = "recycle:readings"
 
 
 def workspace_failures(previous, raw):
@@ -560,17 +565,86 @@ def worker_untagged(key, line, raw):
     )
 
 
+def displayed_recycle_reading(line):
+    match = re.search(r" (\d+)(k|%)$", line)
+    if not match:
+        return None
+    amount = int(match[1])
+    # Saved display amounts represent a range.
+    if match[2] == "k":
+        return {"tokens": amount * 1000 + 999}
+    return {"remaining": 100 - (amount + 0.5)}
+
+
+def worker_window(current, saved, codex_home):
+    window = recycle_policy.model_window(current, codex_home=codex_home)
+    if window is None and current.get("model", saved.get("model")) == saved.get(
+        "model"
+    ):
+        return saved.get("window")
+    return window
+
+
+def below_recycle_limit(line, reading, current, codex_home):
+    if reading is None:
+        reading = displayed_recycle_reading(line)
+    if line.startswith("RECYCLE "):
+        has_current = (
+            current.get("tokens") is not None or current.get("remaining") is not None
+        )
+        return (has_current and recycle_amount(current) is None) or (
+            reading is not None and recycle_amount(reading) is None
+        )
+    if reading is None:
+        return False
+
+    window = worker_window(current, reading, codex_home)
+    usage = {
+        "window": reading.get("window", window),
+        **{
+            field: reading[field]
+            for field in ("tokens", "remaining")
+            if field in reading
+        },
+    }
+    tokens = recycle_policy.used_tokens(usage, codex_home=codex_home)
+    hard_stage = line.startswith("RECYCLE-WORKER-HARD ")
+    if tokens is None:
+        return not hard_stage and recycle_amount(usage) is None
+    soft, hard = recycle_policy.limits({"window": window}, codex_home=codex_home)
+    return tokens < (hard if hard_stage else soft)
+
+
 def reduce_context(before, after, raw):
-    previous = before or {}
-    after = dict(after)
+    previous = dict(before or {})
+    readings = previous.pop(RECYCLE_READINGS, {})
+    current_lines = after
+    after = dict(current_lines)
+    present = {
+        (agent.get("agent_session") or {}).get("value"): agent
+        for agent in agents(raw["herdr"])
+    }
+    rearmed = {
+        key
+        for key, line in previous.items()
+        if key in present
+        and line.startswith(RECYCLE_LINES)
+        and below_recycle_limit(
+            line,
+            readings.get(key),
+            raw["usage"].get(key, {}),
+            _codex_home() if present[key].get("agent") == "codex" else None,
+        )
+    }
     for key, line in after.items():
         old = previous.get(key, "")
         if (
-            old.startswith("RECYCLE-WORKER-HARD ")
+            key not in rearmed
+            and old.startswith("RECYCLE-WORKER-HARD ")
             and line.startswith("RECYCLE-WORKER-SOFT ")
             and old.split()[2] == line.split()[2]
         ):
-            # HARD stays latched per session and owner.
+            # HARD survives a same-owner SOFT dip while its saved reading qualifies.
             after[key] = line.replace("RECYCLE-WORKER-SOFT ", "RECYCLE-WORKER-HARD ", 1)
     moved = {
         key
@@ -579,18 +653,17 @@ def reduce_context(before, after, raw):
         and previous[key].startswith(RECYCLE_LINES + ("NOSENSOR ",))
         and subject_cleared(previous[key]) != subject_cleared(after[key])
     }
-    present = {
-        (a.get("agent_session") or {}).get("value") for a in agents(raw["herdr"])
-    }
+    replaced = moved | rearmed
     remembered = {
         key: value
         for key, value in previous.items()
         if not key.startswith("nosensor:")
         and key in present
+        and key not in rearmed
         and not (key not in after and worker_untagged(key, value, raw))
     }
     # A departed session clears before any start: a successor in the same pane shares the policy key.
-    events = [subject_cleared(previous[key]) for key in sorted(moved)]
+    events = [subject_cleared(previous[key]) for key in sorted(replaced)]
     events += [
         nosensor_cleared(value)
         for key, value in sorted(previous.items())
@@ -601,19 +674,35 @@ def reduce_context(before, after, raw):
         for key, value in sorted(previous.items())
         if key not in remembered
         and key not in after
+        and key not in rearmed
         and value.startswith(RECYCLE_LINES)
     ]
     events += [
         after[key]
         for key in sorted(after)
         if key not in previous
-        or key in moved
+        or key in replaced
         or (
             not after[key].startswith("RECYCLE-WORKER")
             and context_step(after[key]) > context_step(previous[key])
         )
     ]
     remembered.update(after)
+    saved_readings = {
+        key: reading for key, reading in readings.items() if key in remembered
+    }
+    for key, line in current_lines.items():
+        if not line.startswith(RECYCLE_LINES) or after[key] != line:
+            continue
+        reading = dict(raw["usage"][key])
+        if line.startswith("RECYCLE-WORKER"):
+            codex_home = _codex_home() if present[key].get("agent") == "codex" else None
+            window = worker_window(reading, readings.get(key, {}), codex_home)
+            if window is not None:
+                reading["window"] = window
+        saved_readings[key] = reading
+    if saved_readings:
+        remembered[RECYCLE_READINGS] = saved_readings
     owners = workspace_owners(raw)
     for agent in agents(raw["herdr"]):
         sid = (agent.get("agent_session") or {}).get("value")
@@ -645,6 +734,49 @@ def reduce_context(before, after, raw):
     elif not fails and int(previous.get(WORKSPACE_FAILS, 0)) >= READ_FAILURES:
         events.append("context READ RECOVERED")
     return remembered, events
+
+
+def restore_hard_readings(before, events, usage):
+    readings = dict(before.get(RECYCLE_READINGS, {}))
+    missing = {
+        recycle_cleared(line): key
+        for key, line in before.items()
+        if key != RECYCLE_READINGS
+        and line.startswith("RECYCLE-WORKER-HARD ")
+        and key not in readings
+    }
+    # Legacy HARD lines can show a SOFT reading after the latch.
+    for batch in reversed(events):
+        if not missing:
+            break
+        for line in reversed(json.loads(batch["line"]).get("events", ())):
+            if not line.startswith("RECYCLE-WORKER-HARD "):
+                continue
+            key = missing.pop(
+                line if line.endswith(" cleared") else recycle_cleared(line), None
+            )
+            if key is None:
+                continue
+            reading = displayed_recycle_reading(line)
+            if reading is None:
+                continue
+            latest = displayed_recycle_reading(before[key]) or {}
+            if "remaining" in reading and "remaining" in latest:
+                reading = min(reading, latest, key=lambda value: value["remaining"])
+            elif latest:
+                window = usage.get(key, {}).get("window")
+                started_tokens = recycle_policy.used_tokens(
+                    dict(reading, window=window)
+                )
+                latest_tokens = recycle_policy.used_tokens(dict(latest, window=window))
+                if (
+                    started_tokens is not None
+                    and latest_tokens is not None
+                    and latest_tokens > started_tokens
+                ):
+                    reading = latest
+            readings[key] = reading
+    return {**before, RECYCLE_READINGS: readings}
 
 
 WORKER_STATUSES = ("working", "idle", "done", "blocked", "error", "waiting")
@@ -726,6 +858,44 @@ def reduce_idle(previous, raw, present):
         if entry.get("state") == "fired" and found.get(pane, {}).get("state") != "fired"
     ]
     return found, cleared + fired
+
+
+def reduce_architect_idle(previous, raw):
+    now = raw.get("observed_at")
+    if now is None:
+        return previous, []
+    threshold = int(os.environ.get("ORCH_ARCHITECT_IDLE_S", "1800"))
+    current, events = {}, []
+    for row in agents(raw):
+        if (row.get("tokens") or {}).get("role") != "architect" or row.get(
+            "agent_status"
+        ) not in IDLE_STATUSES:
+            continue
+        pane = row["pane_id"]
+        session = (row.get("agent_session") or {}).get("value")
+        seq = row.get("state_change_seq")
+        old = previous.get(pane, {})
+        old_session = old.get("session")
+        same_session = not (session and old_session and session != old_session)
+        old_seq = old.get("seq") if same_session else None
+        same_state = seq is None or old_seq is None or seq == old_seq
+        entry = dict(old) if old and same_session and same_state else dict(since=now)
+        entry["session"] = session or old_session
+        entry["seq"] = seq if seq is not None else old_seq
+        elapsed = now - entry["since"]
+        if not entry.get("fired") and elapsed >= threshold:
+            label = (
+                row.get("name")
+                or row.get("terminal_title_stripped")
+                or row.get("agent")
+            )
+            name = " ".join((label or "").split()) or "architect"
+            prefix, suffix = f"ARCHITECT IDLE {pane} ", f" {int(elapsed // 60)}m"
+            budget = max(1, alert_policy.LINE_LIMIT - len(prefix) - len(suffix))
+            events.append(prefix + name[:budget] + suffix)
+            entry["fired"] = True
+        current[pane] = entry
+    return current, events
 
 
 def worker_snapshot(raw, previous, bad):
@@ -977,6 +1147,9 @@ def reduce_workers(before, raw):
     unreadable.sort()
     events = readfail_changes("WORKER", previous.get("unreadable", []), unreadable)
     idle, idle_events = reduce_idle(previous.get("idle", {}), raw, present)
+    architect_idle, architect_idle_events = reduce_architect_idle(
+        previous.get("architect_idle", {}), raw
+    )
     for key in sorted(set(old_bad) | set(bad)):
         old, new = old_bad.get(key, {}), bad.get(key, {})
         pane = new.get("pane") or (present[key]["pane_id"] if key in present else None)
@@ -1036,6 +1209,7 @@ def reduce_workers(before, raw):
             "waiting_read_failures", previous.get("waiting_read_failures", [])
         ),
         idle=idle,
+        architect_idle=architect_idle,
     )
     if idle_done:
         result["idle_done_ids"] = sorted(idle_done)
@@ -1043,7 +1217,7 @@ def reduce_workers(before, raw):
         result["resumed_done_ids"] = sorted(resumed)
     if signal_ids:
         result["signal_ids"] = signal_ids
-    return result, events + idle_events
+    return result, events + idle_events + architect_idle_events
 
 
 def pull_owners(command, prs, failed=None, work=None):
@@ -2175,8 +2349,17 @@ def cycle_pass(base, mode, collector, failures, budget):
         reduced = False
         try:
             with runtime.deadline(budget, mode, soft=True):
-                raw = collector(state["before"])
-                after, reduced_events = reduce(mode, state["before"], raw)
+                before = state["before"]
+                raw = collector(before)
+                if mode == "context" and before:
+                    if RECYCLE_READINGS in state:
+                        before = {**before, RECYCLE_READINGS: state[RECYCLE_READINGS]}
+                    before = restore_hard_readings(
+                        before, state["events"], raw["usage"]
+                    )
+                after, reduced_events = reduce(mode, before, raw)
+                if mode == "context":
+                    state[RECYCLE_READINGS] = after.pop(RECYCLE_READINGS, {})
             reduced = True
             if not state.get("baseline_pending") or mode == "answers":
                 events += reduced_events

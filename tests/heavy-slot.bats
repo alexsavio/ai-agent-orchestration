@@ -388,23 +388,211 @@ install_failing_mv() {
   [ "$(sort -nr "$TMP/observed" | head -n 1)" -le 4 ]
 }
 
-@test "stale pid is not counted" {
+@test "count prunes a stale pid and its metadata" {
+  mkdir "$ORCH_HEAVY_SLOTS_DIR/.notes" "$ORCH_HEAVY_SLOTS_DIR/.ids"
   printf '999999\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-stale"
+  printf 'old note\n' >"$ORCH_HEAVY_SLOTS_DIR/.notes/agent-stale"
+  printf '999999 1\n' >"$ORCH_HEAVY_SLOTS_DIR/.ids/agent-stale"
+  run "$HELPER" list
+  [[ "$output" == *"agent-stale pid=999999"*stale ]]
   run "$HELPER" count
   [ "$status" -eq 0 ]
   [ "$output" = 0 ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/agent-stale" ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/.notes/agent-stale" ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/.ids/agent-stale" ]
+}
+
+@test "prune preserves a live pid, a live group, and an invalid record" {
+  in_own_session sleep 30 3>&- &
+  pid=$!
+  tries=0
+  until kill -0 -- "-$pid" 2>/dev/null; do
+    [ "$tries" -lt 100 ] || return 1
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  printf '%s 999999\n' "$$" >"$ORCH_HEAVY_SLOTS_DIR/agent-live-pid"
+  printf '999999 %s\n' "$pid" >"$ORCH_HEAVY_SLOTS_DIR/agent-live-group"
+  printf '999999 999998\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-dead"
+  printf '999999 unknown\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-invalid"
+  printf '999999\n' >"$TMP/external-record"
+  ln -s "$TMP/external-record" "$ORCH_HEAVY_SLOTS_DIR/agent-link"
+  run "$HELPER" prune
+  [ "$status" -eq 0 ]
+  [ -e "$ORCH_HEAVY_SLOTS_DIR/agent-live-pid" ]
+  [ -e "$ORCH_HEAVY_SLOTS_DIR/agent-live-group" ]
+  [ -e "$ORCH_HEAVY_SLOTS_DIR/agent-invalid" ]
+  [ -L "$ORCH_HEAVY_SLOTS_DIR/agent-link" ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/agent-dead" ]
+  run "$HELPER" count
+  [ "$output" = 2 ]
+}
+
+@test "take counts a pid-only slot whose process group survives its leader" {
+  # shellcheck disable=SC2016 # The job shell writes its child pid.
+  in_own_session bash -c 'sleep 30 & echo $! >"$1"' _ "$TMP/member" 3>&- &
+  leader=$!
+  wait "$leader"
+  wait_for_file "$TMP/member"
+  member=$(cat "$TMP/member")
+  printf '%s\n' "$leader" >"$ORCH_HEAVY_SLOTS_DIR/agent-group"
+  ORCH_HEAVY_SLOTS_MAX=1 run "$HELPER" take agent-next --wait-max 0 -- true
+  full_status=$status
+  run "$HELPER" take agent-group --wait-max 0 -- true
+  kill -TERM "$member"
+  [ "$full_status" -eq 75 ]
+  [ "$status" -eq 65 ]
+  [ -e "$ORCH_HEAVY_SLOTS_DIR/agent-group" ]
+}
+
+@test "take prunes dead records under the capacity lock" {
+  printf '999999\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-dead"
+  ORCH_HEAVY_SLOTS_MAX=1 run "$HELPER" take agent-next --wait-max 0 -- true
+  [ "$status" -eq 0 ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/agent-dead" ]
+}
+
+@test "live symlinked records count toward capacity and prune preserves dead links" {
+  printf '%s\n' "$$" >"$TMP/live-record"
+  printf '999999\n' >"$TMP/dead-record"
+  ln -s "$TMP/live-record" "$ORCH_HEAVY_SLOTS_DIR/agent-live-link"
+  ln -s "$TMP/dead-record" "$ORCH_HEAVY_SLOTS_DIR/agent-dead-link"
+
+  run "$HELPER" count
+  [ "$status" -eq 0 ]
+  count=$output
+  ORCH_HEAVY_SLOTS_MAX=1 run "$HELPER" take agent-next --wait-max 0 -- true
+  [ "$count" = 1 ]
+  [ "$status" -eq 75 ]
+  run "$HELPER" prune
+  [ "$status" -eq 0 ]
+  [ -L "$ORCH_HEAVY_SLOTS_DIR/agent-live-link" ]
+  [ -L "$ORCH_HEAVY_SLOTS_DIR/agent-dead-link" ]
+  [ "$(cat "$TMP/dead-record")" = 999999 ]
+}
+
+@test "prune and count read the whole slot record" {
+  in_own_session sleep 30 3>&- &
+  pid=$!
+  tries=0
+  until kill -0 -- "-$pid" 2>/dev/null; do
+    [ "$tries" -lt 100 ] || return 1
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  printf '999999\n%s\n' "$pid" >"$ORCH_HEAVY_SLOTS_DIR/agent-group"
+  printf '999999\n999998\nunexpected\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-invalid"
+  printf '999999\0unexpected\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-nul"
+
+  run "$HELPER" prune
+  [ "$status" -eq 0 ]
+  [ -f "$ORCH_HEAVY_SLOTS_DIR/agent-group" ]
+  [ -f "$ORCH_HEAVY_SLOTS_DIR/agent-invalid" ]
+  [ -f "$ORCH_HEAVY_SLOTS_DIR/agent-nul" ]
+  run "$HELPER" count
+  [ "$status" -eq 0 ]
+  [ "$output" = 1 ]
+}
+
+@test "a malformed record with a live PID counts toward capacity" {
+  printf '%s unknown\n' "$$" >"$ORCH_HEAVY_SLOTS_DIR/agent-invalid"
+
+  run "$HELPER" count
+  [ "$status" -eq 0 ]
+  [ "$output" = 1 ]
+  ORCH_HEAVY_SLOTS_MAX=1 run "$HELPER" take agent-next --wait-max 0 -- true
+  [ "$status" -eq 75 ]
+  [ -f "$ORCH_HEAVY_SLOTS_DIR/agent-invalid" ]
+}
+
+@test "take replaces a dead slot link and preserves its target" {
+  printf '999999\n999998\n' >"$TMP/dead-record"
+  printf '999999\nunknown\n' >"$TMP/invalid-record"
+  printf '%s\n' "$$" >"$TMP/live-record"
+  ln -s "$TMP/dead-record" "$ORCH_HEAVY_SLOTS_DIR/agent-dead-link"
+  ln -s "$TMP/invalid-record" "$ORCH_HEAVY_SLOTS_DIR/agent-invalid-link"
+  ln -s "$TMP/live-record" "$ORCH_HEAVY_SLOTS_DIR/agent-live-link"
+
+  run "$HELPER" take agent-dead-link --wait-max 0 -- true
+  [ "$status" -eq 0 ]
+  [ ! -L "$ORCH_HEAVY_SLOTS_DIR/agent-dead-link" ]
+  [ "$(cat "$TMP/dead-record")" = $'999999\n999998' ]
+  run "$HELPER" take agent-invalid-link --wait-max 0 -- true
+  [ "$status" -eq 65 ]
+  [ -L "$ORCH_HEAVY_SLOTS_DIR/agent-invalid-link" ]
+  run "$HELPER" take agent-live-link --wait-max 0 -- true
+  [ "$status" -eq 65 ]
+  [ -L "$ORCH_HEAVY_SLOTS_DIR/agent-live-link" ]
+}
+
+@test "a live PID record without a trailing newline counts toward capacity" {
+  printf '%s' "$$" >"$ORCH_HEAVY_SLOTS_DIR/agent-live"
+  ORCH_HEAVY_SLOTS_MAX=1 run "$HELPER" take agent-next --wait-max 0 -- true
+  [ "$status" -eq 75 ]
+}
+
+@test "list skips a slot removed before it opens the record" {
+  printf '999999\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-vanished"
+  # shellcheck disable=SC2317,SC2329 # The list process calls the exported function.
+  function [ {
+    if builtin [ "$1" = -f ] && builtin [ "${2:-}" = "$TEST_ROOT/slots/agent-vanished" ]; then
+      mv "$2" "$TEST_ROOT/vanished"
+      return 0
+    fi
+    builtin [ "$@"
+  }
+  export -f '['
   run "$HELPER" list
-  [[ "$output" == *"agent-stale pid=999999"* ]]
-  [[ "$output" == *stale ]]
+  unset -f '['
+  [ -e "$TMP/vanished" ]
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "prune holds the capacity lock from the process check through deletion" {
+  printf '999999\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-reuse"
+  mkfifo "$TMP/prune-release"
+  # shellcheck disable=SC2317,SC2329 # The prune process calls the exported function.
+  kill() {
+    if [ "${PRUNE_PAUSE:-0}" = 1 ] && [ "$*" = '-0 999999' ]; then
+      printf 'ready\n' >"$TEST_ROOT/prune-ready"
+      read -r -t 5 _ <&7 || true
+    fi
+    builtin kill "$@"
+  }
+  export -f kill
+  {
+    PRUNE_PAUSE=1 "$HELPER" prune 3>&- &
+    pruner=$!
+    if wait_for_file "$TMP/prune-ready"; then
+      run "$HELPER" take agent-reuse --wait-max 0 -- true
+    fi
+    printf 'release\n' >&7
+    wait "$pruner"
+  } 7<>"$TMP/prune-release"
+  [ "$status" -eq 75 ]
+  [ ! -e "$ORCH_HEAVY_SLOTS_DIR/agent-reuse" ]
+  run "$HELPER" take agent-reuse --wait-max 0 -- true
+  [ "$status" -eq 0 ]
 }
 
 @test "a pid this process may not signal counts as live" {
-  printf '1\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-other"
+  printf '999999\n' >"$ORCH_HEAVY_SLOTS_DIR/agent-other"
+  # shellcheck disable=SC2317,SC2329 # heavy-slot calls the exported function.
+  kill() {
+    if [ "$*" = '-0 999999' ]; then
+      printf 'kill: (999999) - Operation not permitted\n' >&2
+      return 1
+    fi
+    builtin kill "$@"
+  }
+  export -f kill
   run "$HELPER" count
   [ "$status" -eq 0 ]
   [ "$output" = 1 ]
   run "$HELPER" list
-  [[ "$output" == *"agent-other pid=1 "*live ]] || false
+  [[ "$output" == *"agent-other pid=999999 "*live ]]
 }
 
 @test "slot is removed after a normal exit and a failure" {
@@ -1227,6 +1415,45 @@ SH
 
 # shellcheck disable=SC2016 # The shim's bash expands this.
 HANG='echo $$ >"$TEST_ROOT/hung"; exec sleep 60'
+
+@test "identity publication waits for a cleanup lock held within the kill grace" {
+  identity_shim
+  # shellcheck disable=SC2016 # The probe expands the release path.
+  ORCH_HEAVY_SLOTS_KILL_GRACE=4 ORCH_PYTHON3="$TMP/identity-python" \
+    HOOK='echo ready >"$TEST_ROOT/probe-ready"; until [ -e "$TEST_ROOT/probe-release" ]; do sleep 0.05; done' \
+    "$HELPER" take agent-identity -- sleep 30 3>&- &
+  wait_for_file "$TMP/probe-ready"
+  read -r job_pid <"$ORCH_HEAVY_SLOTS_DIR/agent-identity"
+  mkdir "$ORCH_HEAVY_SLOTS_DIR/.lock"
+  printf '%s\n' "$$" >"$ORCH_HEAVY_SLOTS_DIR/.lock/pid"
+  date +%s >"$ORCH_HEAVY_SLOTS_DIR/.lock/started"
+  : >"$TMP/probe-release"
+  sleep 2
+  mv "$ORCH_HEAVY_SLOTS_DIR/.lock" "$TMP/released-lock"
+  wait_for_file "$ORCH_HEAVY_SLOTS_DIR/.ids/agent-identity"
+  read -r recorded_pid _ <"$ORCH_HEAVY_SLOTS_DIR/.ids/agent-identity"
+  [ "$recorded_pid" = "$job_pid" ]
+}
+
+@test "a pruned take cannot overwrite its successor's identity" {
+  identity_shim
+  # shellcheck disable=SC2016 # The probe expands the release path.
+  ORCH_PYTHON3="$TMP/identity-python" \
+    HOOK='echo ready >"$TEST_ROOT/probe-ready"; until [ -e "$TEST_ROOT/probe-release" ]; do sleep 0.05; done; echo "123 old"; exit 0' \
+    "$HELPER" take agent-reuse -- sleep 30 3>&- &
+  old_take=$!
+  wait_for_file "$TMP/probe-ready"
+  read -r old_job <"$ORCH_HEAVY_SLOTS_DIR/agent-reuse"
+  kill -TERM "$old_job"
+  wait_for_exit "$old_job"
+
+  # shellcheck disable=SC2016 # The job shell expands the ready path.
+  start_job agent-reuse 'echo ready >"$1"; exec sleep 30'
+  : >"$TMP/probe-release"
+  wait "$old_take" || true
+  read -r recorded_pid _ <"$ORCH_HEAVY_SLOTS_DIR/.ids/agent-reuse"
+  [ "$recorded_pid" = "$JOB_PID" ]
+}
 
 @test "a hung identity step holds no slot lock and ends with its take" {
   identity_shim

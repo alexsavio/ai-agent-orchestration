@@ -36,9 +36,9 @@ EOF
   write docs/guide.md 6
   commit feature
   HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
-  export ORCH_CONFIG="$TMP/none.toml"
-  : >"$ORCH_CONFIG"
-  unset ORCH_REVIEW_FINALIZE_COMMANDS
+  export ORCH_CONFIG="$TMP/config.toml"
+  printf '[pr]\nauthor = "author"\n' >"$ORCH_CONFIG"
+  unset ORCH_REVIEW_FINALIZE_COMMANDS ORCH_PR_AUTHOR
   PR=https://github.com/acme/app/pull/7
   printf %s "$HEAD_SHA" >"$TMP/pr_head"
   printf %s "$BASE_SHA" >"$TMP/pr_base_sha"
@@ -76,7 +76,11 @@ printf '%s\n' "$*" >>"$TMP/gh.calls"
 [ -z "${GH_DOWN:-}" ] || { echo "gh down" >&2; exit 1; }
 case "$*" in
   'api repos/acme/app/pulls/7') printf '{"title":"Add alpha","body":"%s","user":{"login":"author"},"base":{"ref":"%s","sha":"%s"},"head":{"sha":"%s"}}\n' "$(cat "$TMP/pr_body" 2>/dev/null || echo 'Adds alpha and its test.')" "$(cat "$TMP/pr_base" 2>/dev/null || echo main)" "$(cat "$TMP/pr_base_sha")" "$(cat "$TMP/pr_head" 2>/dev/null)" ;;
-  'api user') echo '{"login":"me"}' ;;
+  "api repos/acme/app/git/trees/$(cat "$TMP/pr_base_sha")") echo '{"tree":[]}' ;;
+  "api repos/acme/app/compare/$(cat "$TMP/pr_base_sha")...$(cat "$TMP/pr_head")?per_page=1")
+    if [ "${SLOW_COMPARE:-}" ]; then exec sleep 6; fi
+    printf '{"merge_base_commit":{"sha":"%s"}}\n' "$(cat "$TMP/pr_base_sha")" ;;
+  'api user') printf '{"login":"%s"}\n' "${GH_VIEWER_LOGIN:-me}" ;;
   'api --paginate --slurp repos/acme/app/issues/7/comments') cat "$TMP/comments.json" 2>/dev/null || echo '[[]]' ;;
   'api --paginate --slurp repos/acme/app/pulls/7/comments') echo '[[]]' ;;
   'api --paginate --slurp repos/acme/app/pulls/7/reviews') cat "$TMP/reviews.json" 2>/dev/null || echo '[[]]' ;;
@@ -1342,41 +1346,15 @@ json.dump(r,open(sys.argv[1],"w"))' "$TMP/record.json" "$mutation" "$runtime"
 }
 
 @test "a Gemini pane without a Herdr session can attest a Claude sweep" {
-  local session=11111111-1111-1111-1111-111111111111
-  export AGY_CONVERSATIONS_DIR="$TMP/agy"
-  mkdir -p "$AGY_CONVERSATIONS_DIR"
-  python3 - "$TMP/herdr-agent.json" "$REPO" "$AGY_CONVERSATIONS_DIR/$session.db" <<'PY'
-import json, sqlite3, sys
-from pathlib import Path
-
-record, workspace, database = map(Path, sys.argv[1:])
-record.write_text(json.dumps({"result": {"agent": {
-    "agent": "agy", "pane_id": "test-pane", "cwd": str(workspace),
-}}}))
-uri = workspace.as_uri().encode()
-size = bytearray()
-n = len(uri)
-while n > 127:
-    size.append((n & 127) | 128)
-    n >>= 7
-size.append(n)
-with sqlite3.connect(database) as db:
-    db.execute("CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)")
-    db.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (b"\x0a" + size + uri,))
-PY
+  local session
+  session=$(python3 -c 'import hashlib,sys; print("agy-pane-" + hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$HERDR_PANE_ID")
+  printf '{"result":{"agent":{"agent":"agy","pane_id":"%s"}}}\n' "$HERDR_PANE_ID" >"$TMP/herdr-agent.json"
 
   FAKE_FINDINGS=1 FAKE_PERSIST=1 run_sweep --runtime claude --no-comment
   [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
   [ "$(field 'r["runtime"]')" = claude ]
   run --separate-stderr "$ROOT/orch-sweep-record" check --record "$TMP/record.json" --head "$HEAD_SHA" --exact --session "$session"
   [ "$status" -eq 0 ] || { printf '%s\n' "$stderr"; return 1; }
-
-  cp "$AGY_CONVERSATIONS_DIR/$session.db" "$AGY_CONVERSATIONS_DIR/22222222-2222-2222-2222-222222222222.db"
-  rm "$TMP/agent.calls"
-  run_sweep --runtime claude --no-comment
-  [ "$status" -eq 1 ]
-  [[ "$stderr" == *'worker session unavailable'* ]]
-  [ ! -e "$TMP/agent.calls" ]
 }
 
 @test "ORCH_HERDR_SESSION_TIMEOUT_S is how long the herdr session lookup may take" {
@@ -1523,7 +1501,7 @@ root=pathlib.Path(sys.argv[1]);installer=(root/"docs/installer.md").read_text()
 assert "| `orch-sweep` |" in installer and "sweep-script.md" in installer
 row=next(l for l in installer.splitlines() if l.startswith("| `orch-sweep-record` |"));assert "--exact" in row
 workers=(root/"docs/workers.md").read_text();assert "`orch-sweep`" in workers and "sweep-script.md" in workers
-gate=next(l for l in (root/"skills/architect/SKILL.md").read_text().splitlines() if l.startswith("9. **The repo"))
+gate=next(l for l in (root/"skills/architect/references/acceptance-gate.md").read_text().splitlines() if l.startswith("Item 9. **Finalize commands"))
 assert "script records are checked in full" in gate.lower()
 assert "`/pr-defend` ran on the current head" in (root/"skills/architect/SKILL.md").read_text()' "$ROOT"
   [ "$status" -eq 0 ]
@@ -1573,6 +1551,89 @@ assert "No plan or ticket excuses" in sweep and "This skips the footprint" in sw
 assert "**Report only.**" in pr and "**Evidence.**" in pr
 classes=(root/"skills/review-prs/references/finding-classes.txt").read_text().strip()
 assert classes in validator and "redundant but not misleading" in classes' "$ROOT" "$TMP/prompts"
+}
+
+@test "big_repo adds the directory-scoped rg search rule to every agent prompt and omits it otherwise" {
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" not in text, path.name
+        assert "git cat-file" not in text, path.name
+PYTEST
+
+  rm -rf "$TMP/prompts"
+  printf '[guard]\nbig_repo = true\n' >"$REPO/.orchestration.toml"
+  commit big-repo
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" in text, path.name
+        assert "`rg` scoped to the directories the diff touches" in text, path.name
+        assert "`git grep`" in text, path.name
+        assert "`git cat-file`" in text, path.name
+        assert "--batch-all-objects" in text, path.name
+        assert "`git show <ref>:<path>`" in text, path.name
+PYTEST
+
+  rm -rf "$TMP/prompts"
+  ORCH_BIG_REPO=0 FAKE_FINDINGS=1 run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        assert "Big repo search" not in path.read_text(), path.name
+PYTEST
+}
+
+@test "big_repo from the main checkout personal settings applies inside a detached worktree" {
+  printf '[guard]\nbig_repo = true\n' >"$REPO/.orchestration.local.toml"
+  printf '.orchestration.local.toml\n' >>"$REPO/.git/info/exclude"
+  git -C "$REPO" worktree add -q --detach "$TMP/wt" "$HEAD_SHA"
+  cd "$TMP/wt"
+  FAKE_FINDINGS=1 run --separate-stderr "$ROOT/orch-sweep" run --pr "$PR" --head "$HEAD_SHA" --base-ref main --record "$TMP/record.json" --no-comment
+  [ "$status" -eq 0 ]
+  python3 - "$TMP/prompts" <<'PYTEST'
+import pathlib, sys
+prompts = pathlib.Path(sys.argv[1])
+for role in ("sweep-comments", "sweep-footprint", "pr-text", "validator"):
+    files = [p for p in prompts.glob(f"{role}.*") if p.suffix != ".diff"]
+    assert files, role
+    for path in files:
+        text = path.read_text()
+        assert "Big repo search" in text, path.name
+        assert "`rg` scoped to the directories the diff touches" in text, path.name
+PYTEST
+}
+
+@test "invalid repo settings stop the sweep before starting any agent" {
+  printf '[guard]\nbig_repo = "yes"\n' >"$REPO/.orchestration.toml"
+  commit bad-repo-config
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  run_sweep --no-comment
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"ERROR: settings:"*"guard.big_repo"* ]]
+  [ ! -e "$TMP/agent.calls" ]
 }
 
 @test "a signal during GitHub spawn registration stops the newly created child" {
@@ -1760,7 +1821,7 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
   printf %s "$NEW" >"$TMP/pr_head"
   gate "$NEW"
   [ "$status" -eq 1 ]
-  [[ "$stderr" == "ERROR: no full orch-sweep comment by the reviewer or PR author for the exact head $NEW" ]]
+  [[ "$stderr" == "ERROR: no full orch-sweep comment by a trusted login for the exact head $NEW" ]]
 }
 
 @test "the gate exits 2 when GitHub cannot be read, and 1 for a finding" {
@@ -1804,8 +1865,41 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
 @test "post-review refuses APPROVE when the gate fails and posts nothing" {
   review APPROVE
   [ "$status" -eq 1 ]
-  [[ "$stderr" == "ERROR: APPROVE refused: no full orch-sweep comment by the reviewer or PR author for the exact head $HEAD_SHA" ]]
+  [[ "$stderr" == "ERROR: APPROVE refused: no full orch-sweep comment by a trusted login for the exact head $HEAD_SHA" ]]
   [ ! -e "$TMP/review.json" ]
+}
+
+@test "post-review refuses outside PR sweep comments from the author and authenticated reviewer" {
+  run_sweep
+  as_comment author
+  as_comment me
+  ORCH_PR_AUTHOR=maintainer review APPROVE
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *'APPROVE refused: no full orch-sweep comment'* ]]
+  [ ! -e "$TMP/review.json" ]
+
+  as_comment Maintainer
+  as_comment author
+  ORCH_PR_AUTHOR=maintainer gate
+  [ "$status" -eq 0 ]
+  [ "$output" = "RECORD_COMMENT 3"$'\n'"OK: the sweep of $HEAD_SHA allows APPROVE" ]
+  ORCH_PR_AUTHOR=maintainer review APPROVE
+  [ "$status" -eq 0 ]
+}
+
+@test "sweep gate with no configured login accepts the reviewer and same-account author" {
+  run_sweep
+  as_comment me
+  ORCH_PR_AUTHOR='' gate
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'RECORD_COMMENT 1'* ]]
+
+  as_comment author
+  ORCH_PR_AUTHOR='' GH_VIEWER_LOGIN=author REVIEW_SELF_APPROVE=1 review APPROVE
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'REVIEW APPROVE'* ]]
+  grep -q '"event": "COMMENT"' "$TMP/review.json"
+  grep -q 'Verdict: APPROVE' "$TMP/review.json"
 }
 
 @test "post-review refuses an unswept newer head even when PR metadata lags" {
@@ -1836,7 +1930,7 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
   review APPROVE
   [ "$status" -eq 0 ]
   [ "$output" = "REVIEW APPROVE https://github.com/acme/app/pull/7#pullrequestreview-1" ]
-  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok", []), r' "$TMP/review.json" "$HEAD_SHA"
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok\n\nSent by Codex", []), r' "$TMP/review.json" "$HEAD_SHA"
 }
 
 @test "post-review posts REQUEST_CHANGES and COMMENT without a sweep" {
@@ -1973,10 +2067,10 @@ for fault in ("timeout", "oserror", "nonzero"):
   [ ! -e "$TMP/review.json" ]
 }
 
-@test "acceptance gate reuses a published sweep for the current head and live base" {
+@test "acceptance gate reuses a published sweep for the live head and base outside its checkout" {
   run_sweep
   [ "$status" -eq 0 ]
-  cd "$REPO" || return 1
+  cd "$TMP" || return 1
   run "$ROOT/orch-gate" check "$PR"
   [ "$status" -ne 0 ]
   [[ "$output" == *'PASS finalize sweep'* ]]
@@ -1985,6 +2079,26 @@ for fault in ("timeout", "oserror", "nonzero"):
   run "$ROOT/orch-gate" check "$PR"
   [ "$status" -ne 0 ]
   [[ "$output" == *'FAIL finalize sweep'* ]]
+}
+
+@test "slow sweep comparison respects the write deadline" {
+  run_sweep
+  [ "$status" -eq 0 ]
+  cd "$TMP" || return 1
+  GITHUB_POLL_STATE_DIR="$TMP/write-poll" SLOW_COMPARE=1 python3 - "$ROOT/github-write" "$PR" <<'PY'
+import subprocess
+import sys
+
+writer, pr = sys.argv[1:]
+result = subprocess.run(
+    [writer, "--timeout", "3", "pr", "ready", pr],
+    capture_output=True, text=True, timeout=5,
+)
+assert result.returncode == 1, result
+assert "FAIL finalize sweep - gh api repos/acme/app/compare/" in result.stderr, result
+PY
+  run grep -q '^pr ready' "$TMP/gh.calls"
+  [ "$status" -eq 1 ]
 }
 
 @test "post-review records a confirmed self-approval as a head-pinned COMMENT" {
@@ -2059,7 +2173,7 @@ PYTEST
   edit_comments 'r["pr"] = "https://github.com/acme/app/pull/8"'
   review APPROVE
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"by the reviewer or PR author"* ]]
+  [[ "$stderr" == *"by a trusted login"* ]]
   [ ! -e "$TMP/review.json" ]
 }
 
@@ -2160,7 +2274,7 @@ PYTEST
   as_comment someone
   gate
   [ "$status" -eq 1 ]
-  [[ "$stderr" == "ERROR: no full orch-sweep comment by the reviewer or PR author for the exact head"* ]]
+  [[ "$stderr" == "ERROR: no full orch-sweep comment by a trusted login for the exact head"* ]]
 }
 
 

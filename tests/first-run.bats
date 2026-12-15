@@ -11,7 +11,7 @@ setup() {
       TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-first-run-light.XXXXXX")
       # shellcheck disable=SC2034 # teardown_fixture reads FIXTURE_TMP.
       FIXTURE_TMP=$TMP
-      export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config"
+      use_home "$TMP/home"
       BIN="$TMP/bin"
       mkdir -p "$HOME/.claude" "$BIN"
       stub_gh "$BIN"

@@ -78,9 +78,8 @@ setup_fixture() {
   ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-bats.XXXXXX") || return
   FIXTURE_TMP=$TMP
-  HOME="$TMP/home"
-  export HOME XDG_CONFIG_HOME="$HOME/.config"
-  unset CODEX_HOME
+  use_home "$TMP/home"
+  unset CODEX_HOME AO_TEST_SUITES
   BIN="$TMP/bin"
   SRC="$TMP/source"
   ORIGIN="$TMP/origin.git"
@@ -321,8 +320,14 @@ install_fails() {
   [ "$status" -ne 0 ]
 }
 
+# preserve_mise_state_dir: keeps host mise shims trusted when HOME moves.
+preserve_mise_state_dir() {
+  export MISE_STATE_DIR="${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}"
+}
+
 # use_home <dir>: a fresh HOME for the rest of the test.
 use_home() {
+  preserve_mise_state_dir
   mkdir -p "$1"
   HOME=$1
   export HOME XDG_CONFIG_HOME="$1/.config"

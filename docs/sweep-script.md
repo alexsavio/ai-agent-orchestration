@@ -18,13 +18,13 @@ For a manual record, an agy validator's id is its conversation id. The conversat
 
 An automated dispatcher inherits its invoking worker's Herdr pane context. Run `/review-prs` from a live Herdr worker so `run` can resolve that worker's session; a plain shell with no owning agent cannot supply transcript evidence. `--no-transcripts` remains CI attestation and cannot replace that session at the architect gate.
 
-When Herdr identifies a Gemini worker without a session ID, `orch-sweep` resolves the pane directory to a single conversation in Gemini's local store. For transcript-verified sweeps, a missing or ambiguous conversation stops the run before agents start. The worker can use either supported sweep-agent runtime.
+For a Gemini worker, use the verified pane's Herdr session ID for `--session`. When Herdr omits the session ID, use `agy-pane-` followed by the lowercase SHA-256 hex digest of the pane ID's UTF-8 bytes. The worker can use either supported sweep-agent runtime.
 
 `ORCH_HERDR_SESSION_TIMEOUT_S` is how many seconds that Herdr session lookup may take; the default is 10, and it must be an integer from 1 to 86400.
 
 ## Agents
 
-Each slice starts one `finalize-code-comments` agent and one `finalize-change-footprint` agent; one more agent checks the PR title and body. Then one validator per 40 findings (at least 1 with findings, at most 12) gives each finding a verdict and a class, `fix` or `nit`. The prompts carry the sub-skill text and the report-only rules.
+Each slice starts one `finalize-code-comments` agent and one `finalize-change-footprint` agent; one more agent checks the PR title and body. Then one validator per 40 findings (at least 1 with findings, at most 12) gives each finding a verdict and a class, `fix` or `nit`. The prompts carry the sub-skill text and the report-only rules; when the repo sets `guard.big_repo = true` (or `ORCH_BIG_REPO=1`), every agent prompt also tells the agent to search with `rg` scoped to the directories the diff touches and never run `git grep` or whole-tree `git cat-file` batch reads.
 
 | Runtime | Command |
 |---|---|
@@ -62,7 +62,7 @@ The script writes the record to `~/.cache/review-prs/sweeps/<owner>/<repo>/<numb
 
 ## The gate
 
-The gate reads only a PR comment that holds an `orch-sweep run` record. A `/finalize-sweep` record file or a plain table comment is not evidence for it. When sweep checks are on, `orch-sweep post-review --event APPROVE` needs a passing gate, so an approval needs such a record. `orch-sweep-record gate --pr <url> --head <sha>` checks the exact live PR head and the newest full record published by the PR author or the current reviewer. Either record counts as published evidence on its author's word, including a record from a PR author who is not a collaborator. The gate does not verify transcripts or check the run nonce against an actual run, and it makes no collaborator-permission check. It validates the record's schema (including nonce format), Git ancestry, the merge base using GitHub's live `base.sha` and undisputed fix findings. Missing base objects or GitHub/Git failures exit 2; fetch the base and retry later. The reviewer's independent judgement is the guard against untruthful records; the reviewer also reads the current PR title and body independently. No local cache equality is required. A record with more than 50 slices is refused; split the PR.
+The gate reads only a PR comment that holds an `orch-sweep run` record. A `/finalize-sweep` record file or a plain table comment is not evidence for it. When sweep checks are on, `orch-sweep post-review --event APPROVE` needs a passing gate, so an approval needs such a record. `orch-sweep-record gate --pr <url> --head <sha>` checks the exact live PR head and the newest full record published by a trusted login. For an outside PR, only the configured `pr.author` login is trusted. For a PR opened under that login, or when `pr.author` is empty, the gate accepts a sweep from the PR author or the current reviewer. The gate does not verify transcripts or check the run nonce against an actual run, and it makes no collaborator-permission check. It validates the record's schema (including nonce format), Git ancestry, the merge base using GitHub's live `base.sha` and undisputed fix findings. Missing base objects or GitHub/Git failures exit 2; fetch the base and retry later. The reviewer's independent judgement is the guard against untruthful records; the reviewer also reads the current PR title and body independently. No local cache equality is required. A record with more than 50 slices is refused; split the PR.
 
 The gate emits `RECORD_COMMENT <id>` for its selected validated comment, including when open fixes prevent approval. `RECORD_REUSABLE` distinguishes that refusal from missing or stale evidence. Both lines are flushed before the `ERROR:` diagnostic, so combined output keeps the reason last.
 

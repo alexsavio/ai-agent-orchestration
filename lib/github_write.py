@@ -95,13 +95,13 @@ def gate_target(args):
     return command, selector, repo, match_head, flags
 
 
-def gate_write(target, timeout):
+def gate_write(target, deadline):
     import orch_gate
 
     command, selector, repo, match_head, flags = target
     lines = io.StringIO()
     pr = orch_gate.check(
-        selector, repo=repo, allow_opt_out=True, timeout=min(45, timeout), stream=lines
+        selector, repo=repo, allow_opt_out=True, deadline=deadline, stream=lines
     )
     if pr is None:
         sys.stderr.write(lines.getvalue())
@@ -245,7 +245,7 @@ def run(argv, *, timeout=DEFAULT_TIMEOUT, stdin=None):
                         "GitHub write timeout exhausted before an attempt"
                     )
                 if target is not None:
-                    gated_args = gate_write(target, remaining)
+                    gated_args = gate_write(target, deadline)
                     if gated_args is None:
                         return subprocess.CompletedProcess(argv, 1, "", "")
                     argv = [argv[0], *gated_args]

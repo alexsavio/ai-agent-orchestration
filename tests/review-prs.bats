@@ -479,7 +479,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
     grep -qF 'no stronger allowed tier' "$ROOT/$file"
     grep -qF 'a fresh pane of the strongest allowed tier that did not write the code' "$ROOT/$file"
   done
-  grep -qF 'for a Fable author or with no stronger allowed tier' "$ROOT/skills/architect/SKILL.md"
+  grep -qF 'for a Fable author or with no stronger allowed tier' "$ROOT/skills/architect/references/acceptance-gate.md"
 }
 
 @test "the architect and Coordinator pick Claude tiers only from ORCH_CLAUDE_TIERS and run on one Codex model" {
@@ -517,15 +517,15 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 
 @test "an Opus author gets a fresh Opus reviewer and the Coordinator pins the Sonnet review" {
   grep -qF 'An Opus author gets a fresh Opus pane' "$ROOT/skills/architect/SKILL.md"
-  for file in skills/architect/SKILL.md skills/coordinate/SKILL.md skills/architect/references/dispatch.md; do
+  for file in skills/architect/references/acceptance-gate.md skills/coordinate/SKILL.md skills/architect/references/dispatch.md; do
     grep -qF 'a fresh Opus pane for an Opus author' "$ROOT/$file"
   done
   grep -qF 'a fresh Sonnet pane for a Haiku or Sonnet author' "$ROOT/skills/coordinate/SKILL.md"
   grep -qF 'Haiku for mechanical, well-specified, low-risk work' "$ROOT/skills/coordinate/SKILL.md"
   grep -qF 'Haiku: lookups, read-only checks' "$ROOT/skills/architect/SKILL.md"
   grep -qF '(Opus for an Opus author)' "$ROOT/docs/settings.md"
-  grep -qF 'installer or watchers, or a HIGH finding' "$ROOT/docs/settings.md"
-  grep -qF 'installer or watchers, or a HIGH finding' "$ROOT/docs/architecture.md"
+  grep -qF 'agy adapter or watchers, or a HIGH finding' "$ROOT/docs/settings.md"
+  grep -qF 'agy adapter or watchers, or a HIGH finding' "$ROOT/docs/architecture.md"
   grep -qF 'left out when the brief needs an MCP tool' "$ROOT/skills/architect/references/dispatch.md"
   run grep -c "per SKILL.md's provider rule" "$ROOT/skills/architect/references/dispatch.md"
   [ "$output" = 0 ]
@@ -534,7 +534,7 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 }
 
 @test "worker briefs tell workers not to call the advisor tool" {
-  for file in skills/architect/SKILL.md skills/architect/references/dispatch.md skills/architect/references/worker-recycle.md; do
+  for file in skills/architect/references/brief.md skills/architect/references/dispatch.md skills/architect/references/worker-recycle.md; do
     grep -qF 'advisor' "$ROOT/$file"
     grep -qF 'uncached on the advisor model' "$ROOT/$file"
   done
@@ -552,9 +552,9 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
 
 @test "every Claude start and recycle line pins the effort flag placeholder next to --model" {
   # shellcheck disable=SC2016 # The backticks are literal skill text.
-  grep -qF -- '$ORCH_ARCHITECT_MODEL <effort flag> --name "<architect name>"` (`<effort flag>` from `ORCH_ARCHITECT_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- '$ORCH_ARCHITECT_MODEL <effort flag>` (`<effort flag>` from `ORCH_ARCHITECT_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
-  grep -qF -- '$ORCH_COORDINATOR_MODEL <effort flag> --name Coordinator --remote-control "Coordinator"` (`<effort flag>` from `ORCH_COORDINATOR_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- '$ORCH_COORDINATOR_MODEL <effort flag> --remote-control "Coordinator"` (`<effort flag>` from `ORCH_COORDINATOR_EFFORT`)' "$ROOT/skills/coordinate/references/recycle.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
   grep -qF -- '`<effort flag>` after the model: worker `ORCH_WORKER_EFFORT`, reviewer `ORCH_REVIEWER_EFFORT`;' "$ROOT/skills/architect/references/dispatch.md"
   # shellcheck disable=SC2016 # The backticks are literal skill text.
@@ -582,13 +582,25 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
   [ "$status" -eq 1 ]
 }
 
+@test "architect and Coordinator recycles set the pane title without passing --name" {
+  local recycle="$ROOT/skills/coordinate/references/recycle.md"
+  grep -qF -- 'herdr tab create --workspace <workspace> --label "<tab>" --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
+  grep -qF -- 'herdr pane split <old pane> --direction down --env "CLAUDE_CODE_SESSION_NAME=<architect name>" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
+  # shellcheck disable=SC2016 # $HERDR_WORKSPACE_ID is literal skill text.
+  grep -qF -- 'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --label Coordinator --env "CLAUDE_CODE_SESSION_NAME=Coordinator" --env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 --no-focus' "$recycle"
+  grep -qF -- 'orch-pane-title <pane> "<architect name>"' "$recycle"
+  grep -qF -- 'orch-pane-title <pane> Coordinator' "$recycle"
+  run grep -nE -- '--name[[:space:]=]' "$recycle"
+  [ "$status" -eq 1 ]
+}
+
 @test "the reviewer start is a worker start with the file-edit deny last" {
   # shellcheck disable=SC2016 # The backticks are literal skill text.
   grep -qF -- 'A Claude reviewer start is a worker start with the deny last: `... -- --model <model> <effort flag> --strict-mcp-config --disallowedTools "Edit(./**)" NotebookEdit`' "$ROOT/skills/architect/references/dispatch.md"
 }
 
 @test "the gate item 7 points to the reviewer template" {
-  grep -qF -- 'Brief the reviewer with [references/reviewer.md](references/reviewer.md)' "$ROOT/skills/architect/SKILL.md"
+  grep -qF -- 'Brief the reviewer with [reviewer.md](reviewer.md)' "$ROOT/skills/architect/references/acceptance-gate.md"
 }
 
 @test "the reviewer template pins the findings table header" {
