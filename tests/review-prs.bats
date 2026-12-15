@@ -511,8 +511,8 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
   grep -qF 'Haiku for mechanical, well-specified, low-risk work' "$ROOT/skills/coordinate/SKILL.md"
   grep -qF 'Haiku: lookups, read-only checks' "$ROOT/skills/architect/SKILL.md"
   grep -qF '(Opus for an Opus author)' "$ROOT/docs/settings.md"
-  grep -qF 'installer or watchers, or a HIGH finding' "$ROOT/docs/settings.md"
-  grep -qF 'installer or watchers, or a HIGH finding' "$ROOT/docs/architecture.md"
+  grep -qF 'agy adapter or watchers, or a HIGH finding' "$ROOT/docs/settings.md"
+  grep -qF 'agy adapter or watchers, or a HIGH finding' "$ROOT/docs/architecture.md"
   grep -qF 'left out when the brief needs an MCP tool' "$ROOT/skills/architect/references/dispatch.md"
   run grep -c "per SKILL.md's provider rule" "$ROOT/skills/architect/references/dispatch.md"
   [ "$output" = 0 ]
