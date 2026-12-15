@@ -526,6 +526,9 @@ class App:
         self.statusline_items, self.statusline_synced = [], None
         self.statusline_hits = {}
         self.values, self.path, self.create = {}, "", False
+        # The imported schema cannot judge a file written for newer code.
+        self.code_changed = update_check.file_watch(orch_settings.__file__)
+        self.outdated = False
         self.last_refresh, self.shown_size = None, None
         self.settings = sorted(
             orch_settings.listed("global"), key=lambda x: TABLE_ORDER.index(x.table)
@@ -536,6 +539,7 @@ class App:
     # --- the file ---
 
     def load(self):
+        values = self.values
         self.values, self.error, self.create = {}, "", False
         try:
             self.path = orch_settings.config_path(self.environ)
@@ -546,6 +550,16 @@ class App:
                 orch_settings.check_resolves(self.path, self.path)
         except (orch_settings.ConfigError, OSError) as error:
             self.error = f"ERROR: {error}"
+        if self.code_changed():
+            self.outdated = True
+            self.values = values
+            # Any error text blocks every edit.
+            installing = self.updates.ran and self.updates.busy()
+            self.error = (
+                update_check.INSTALLING
+                if installing
+                else update_check.reopen_line(self.updates)
+            )
         self.last_refresh = time.monotonic()
 
     def value(self, setting):
@@ -665,19 +679,21 @@ class App:
         return os.path.expanduser(path or "~/.claude/ai-agent-orchestration")
 
     def clone_unknown(self):
-        """True when the file does not load and the environment does not name the clone."""
+        """True when current code cannot load the file and the environment names no clone."""
         setting = orch_settings.BY_KEY["install.repo_path"]
+        if self.outdated:
+            return False
         return bool(self.error) and setting.env not in self.environ
 
     def offered(self):
-        return self.updates.offer and not self.clone_unknown()
+        return self.updates.offer and not self.clone_unknown() and not self.outdated
 
     def update_state(self):
         return list(self.updates.lines), self.updates.offer
 
     def watch_update(self):
         """Checks once each time the update tab comes into view."""
-        opened = self.update_open() and not self.clone_unknown()
+        opened = self.update_open() and not self.clone_unknown() and not self.outdated
         if opened and not self.on_update:
             self.updates.check(self.clone())
         self.on_update = opened
@@ -997,6 +1013,11 @@ class App:
             items = editor.items
             items[old], items[editor.index] = items[editor.index], items[old]
 
+    def check_code(self):
+        """Input can arrive before the next refresh notices new code."""
+        if not self.outdated and self.code_changed():
+            self.load()
+
     def key(self, token):
         arrow = ARROW.fullmatch(token)
         shift_arrow = SHIFT_ARROW.fullmatch(token)
@@ -1006,6 +1027,7 @@ class App:
             token = SHIFT_ARROWS[shift_arrow[1] or shift_arrow[2]]
         elif len(token) != 1:
             return
+        self.check_code()
         if self.confirm_close:
             if token == "a":
                 self.closing = self.apply()
@@ -1028,7 +1050,7 @@ class App:
             elif len(token) == 1 and token.isprintable():
                 self.filter = (self.filter + token)[:FILTER_MAX]
             self.apply_filter()
-        elif self.doctor_open() and self.doctor.key(token, self):
+        elif self.doctor_open() and not self.outdated and self.doctor.key(token, self):
             return
         elif self.in_statusline() and self.statusline_key(token):
             return
@@ -1056,7 +1078,7 @@ class App:
             self.status = ""
         elif token == "u" and self.update_open():
             self.load()
-            if not self.clone_unknown():
+            if not self.clone_unknown() and not self.outdated:
                 self.updates.update(self.clone())
         else:
             action = {
@@ -1073,10 +1095,11 @@ class App:
         self.closing = not self.confirm_close
 
     def escape(self):
+        self.check_code()
         if self.confirm_close:
             self.confirm_close = False
             return
-        if self.doctor_open() and self.doctor.escape():
+        if self.doctor_open() and not self.outdated and self.doctor.escape():
             return
         if self.field:
             self.field = None
@@ -1088,6 +1111,7 @@ class App:
             self.request_close()
 
     def click(self, column, line):
+        self.check_code()
         if self.confirm_close or self.field or self.editor:
             return
         if line in self.statusline_hits:
@@ -1128,9 +1152,9 @@ class App:
             self.last_refresh is None
             or time.monotonic() - self.last_refresh > REFRESH_S
         )
+        self.updates.poll()
         if stale:
             self.load()
-        self.updates.poll()
         doctor_changed = self.doctor.poll() if self.on_doctor else False
         if (
             doctor_changed
@@ -1216,6 +1240,10 @@ class App:
         self._block_rows = {}
         if self.editor:
             return self.editor_body(width)
+        if self.outdated and (
+            self.doctor_open() or (self.update_open() and not self.updates.ran)
+        ):
+            return [], 0, {}
         if self.doctor_open():
             lines, focus = [], None
             for text in self.doctor.lines():
@@ -1319,9 +1347,9 @@ class App:
             hint = FIELD_HINT if self.field.entry is None else ENTRY_HINT
         elif self.editor:
             hint = CHECK_HINT if self.editor.checks else LIST_HINT
-        elif self.doctor_open():
+        elif self.doctor_open() and not self.outdated:
             hint = self.doctor.hint()
-        elif self.update_open():
+        elif self.update_open() or self.doctor_open():
             hint = OFFER_HINT if self.offered() else UPDATE_HINT
         elif self.in_statusline():
             hint = STATUSLINE_HINT
@@ -1339,11 +1367,14 @@ class App:
         return (lines + help_rows[:spare] + hints)[:limit]
 
     def render(self):
-        if self.doctor_open() and not self.on_doctor:
+        looking = self.doctor_open() and not self.outdated
+        if looking and not self.on_doctor:
             self.doctor.open()
-        self.on_doctor = self.doctor_open()
+        self.on_doctor = looking
         self.watch_update()
         self.updates.poll()
+        if self.error == update_check.INSTALLING and not self.updates.busy():
+            self.load()
         self.shown_update = self.update_state()
         size = self.size()
         width, height = size.columns or 80, size.lines or 24
