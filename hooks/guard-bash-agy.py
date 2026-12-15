@@ -82,10 +82,35 @@ def log_failure(error):
         pass
 
 
+def string_arg(value):
+    if not isinstance(value, str):
+        raise ValueError("invalid string argument")
+    stripped = value.strip()
+    if stripped.startswith('"') and stripped.endswith('"'):
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            pass
+    return value
+
+
+def path_arg(value):
+    path = string_arg(value)
+    stripped = path.strip()
+    if (
+        not stripped
+        or path != stripped
+        or (stripped.startswith("'") and stripped.endswith("'"))
+        or any(char in path for char in '"\0\r\n')
+        or urlsplit(path).scheme
+    ):
+        raise ValueError("invalid path argument")
+    return path
+
+
 def working_directory(data, requested):
     if requested is not None:
-        if not isinstance(requested, str) or not requested.strip():
-            raise ValueError("invalid command Cwd")
+        requested = path_arg(requested)
         if Path(requested).is_absolute():
             return requested
 
@@ -95,8 +120,7 @@ def working_directory(data, requested):
         if not isinstance(workspaces, list):
             raise ValueError("invalid workspacePaths")
         cwd = workspaces[0] if workspaces else None
-    if not isinstance(cwd, str) or not cwd.strip():
-        raise ValueError("missing or invalid working directory")
+    cwd = path_arg(cwd)
     return str(Path(cwd) / requested) if requested is not None else cwd
 
 
@@ -259,18 +283,12 @@ def protected_path(path, local_root, workspaces):
 
 def file_decision(data):
     call = data["toolCall"]
-    value = call["args"]["Path"]
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or urlsplit(value.strip()).scheme
-    ):
-        raise ValueError("invalid file path")
+    value = path_arg(call["args"]["Path"])
     cwd = Path(working_directory(data, None))
     workspaces = data.get("workspacePaths", [])
     if not isinstance(workspaces, list):
         raise ValueError("invalid workspacePaths")
-    roots = (cwd, *map(Path, workspaces))
+    roots = (cwd, *(Path(path_arg(root)) for root in workspaces))
     if not all(root.is_absolute() for root in roots):
         raise ValueError("invalid file working directory")
     path = Path(value).expanduser()
@@ -333,8 +351,8 @@ def bash_input(data):
         command = args["CommandLine"]
         requested_cwd = args.get("Cwd")
     elif tool == "manage_task":
-        action = args["Action"]
-        if not isinstance(action, str) or not action.strip():
+        action = string_arg(args["Action"])
+        if not action.strip() or '"' in action:
             raise ValueError("invalid task action")
         if action != "send_input":
             return None
@@ -343,8 +361,7 @@ def bash_input(data):
     else:
         return None
 
-    if not isinstance(command, str):
-        raise ValueError("invalid command text")
+    command = string_arg(command)
     cwd = working_directory(data, requested_cwd)
     return {"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}
 

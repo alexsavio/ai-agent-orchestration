@@ -94,6 +94,91 @@ def test_shared_guard_parity(root, home, repo):
     assert not differences, differences
 
 
+def test_quoted_arguments(root, home, repo):
+    (repo / ".claude").mkdir()
+    (repo / ".claude/settings.json").write_text(
+        '{"permissions":{"deny":["Read(*.key)"]}}'
+    )
+    for tool, path, expected in (
+        ("read_file", repo / "probe.key", "deny"),
+        ("write_file", repo / ".git", "deny"),
+        ("edit_file", "notes with spaces.md", "auto_approve"),
+    ):
+        plain = agy_payload(tool, {"Path": str(path)}, repo)
+        quoted = agy_payload(tool, {"Path": json.dumps(str(path))}, repo)
+        result = decision(quoted, home)
+        assert result["decision"] == expected and result == decision(plain, home), path
+
+    event = agy_payload("read_file", {"Path": r'"probe\u002ekey"'}, repo)
+    assert decision(event, home)["decision"] == "deny"
+    event = agy_payload("read_file", {"Path": "notes.md"}, json.dumps(str(repo)))
+    assert decision(event, home) == AUTO_APPROVE
+    event = agy_payload(
+        "read_file", {"Path": "notes.md"}, repo, workspacePaths=[json.dumps(str(root))]
+    )
+    assert decision(event, home) == AUTO_APPROVE
+
+    event = agy_payload("run_command", {"CommandLine": '"git" "status"'}, repo)
+    assert decision(event, home) == AUTO_APPROVE
+    push = "git push --force origin main"
+    expected = shared_decision(push, repo, home)
+    assert expected["decision"] == "deny"
+    event = agy_payload("run_command", {"CommandLine": json.dumps(push)}, repo)
+    assert decision(event, home) == expected
+    event = agy_payload(
+        "manage_task",
+        {"Action": json.dumps("send_input"), "Input": json.dumps(push)},
+        repo,
+    )
+    assert decision(event, home) == expected
+
+    expected = shared_decision(PUSH_MAIN, repo, home)
+    assert expected["decision"] == "deny"
+    for command in (json.dumps(PUSH_MAIN) + " ", "\u00a0" + json.dumps(PUSH_MAIN)):
+        event = agy_payload("run_command", {"CommandLine": command}, repo)
+        assert decision(event, home) == expected, command
+
+    command = "git push origin HEAD"
+    linked = root / "linked"
+    event = agy_payload(
+        "run_command", {"CommandLine": command, "Cwd": json.dumps(str(linked))}, repo
+    )
+    assert decision(event, home) == shared_decision(command, linked, home)
+
+
+def test_apostrophes_in_paths(root, home, repo):
+    cwd = repo / "o'brien"
+    cwd.mkdir()
+    (repo / "Bob's notes.md").touch()
+    (home / ".claude/settings.json").write_text(
+        '{"permissions":{"deny":["Read(notes.md)"]}}'
+    )
+    command = agy_payload("run_command", {"CommandLine": "git status"}, cwd)
+    file_read = agy_payload("read_file", {"Path": "Bob's notes.md"}, repo)
+    assert decision(command, home) == AUTO_APPROVE
+    assert decision(file_read, home) == AUTO_APPROVE
+    event = agy_payload("read_file", {"Path": "plain.md"}, repo)
+    assert decision(event, home) == AUTO_APPROVE
+
+    for path in (
+        "notes.md",
+        "'notes.md'",
+        json.dumps("'notes.md'"),
+        " 'notes.md' ",
+        "'notes.md' ",
+        "\t'notes.md'",
+        "\u00a0'notes.md'",
+        json.dumps(" notes.md "),
+        "notes.md ",
+        "\u00a0notes.md",
+        '\t"notes.md"',
+        '\u00a0"notes.md"',
+    ):
+        event = agy_payload("read_file", {"Path": path}, repo)
+        result = decision(event, home)
+        assert result["decision"] == "deny", (path, result)
+
+
 def test_working_directory(root, home, repo):
     linked = root / "linked"
     command = "git push origin HEAD"
@@ -372,6 +457,19 @@ def test_malformed_events_block(root, home, repo):
             "manage_task", {"Action": "send_input"}, repo
         ),
     }
+    for path in (
+        '"unfinished',
+        'trailing"',
+        json.dumps('"nested"'),
+        json.dumps("bad\0name"),
+        json.dumps("bad\nname"),
+        json.dumps("bad\rname"),
+        json.dumps("file:///notes.md"),
+    ):
+        payloads[path] = agy_payload("read_file", {"Path": path}, repo)
+    payloads["malformed Cwd"] = agy_payload(
+        "run_command", {"CommandLine": "git status", "Cwd": '"unfinished'}, repo
+    )
     fail_open = []
     for label, payload in payloads.items():
         result = decision(payload, home)
@@ -603,6 +701,8 @@ def setup(root):
 def main():
     for test in (
         test_shared_guard_parity,
+        test_quoted_arguments,
+        test_apostrophes_in_paths,
         test_working_directory,
         test_task_input_and_unrelated_tools,
         test_file_tools_outside_workspace,
