@@ -53,8 +53,9 @@ class InitiativeCheckTests(IsolatedTestCase):
 
     def check(self):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), "--handoff", str(self.handoff)]
+            [sys.executable, str(SCRIPT), "--handoff", self.handoff.name]
             + ["--architect", NAME],
+            cwd=self.memory,
             env=dict(os.environ, HOME=str(self.home)),
             capture_output=True,
             text=True,
@@ -70,20 +71,38 @@ class InitiativeCheckTests(IsolatedTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("OK initiative_demo.md", result.stdout)
 
-    def test_missing_page_refuses(self):
-        self.page.unlink()
-        result = self.check()
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("initiative_demo.md", result.stdout)
-
     def test_first_stage_line_without_timestamp_refuses(self):
         self.write_page(f"Working\n{self.stage} local: Working")
         result = self.check()
         self.assertEqual(result.returncode, 1)
         self.assertEqual(len(result.stdout.splitlines()), 1)
-        self.assertIn(
-            "REFUSE: initiative_demo.md Current stage must start", result.stdout
-        )
+        self.assertIn(f"REFUSE: {self.page} Current stage must start", result.stdout)
+
+    def test_all_refusals_include_full_page_path(self):
+        def assert_refusal(reason):
+            result = self.check()
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            self.assertTrue(result.stdout.startswith("REFUSE: "), result.stdout)
+            self.assertIn(str(self.page), result.stdout)
+            self.assertIn(reason, result.stdout)
+
+        self.touch(self.started - 60)
+        assert_refusal("not touched")
+        self.touch(self.started + 60)
+        os.utime(self.handoff, (self.started - 60, self.started - 60))
+        assert_refusal("not rewritten")
+        self.handoff.write_text("")
+        assert_refusal("lacks a filled")
+        self.handoff.unlink()
+        assert_refusal(f"cannot read {self.handoff}")
+        self.handoff.write_text(BIG_PICTURE)
+        self.page.write_bytes(b"\xff")
+        assert_refusal(f"cannot read {self.page}")
+        self.write_page("Working")
+        assert_refusal("Current stage must start")
+        self.page.unlink()
+        assert_refusal("is missing")
 
     def test_bulleted_and_emphasized_stage_timestamp_passes(self):
         for prefix in ("- ", "* ", "+ "):
@@ -198,10 +217,22 @@ class InitiativeCheckTests(IsolatedTestCase):
                 result = self.check()
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_lettered_list_or_table_step_can_mark_active_step(self):
+        for step in (
+            "5b. Build the demo <- WE ARE HERE",
+            "| 7c | Build the demo | <- WE ARE HERE |",
+        ):
+            with self.subTest(step=step):
+                self.write_page(
+                    f"{self.stage} local: Working", plan=f"## The plan\n\n{step}\n"
+                )
+                result = self.check()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_prose_mention_of_active_step_marker_refuses(self):
         self.write_page(
             f"{self.stage} local: Working",
-            plan="## The plan\n\n1. ⏳ Build the demo\n\nMark the active step with <- WE ARE HERE\n",
+            plan="## The plan\n\n5b. ⏳ Build the demo\n\nMark step 5b with <- WE ARE HERE\n",
         )
         result = self.check()
         self.assertEqual(result.returncode, 1)

@@ -18,8 +18,9 @@ MARKUP = " \t*_`"
 PLACEHOLDER = "<what changed in `initiative_<initiative>.md`, or none>"
 SECTION = re.compile(r"^ {0,3}(#{1,2})[ \t]+(.*?)\s*$")
 SECTION_NAME = re.compile(r"^(the plan|current stage|log)\b", re.IGNORECASE)
+STEP_NUMBER = r"[0-9]{1,9}[a-zA-Z]?"
 ACTIVE_STEP = re.compile(
-    r"^ {0,3}(?:[0-9]{1,9}[.)][ \t]+|\|?[ \t]*[0-9]{1,9}[ \t]*\|)"
+    rf"^ {{0,3}}(?:{STEP_NUMBER}[.)][ \t]+|\|?[ \t]*{STEP_NUMBER}[ \t]*\|)"
     r"(?:.*[ \t|])?[*_`]*<- WE ARE HERE[*_`]*(?=[ \t|]|$)"
 )
 DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
@@ -122,28 +123,31 @@ def main():
     if started is None:
         print(f"no live Claude session named {args.architect}", file=sys.stderr)
         return 2
-    page = args.handoff.with_name(f"initiative_{match.group(1)}.md")
+    handoff_path = args.handoff.absolute()
+    page = handoff_path.with_name(f"initiative_{match.group(1)}.md")
     if not page.is_file():
         print(f"REFUSE: {page} is missing")
         return 1
     since = datetime.fromtimestamp(started)
     if page.stat().st_mtime <= started:
         print(
-            f"REFUSE: {page.name} not touched since the session started at {since.isoformat(timespec='seconds')}"
+            f"REFUSE: {page} not touched since the session started at {since.isoformat(timespec='seconds')}"
         )
         return 1
     try:
-        handoff = args.handoff.read_text()
-        handoff_mtime = args.handoff.stat().st_mtime
+        handoff = handoff_path.read_text()
+        handoff_mtime = handoff_path.stat().st_mtime
     except OSError as error:
-        print(f"REFUSE: cannot read {args.handoff}: {error}")
+        print(f"REFUSE: {page}: cannot read {handoff_path}: {error}")
         return 1
     if handoff_mtime <= started:
-        print(f"REFUSE: {args.handoff.name} not rewritten since the session started")
+        print(
+            f"REFUSE: {page}: {handoff_path.name} not rewritten since the session started"
+        )
         return 1
     if not big_picture_filled(handoff):
         print(
-            f"REFUSE: {args.handoff.name} lacks a filled 'Big picture changes since last handoff:' line"
+            f"REFUSE: {page}: {handoff_path.name} lacks a filled 'Big picture changes since last handoff:' line"
         )
         return 1
     try:
@@ -153,7 +157,7 @@ def main():
         return 1
     refusal = page_refusal(page_text, since)
     if refusal:
-        print(f"REFUSE: {page.name} {refusal}")
+        print(f"REFUSE: {page} {refusal}")
         return 1
     print(f"OK {page.name}")
     return 0
