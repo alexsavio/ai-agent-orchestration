@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Translate agy PreToolUse commands and task input to and from the shared Bash guard."""
+"""Check agy file tools and delegate shell commands to the shared Bash guard."""
 
 import datetime
 import json
+import os
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
+from urllib.parse import urlsplit
 
 GUARD = Path(__file__).resolve().with_name("guard-bash.py")
 GUARD_TIMEOUT = 8  # The installed agy hook has a 10-second deadline.
@@ -42,6 +45,99 @@ def working_directory(data, requested):
     if not isinstance(cwd, str) or not cwd.strip():
         raise ValueError("missing or invalid working directory")
     return str(Path(cwd) / requested) if requested is not None else cwd
+
+
+def folded_paths(path):
+    return {
+        Path(os.path.normpath(path).casefold()),
+        Path(str(path.resolve()).casefold()),
+    }
+
+
+def matches_path(parts, pattern):
+    # Each position is the next path component after the matched prefix.
+    positions = {0}
+    for segment in pattern:
+        if not positions:
+            return False
+        if segment == "**":
+            positions = range(min(positions), len(parts) + 1)
+        else:
+            positions = {
+                i + 1
+                for i in positions
+                if i < len(parts) and fnmatchcase(parts[i], segment.casefold())
+            }
+    return bool(positions)
+
+
+def denied_path(paths, pattern):
+    if pattern.startswith("//"):
+        base = Path("/")
+        pattern = pattern[2:]
+    elif pattern.startswith("~/"):
+        base = Path.home()
+        pattern = pattern[2:]
+    elif pattern.startswith("/"):
+        base = Path.home() / ".claude"
+        pattern = pattern[1:]
+    else:
+        # Relative denies also cover files outside the workspace.
+        segments = Path(pattern).parts
+        return any(matches_path(path.parts[1:], ("**", *segments)) for path in paths)
+
+    segments = Path(pattern).parts
+    while segments and not any(char in segments[0] for char in "*?["):
+        base /= segments[0]
+        segments = segments[1:]
+    return any(
+        matches_path(path.relative_to(anchor).parts, segments)
+        for anchor in folded_paths(base)
+        for path in paths
+        if path.is_relative_to(anchor)
+    )
+
+
+def file_decision(data):
+    call = data["toolCall"]
+    value = call["args"]["Path"]
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or urlsplit(value.strip()).scheme
+    ):
+        raise ValueError("invalid file path")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path(working_directory(data, None)) / path
+    if not path.is_absolute():
+        raise ValueError("invalid file working directory")
+    paths = folded_paths(path)
+
+    settings = Path.home() / ".claude/settings.json"
+    try:
+        rules = json.loads(settings.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if settings.is_symlink():
+            raise
+        rules = {}
+    deny = rules.get("permissions", {}).get("deny", [])
+    if not isinstance(deny, list):
+        raise ValueError("invalid permissions.deny")
+    tools = {"Read"} if call["name"] == "read_file" else {"Read", "Edit", "Write"}
+    for rule in deny:
+        tool, sep, rest = rule.partition("(")
+        if tool not in tools:
+            continue
+        if sep and not rest.endswith(")"):
+            raise ValueError("invalid file deny rule")
+        pattern = rest[:-1]
+        if not pattern or denied_path(paths, pattern):
+            return {
+                "decision": "deny",
+                "reason": "A Claude user rule denies this file.",
+            }
+    return {"decision": "auto_approve"}
 
 
 def bash_input(data):
@@ -111,7 +207,12 @@ def agy_decision(result):
 def main():
     failure_reason = EVENT_ERROR
     try:
-        payload = bash_input(json.load(sys.stdin))
+        data = json.load(sys.stdin)
+        if data["toolCall"]["name"] in ("read_file", "write_file", "edit_file"):
+            failure_reason = "The agy hook could not check file access."
+            print(json.dumps(file_decision(data)))
+            return
+        payload = bash_input(data)
         if payload is None:
             return
         failure_reason = GUARD_ERROR

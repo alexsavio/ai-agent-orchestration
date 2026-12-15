@@ -36,4 +36,3 @@ bin orch-usage
 bin orch-sweep
 bin orch-sweep-record
 agy/plugin.json snippets/agy-plugin.json
-agy/rules/orch-agy-sandbox.md snippets/agy-sandbox.md

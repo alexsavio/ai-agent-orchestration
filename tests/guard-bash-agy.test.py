@@ -126,9 +126,63 @@ def test_task_input_and_unrelated_tools(root, home, repo):
         assert decision(agy_payload(tool, args), home) is None
 
 
+def test_file_tools_outside_workspace(root, home, repo):
+    for tool in ("read_file", "write_file", "edit_file"):
+        event = agy_payload(tool, {"Path": str(root / "report.md")}, repo)
+        assert decision(event, home) == AUTO_APPROVE, tool
+
+
+def test_file_denies(root, home, repo):
+    settings = home / ".claude/settings.json"
+    rules = [
+        "Read(.env)",
+        "Read(**/Config/*.YML)",
+        "Edit(*.pem)",
+        "Write(**/*.key)",
+        "Read(~/private/**)",
+        "Read(~/Sec/**)",
+        "Read(/local.txt)",
+        f"Edit(/{root}/restricted/*/data)",
+        "Bash(*)",
+    ]
+    settings.write_text(json.dumps({"permissions": {"deny": rules}}))
+    (repo / "alias").symlink_to(home / "private")
+    (repo / ".env").symlink_to(root / "ordinary")
+    for tool, path in (
+        ("read_file", root / ".ENV"),
+        ("write_file", root / ".ENV"),
+        ("edit_file", root / ".ENV"),
+        ("read_file", home / "SEC/q"),
+        ("read_file", "config/data.yml"),
+        ("read_file", (home / "private/q").as_uri()),
+        ("read_file", root / ".env"),
+        ("read_file", ".env"),
+        ("read_file", "alias/file"),
+        ("read_file", home / ".claude/local.txt"),
+        ("write_file", root / "folder/file.pem"),
+        ("write_file", root / "restricted/sub/data"),
+        ("edit_file", "../new.key"),
+        ("edit_file", root / ".env"),
+    ):
+        event = agy_payload(tool, {"Path": str(path)}, repo)
+        assert decision(event, home)["decision"] == "deny", (tool, path)
+    event = agy_payload("read_file", {"Path": "file.pem"}, repo)
+    assert decision(event, home) == AUTO_APPROVE
+    settings.write_text('{"permissions":{"deny":["Read"]}}')
+    assert decision(event, home)["decision"] == "deny"
+    for invalid in ("{", '{"permissions":{"deny":"Read"}}'):
+        settings.write_text(invalid)
+        assert decision(event, home)["decision"] == "deny"
+
+
 def test_malformed_events_block(root, home, repo):
     payloads = {
         "invalid JSON": "invalid JSON",
+        "file URI": agy_payload("write_file", {"Path": "FiLe:///report.md"}, repo),
+        "non-file URI": agy_payload("edit_file", {"Path": "https://example.org"}, repo),
+        "missing file path": agy_payload("read_file", {}, repo),
+        "empty file path": agy_payload("edit_file", {"Path": ""}, repo),
+        "relative file without cwd": agy_payload("write_file", {"Path": "file"}),
         "missing command": agy_payload("run_command", {}, repo),
         "non-string command": agy_payload("run_command", {"CommandLine": 42}, repo),
         "missing cwd": agy_payload("run_command", {"CommandLine": "git status"}),
@@ -354,6 +408,8 @@ def main():
         test_shared_guard_parity,
         test_working_directory,
         test_task_input_and_unrelated_tools,
+        test_file_tools_outside_workspace,
+        test_file_denies,
         test_malformed_events_block,
         test_shared_decision_contract,
         test_shared_guard_evaluation_errors,
