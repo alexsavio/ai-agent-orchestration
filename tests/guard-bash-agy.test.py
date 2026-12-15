@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,7 +48,9 @@ def agy_payload(tool, args, cwd=None, **extra):
     return payload
 
 
-def decision(payload, home, adapter=ADAPTER):
+def decision(payload, home, adapter=None):
+    if adapter is None:
+        adapter = home / ".claude/hooks" / ADAPTER.name
     result = run(adapter, payload, home)
     assert result.returncode == 0 and not result.stderr, result
     return json.loads(result.stdout) if result.stdout else None
@@ -175,6 +178,179 @@ def test_file_denies(root, home, repo):
         assert decision(event, home)["decision"] == "deny"
 
 
+def test_project_file_denies(root, home, repo):
+    linked = root / "linked"
+    nested = repo / "nested"
+    nested.mkdir()
+    (repo / ".claude").mkdir()
+    shared = repo / ".claude/settings.json"
+    local = repo / ".claude/settings.local.json"
+    rules = [
+        "Read(.env)",
+        "Edit(/src/**)",
+        "Write(keys/data)",
+        "Read(secrets/**)",
+        f"Read(/{repo}/private)",
+    ]
+    shared.write_text(json.dumps({"permissions": {"deny": rules}}))
+    local.write_text('{"permissions":{"deny":["Read(/personal)"]}}')
+    (home / ".claude/settings.json").write_text(
+        '{"permissions":{"deny":["Read(user)"]}}'
+    )
+
+    for cwd, tool, path, expected in (
+        (repo, "read_file", repo / ".env", "deny"),
+        (repo, "read_file", "nested/.ENV", "deny"),
+        (repo, "edit_file", "src/code", "deny"),
+        (repo, "write_file", "keys/data", "deny"),
+        (repo, "read_file", "nested/secrets/data", "deny"),
+        (repo, "read_file", "personal", "deny"),
+        (repo, "read_file", "user", "deny"),
+        (nested, "read_file", "personal", "deny"),
+        (linked, "read_file", "personal", "deny"),
+        (linked, "read_file", repo / "private", "auto_approve"),
+        (nested, "read_file", ".env", "auto_approve"),
+        (repo, "read_file", linked / ".env", "auto_approve"),
+        (repo, "edit_file", "nested/src/code", "auto_approve"),
+        (repo, "write_file", "nested/keys/data", "auto_approve"),
+    ):
+        event = agy_payload(tool, {"Path": str(path)}, cwd)
+        assert decision(event, home)["decision"] == expected, (cwd, tool, path)
+
+    event = agy_payload(
+        "read_file", {"Path": str(linked / ".env")}, repo, workspacePaths=[str(linked)]
+    )
+    assert decision(event, home)["decision"] == "deny"
+    event = agy_payload("read_file", {"Path": "ordinary"}, repo)
+    shared.write_text("{")
+    assert decision(event, home)["decision"] == "deny"
+    shared.unlink()
+    local.unlink()
+    local.symlink_to(root / "missing")
+    assert decision(event, home)["decision"] == "deny"
+
+
+def test_protected_file_writes(root, home, repo):
+    linked = root / "linked"
+    config = linked / ".claude"
+    config.mkdir()
+    (linked / "alias").symlink_to(config)
+    (config / "out").symlink_to(root)
+    projects = home / ".claude/projects"
+    project = re.sub(r"[^a-zA-Z0-9]", "-", str(repo))
+    target = root / "preferences"
+    target.write_text("{}")
+    (repo / ".claude").mkdir()
+    (repo / ".claude/settings.local.json").symlink_to(target)
+    for tool, path in (
+        ("write_file", ".claude/settings.json"),
+        ("edit_file", ".claude/settings.local.json"),
+        ("edit_file", ".git"),
+        ("write_file", ".CLAUDE/settings.json"),
+        ("write_file", "alias/commands/task.md"),
+        ("edit_file", ".claude/out/plain"),
+        ("edit_file", target),
+        ("edit_file", ".config/git/config"),
+        ("write_file", ".vscode/tasks.json"),
+        ("write_file", ".zshrc"),
+        ("write_file", ".claude/worktrees/topic/.git/config"),
+        ("write_file", ".claude/agent-memory/helper/data.json"),
+        ("write_file", projects / "another/memory/notes.md"),
+    ):
+        event = agy_payload(tool, {"Path": str(path)}, linked)
+        result = decision(event, home)
+        assert result["decision"] == "deny" and "protected" in result["reason"], path
+
+    for tool, path in (
+        ("read_file", ".claude/settings.json"),
+        ("edit_file", ".claude/worktrees/topic/src/code"),
+        ("write_file", ".claude/agent-memory/helper/notes.md"),
+        ("write_file", ".github/workflows/check.yml"),
+        ("write_file", str(projects / project / "memory/notes.md")),
+    ):
+        event = agy_payload(tool, {"Path": path}, linked)
+        assert decision(event, home) == AUTO_APPROVE, path
+
+    (config / "settings.json").write_text("{")
+    event = agy_payload("write_file", {"Path": ".claude/settings.json"}, linked)
+    assert "protected" in decision(event, home)["reason"]
+
+
+def test_report_workspace(root, home, repo):
+    config = home / ".claude"
+    reports = config / "worker-reports/topic"
+    reports.mkdir(parents=True)
+    report = reports / "report.md"
+    shared = repo / ".claude/settings.json"
+    shared.parent.mkdir()
+    shared.write_text("{}")
+    (reports / "alias").symlink_to(shared)
+    (reports / "metadata").symlink_to(repo / ".git")
+    link = root / "reports"
+    link.symlink_to(reports)
+    for path, workspaces, expected in (
+        (report, [reports], "auto_approve"),
+        (report, [], "deny"),
+        (reports / ".git/x", [reports], "deny"),
+        (reports / "alias", [reports], "deny"),
+        (config / "settings.json", [config], "deny"),
+        (shared, [shared.parent], "deny"),
+        (report, [home, reports], "auto_approve"),
+        (link / "report.md", [link], "auto_approve"),
+        (reports / "metadata/config", [reports], "deny"),
+    ):
+        event = agy_payload(
+            "write_file",
+            {"Path": str(path)},
+            repo,
+            workspacePaths=list(map(str, workspaces)),
+        )
+        assert decision(event, home)["decision"] == expected, (path, workspaces)
+
+
+def test_guard_files(root, home, repo):
+    kit = root / "kit"
+    gemini = home / ".gemini"
+    config_target = root / "preferences"
+    config_target.mkdir()
+    gemini.symlink_to(config_target)
+    plugin = gemini / "config/plugins/ai-agent-orchestration"
+    plugin.mkdir(parents=True)
+    hooks = root / "registered-hooks"
+    (plugin / "hooks.json").symlink_to(hooks)
+    config = repo / ".claude"
+    commands = config / "commands"
+    commands.mkdir(parents=True)
+    (repo / "kit-alias").symlink_to(kit)
+    for path, workspace in (
+        (plugin / "hooks.json", repo),
+        (gemini / "antigravity-cli/settings.json", repo),
+        (plugin / "plugin.json", plugin),
+        (config_target / "config/preferences", config_target),
+        (hooks, root),
+        (kit / "hooks/json.py", kit),
+        (kit / "lib/tomllib.py", kit),
+        (kit / "README.md", kit),
+        (repo / "kit-alias/README.md", repo),
+        (kit / "hooks" / ADAPTER.name, kit),
+        (kit / "hooks" / GUARD.name, kit),
+        (commands / "x.md", config),
+        (commands / "x.md", commands),
+        (repo / ".git/config", repo / ".git"),
+        (repo / ".agents/hooks.json", repo),
+        (repo / ".agents/plugins/example/hooks.json", repo),
+    ):
+        event = agy_payload(
+            "write_file", {"Path": str(path)}, repo, workspacePaths=[str(workspace)]
+        )
+        result = decision(event, home)
+        assert result["decision"] == "deny" and "protected" in result["reason"], path
+
+    linked = root / "linked"
+    event = agy_payload("write_file", {"Path": "hooks/guard-bash.py"}, linked)
+    assert decision(event, home) == AUTO_APPROVE
+
+
 def test_malformed_events_block(root, home, repo):
     payloads = {
         "invalid JSON": "invalid JSON",
@@ -182,6 +358,9 @@ def test_malformed_events_block(root, home, repo):
         "non-file URI": agy_payload("edit_file", {"Path": "https://example.org"}, repo),
         "missing file path": agy_payload("read_file", {}, repo),
         "empty file path": agy_payload("edit_file", {"Path": ""}, repo),
+        "absolute file without cwd": agy_payload(
+            "read_file", {"Path": str(repo / "file")}
+        ),
         "relative file without cwd": agy_payload("write_file", {"Path": "file"}),
         "missing command": agy_payload("run_command", {}, repo),
         "non-string command": agy_payload("run_command", {"CommandLine": 42}, repo),
@@ -221,6 +400,12 @@ def test_shared_decision_contract(root, home, repo):
     adapter = root / ADAPTER.name
     adapter.write_text(ADAPTER.read_text())
     guard = root / GUARD.name
+    guard.write_text(
+        "import sys\nsys.exit(0 if sys.flags.isolated and sys.flags.no_site else 1)\n"
+    )
+    event = agy_payload("run_command", {"CommandLine": "git status"}, repo)
+    assert decision(event, home, adapter) == AUTO_APPROVE
+
     cases = (
         ("silent pass", 0, b"", b"", "auto_approve", None),
         (
@@ -400,6 +585,18 @@ def setup(root):
         "initial",
     )
     git("worktree", "add", "-q", "-b", "main", str(root / "linked"))
+    kit = root / "kit"
+    git("worktree", "add", "-q", "--detach", str(kit))
+    for source in (
+        ADAPTER,
+        GUARD,
+        ROOT / "lib/orch_settings.py",
+        ROOT / "coordinator/watchers/coord-lib.sh",
+    ):
+        target = kit / source.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+    (home / ".claude/hooks" / ADAPTER.name).symlink_to(kit / "hooks" / ADAPTER.name)
     return home, repo
 
 
@@ -410,6 +607,10 @@ def main():
         test_task_input_and_unrelated_tools,
         test_file_tools_outside_workspace,
         test_file_denies,
+        test_project_file_denies,
+        test_protected_file_writes,
+        test_report_workspace,
+        test_guard_files,
         test_malformed_events_block,
         test_shared_decision_contract,
         test_shared_guard_evaluation_errors,

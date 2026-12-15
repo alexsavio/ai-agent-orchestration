@@ -539,7 +539,7 @@ write_file() {
 
 write_agy_hooks() {
   local cmd
-  cmd="ORCH_CONFIG=$(printf '%q' "$(placeholder_value ORCH_CONFIG)") python3 ~/.claude/hooks/guard-bash-agy.py"
+  cmd="ORCH_CONFIG=$(printf '%q' "$(placeholder_value ORCH_CONFIG)") python3 -I -S ~/.claude/hooks/guard-bash-agy.py"
   write_file "$AGY_PLUGIN/hooks.json" "$(jq -n --arg cmd "$cmd" '{"ai-agent-orchestration-guard-bash": {PreToolUse: [{matcher: "run_command|manage_task|read_file|write_file|edit_file", hooks: [{type: "command", command: $cmd, timeout: 10}]}]}}')" ""
 }
 
@@ -903,7 +903,7 @@ verify_guard() {
     *) die "$CLAUDE_DIR/hooks/guard-bash.py did not deny a forbidden command (exit $status: ${reason:-no reason}); Bash is unguarded" ;;
   esac
   reason=$(printf '%s' '{"toolCall":{"name":"run_command","args":{"CommandLine":"git commit -m \"Co-Authored-By: Claude\""}},"cwd":"/"}' |
-    python3 "$CLAUDE_DIR/hooks/guard-bash-agy.py" | jq -r 'select(.decision == "deny") | .reason' 2>/dev/null) || true
+    python3 -I -S "$CLAUDE_DIR/hooks/guard-bash-agy.py" | jq -r 'select(.decision == "deny") | .reason' 2>/dev/null) || true
   case "$reason" in
     "No AI attribution"*) say "verified" "$CLAUDE_DIR/hooks/guard-bash-agy.py denies a forbidden command" ;;
     *) die "$CLAUDE_DIR/hooks/guard-bash-agy.py did not deny a forbidden command (${reason:-no deny}); agy workers are unguarded" ;;

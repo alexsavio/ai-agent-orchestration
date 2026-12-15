@@ -2065,7 +2065,7 @@ PYTHON
   [ "$(jq -r '.[].PreToolUse[0].matcher' "$hooks")" = 'run_command|manage_task|read_file|write_file|edit_file' ]
   cmd=$(jq -r '.[].PreToolUse[0].hooks[0].command' "$hooks")
   claude=$(jq -r '[.hooks.PreToolUse[].hooks[].command | select(endswith("guard-bash.py"))][0]' "$HOME/.claude/settings.json")
-  [ "$cmd" = "${claude%guard-bash.py}guard-bash-agy.py" ]
+  [ "$cmd" = "${claude%python3 *}python3 -I -S ~/.claude/hooks/guard-bash-agy.py" ]
   contains "$output" "verified        $HOME/.claude/hooks/guard-bash-agy.py denies a forbidden command"
   payload='{"toolCall":{"name":"run_command","args":{"CommandLine":"git push origin main"}},"cwd":"/"}'
   [ "$(cd "$(dirname "$hooks")" && printf '%s' "$payload" | sh -c "$cmd" | jq -r .decision)" = deny ]
