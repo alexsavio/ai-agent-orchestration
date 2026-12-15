@@ -10,4 +10,6 @@ scrub_test_env() {
     esac
   done
   export PYTHONNOUSERSITE=1 GIT_CONFIG_GLOBAL=/dev/null
+  # Keep mise's trust state dir when tests move HOME so host shims stay trusted.
+  export MISE_STATE_DIR="${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}"
 }

@@ -15,9 +15,8 @@ setup() {
       TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-light.XXXXXX")
       # shellcheck disable=SC2034 # teardown_fixture reads FIXTURE_TMP.
       FIXTURE_TMP=$TMP
-      export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config"
+      use_home "$TMP/home"
       unset CODEX_HOME
-      mkdir -p "$HOME"
       return 0
       ;;
   esac
