@@ -24,10 +24,16 @@ round-trip is a blocker to report immediately. Never reuse a predecessor's bindi
 
 ## Initiative page
 
-`initiative_<initiative>.md` in your memory folder is the initiative's big picture: what we build and why, architecture, what is live where (deployed vs in progress), current stage, settled user decisions with dates, and links (epic, wiki, plan pages). Read [references/handoff.md](references/handoff.md) before you create it. Edit it, never overwrite it: a settled fact stays until the user changes it.
+`initiative_<initiative>.md` in your memory folder starts with these sections in order. Read [references/handoff.md](references/handoff.md) before you create it. Edit the page in place and keep settled facts until the user changes them.
 
-- **In the same step as a user decision or a stage change** (deployed, merged, dropped), add a dated line to the page.
-- **At every recycle**, edit the page before the handoff, at least with a dated `no change` line. The Coordinator refuses a handoff when the page or the handoff was not written in this session.
+- `## End goal` defines what done looks like, who asked for it and why.
+- `## The plan` numbers steps from start to done, each marked ✅, ⏳ or ⬜, with owner, needs, PR number and title. Mark the active step with `<- WE ARE HERE`.
+- `## Now` maps each running worker and open PR to its plan step.
+- `## How it fits` states what the initiative gives the other architects.
+
+- **Work from the plan.** Name the open plan step on the initiative page in every worker dispatch, PR and question to the user. Add work without a step to the plan before starting, with the user's OK for new scope.
+- Log user decisions as they are made. At each state change, move the old stage lines to the Log and replace `## Current stage` with `YYYY-MM-DD HH:MM <tz>: <current truth>` using local time from `date '+%Y-%m-%d %H:%M %Z'`.
+- At every recycle, write the Log entry first, using `no change` if the stage is unchanged. Rewrite `## Current stage` last, then write the handoff.
 - On a start without a page, create it before your first dispatch from the handoff, the decisions log and the memory files that hold facts about this initiative.
 
 ## Agent families

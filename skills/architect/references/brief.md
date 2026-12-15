@@ -2,6 +2,8 @@
 
 Read this file before you write a worker brief. [dispatch.md](dispatch.md) holds the start commands and the signal rules; this file holds the rules the brief itself passes on.
 
+`Plan step: <step>` names the open initiative page step the worker brief serves. Carry it into the PR.
+
 ## Guardrails
 
 - Workers do not call the `advisor` tool; architects and the Coordinator keep it. Each call re-reads the whole transcript uncached on the advisor model.

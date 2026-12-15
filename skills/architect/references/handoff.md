@@ -4,15 +4,21 @@ Read this file before you create the initiative page, and before you write a han
 
 ## Initiative page
 
-`initiative_<initiative>.md` in your memory folder holds the big picture a successor needs before anything else. Sections:
+`initiative_<initiative>.md` in your memory folder starts with these sections in order:
 
-- **What we build and why**: the goal in a few lines, and who asked for it.
+- `## End goal` defines what done looks like, who asked for it and why.
+- `## The plan` numbers steps from start to done, each marked ✅, ⏳ or ⬜, with owner, needs, PR number and title. Mark the active step with `<- WE ARE HERE`.
+- `## Now` maps each running worker and open PR to its plan step.
+- `## How it fits` states what the initiative gives the other architects.
+
+The remaining sections follow:
+
 - **Architecture**: components, data flow, the repos and services involved.
 - **Live where**: per component, what is deployed (where, since when) and what is in progress (PR or branch).
-- **Current stage**: one line, dated.
+- Write `## Current stage` when you create the page. At each state change, move the old stage lines to the Log and replace the section. Start it with `YYYY-MM-DD HH:MM <tz>: <current truth>` using local time from `date '+%Y-%m-%d %H:%M %Z'`.
 - **Settled user decisions**: one line each, `<date> · <decision> · "<short user quote>"`. A settled fact stays until the user changes it; a change adds a new dated line and marks the old one `superseded <date>`.
 - **Links**: epic, wiki and plan pages, the decisions log.
-- **Log**: dated lines, newest last: `- <date>: <what changed>`; at a recycle with nothing new, `- <date>: no change`.
+- **Log**: dated lines, newest last, in `- YYYY-MM-DD: <what changed>` or `- YYYY-MM-DD HH:MM: <what changed>` format. At a recycle with nothing new, log `no change`.
 
 Edit it, never overwrite it. Keep facts here, not in separate memory files: a fact a successor needs and the page lacks is moved onto the page.
 
@@ -29,4 +35,4 @@ Overwrite (never append) `handoff_<initiative>.md` in memory, under about 12,000
 - Open user questions.
 - Coordinator session name.
 
-Before the handoff, edit `initiative_<initiative>.md` (at least a dated `no change` log line).
+At recycle, write the dated Log entry first, using `no change` if the stage is unchanged. Rewrite `## Current stage` last, then write the handoff.
