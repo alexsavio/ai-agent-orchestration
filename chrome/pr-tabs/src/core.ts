@@ -396,14 +396,14 @@ export function closedDuringVisit(
   return visit?.key === key && closedAt > visit.since;
 }
 
-export function tabsToClose(entries: Entry[], states: States, visits: TabVisits): TabId[] {
+export function tabsToClose(entries: Entry[], states: States, visits: TabVisits | null): TabId[] {
   return entries
     .filter((entry) => {
       const state = states[entry.pr.key];
 
       return (
         shouldClose(entry.tab, state?.state) &&
-        closedDuringVisit(state, visits[entry.tab.id], entry.pr.key)
+        (visits === null || closedDuringVisit(state, visits[entry.tab.id], entry.pr.key))
       );
     })
     .map((entry) => entry.tab.id);

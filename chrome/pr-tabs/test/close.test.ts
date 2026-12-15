@@ -61,6 +61,24 @@ test("a visit of another PR does not let a tab close", () => {
   assert.deepEqual(tabsToClose(entries, states, { 1: { key: "acme/webapp#1", since: SINCE } }), []);
 });
 
+test("a manual check closes finished background tabs regardless of their visits", () => {
+  const entries: Entry[] = [
+    { tab: { id: 1, active: false }, pr: { key: "acme/webapp#1" } },
+    { tab: { id: 2, active: false }, pr: { key: "acme/webapp#2" } },
+    { tab: { id: 3, active: true }, pr: { key: "acme/webapp#1" } },
+    { tab: { id: 4, active: false }, pr: { key: "acme/webapp#3" } },
+  ];
+  const states: States = {
+    "acme/webapp#1": { state: "MERGED", closedAt: LATER },
+    "acme/webapp#2": { state: "CLOSED", closedAt: LATER },
+    "acme/webapp#3": { state: "OPEN" },
+  };
+  const visits: TabVisits = { 2: { key: "acme/webapp#2", since: Date.parse(LATER) + 1 } };
+
+  assert.deepEqual(tabsToClose(entries, states, visits), []);
+  assert.deepEqual(tabsToClose(entries, states, null), [1, 2]);
+});
+
 test("a PR closed in the same millisecond its visit started keeps the tab", () => {
   const entries: Entry[] = [{ tab: { id: 1, active: false }, pr: { key: "acme/webapp#1" } }];
   const states: States = {

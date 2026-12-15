@@ -140,6 +140,7 @@ const openingMenuItems = computed<ActionMenuItem[]>(() => [
     label: openAllButton,
     icon: "pi-external-link",
     busy: isOpeningBatch.value,
+    shortcut: "KeyO",
     run: handleOpenAllRun,
   },
   {
@@ -155,12 +156,14 @@ const closingMenuItems = computed<ActionMenuItem[]>(() => [
     icon: "pi-check-circle",
     busy: isCheckingNow.value || !hasPrTabs.value,
     separated: true,
+    shortcut: "KeyM",
     run: handleCheckNowRun,
   },
   {
     label: closeDuplicatesButton,
     icon: "pi-clone",
     busy: isClosingDuplicates.value || !hasPrTabs.value,
+    shortcut: "KeyD",
     run: handleCloseDuplicatesRun,
   },
 ]);
