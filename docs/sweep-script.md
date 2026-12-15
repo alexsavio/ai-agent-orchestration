@@ -70,7 +70,7 @@ Disputes are visible review-body lines: `Sweep dispute <sweep-comment-id>/<findi
 
 `review.finalize_commands = []` in the committed live base skips record checks, while review posting still pins and checks the requested head. Dispatch checks for reusable evidence before starting agents, does not rerun a sweep merely because its findings need assessment. The independent review supplies that assessment.
 
-`orch-sweep post-review` reads `{body, comments}` on stdin, gates APPROVE and pins `commit_id` to `--head`. An undisputed-fix refusal exits 3, posts nothing and ends its ERROR line with `undisputed: <sweep-comment-id>/<finding-id>, ...`; process/evidence refusals exit 1 and mean NOT POSTED, not REQUEST_CHANGES. Tool failures exit 2. When the response confirms a posted review and a failed local save, report the review URL and the missing local record. Leave an uncertain POST for outcome verification.
+`orch-sweep post-review` reads `{body, comments}` on stdin, gates APPROVE and pins `commit_id` to `--head`. An undisputed-fix refusal exits 3, posts nothing and ends its ERROR line with `undisputed: <sweep-comment-id>/<finding-id>, ...`; process/evidence refusals exit 1 and mean NOT POSTED, not REQUEST_CHANGES. Tool failures exit 2. When the response confirms a posted review and a failed local save, report the review URL and the missing local record. Leave an uncertain POST for outcome verification. It ends the body with `Sent by Claude`, `Sent by Codex` or `Sent by Gemini`, left out when `review.attribution_trailer` is `false`.
 
 ## Capacity
 

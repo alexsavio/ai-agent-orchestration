@@ -841,7 +841,7 @@ SETTINGS = [
         "ORCH_REVIEW_ATTRIBUTION_TRAILER",
         "bool",
         True,
-        "Sweep findings comments and dispatched review bodies end with an attribution line; false leaves it out",
+        "Sweep findings comments and review bodies, including the Sent by line orch-sweep post-review adds, end with an attribution line; false leaves it out",
     ),
     _r(
         "legacy.scan",

@@ -1338,7 +1338,10 @@ def post_review(args):
         kind = (identity or orch_gate.worker_identity())["kind"]
     except orch_gate.GateError:
         kind = None
-    if kind in ("claude", "codex", "agy"):
+    if (
+        kind in ("claude", "codex", "agy")
+        and resolved_settings().get("ORCH_REVIEW_ATTRIBUTION_TRAILER") != "0"
+    ):
         family = "Gemini" if kind == "agy" else kind.capitalize()
         review["body"] = f"{review['body'].rstrip()}\n\nSent by {family}"
     status, stdout, stderr = submit_review(repo, number, review)

@@ -1933,6 +1933,23 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
   python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok\n\nSent by Codex", []), r' "$TMP/review.json" "$HEAD_SHA"
 }
 
+@test "review.attribution_trailer false leaves the Sent by line out of the APPROVE body" {
+  printf '[review]\nattribution_trailer = false\n' >"$ORCH_CONFIG"
+  run_sweep
+  as_comment
+  review APPROVE
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["event"], r["body"]) == ("APPROVE", "ok"), r' "$TMP/review.json"
+}
+
+@test "review.attribution_trailer false keeps the self-approval COMMENT body free of the Sent by line" {
+  printf '[review]\nattribution_trailer = false\n' >"$ORCH_CONFIG"
+  base_opts_out
+  REVIEW_SELF_APPROVE=1 review APPROVE
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["event"], r["body"]) == ("COMMENT", "Verdict: APPROVE\n\nok"), r' "$TMP/review.json"
+}
+
 @test "post-review posts REQUEST_CHANGES and COMMENT without a sweep" {
   for event in REQUEST_CHANGES COMMENT; do
     review "$event"
