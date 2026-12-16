@@ -123,7 +123,10 @@ def undo_dismissal(record):
 def prune(now):
     from watchers import todo_module
 
-    items, unreadable = todo_module().status_items(status_directory())
+    status = status_directory()
+    parked = []
+    items, unreadable = todo_module().status_items(status, parked=parked)
+    held = set(unreadable + parked)
     present = {item["id"] for item in items}
     try:
         state = (
@@ -144,7 +147,7 @@ def prune(now):
         generations = {}
     current = []
     for record in records():
-        source = status_directory() / (record["architect"] + ".md")
+        source = status / (record["architect"] + ".md")
         changed = (
             (
                 record["item_id"] not in present
@@ -154,8 +157,8 @@ def prune(now):
                     and record["generation"] != generations[record["item_id"]]
                 )
             )
-            and str(status_directory()) not in unreadable
-            and str(source) not in unreadable
+            and str(status) not in held
+            and str(source) not in held
         )
         expired = (
             record.get("delivered_at") and now - record["delivered_at"] > KEEP_SECONDS

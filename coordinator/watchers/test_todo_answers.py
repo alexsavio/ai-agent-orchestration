@@ -854,6 +854,35 @@ class TodoAnswerTests(IsolatedTestCase):
         self.assertFalse(any("discarded" in line for line in repeated))
         self.assertEqual(a.records(), [])
 
+    def test_parking_preserves_queued_answers_dismissals_and_ages(self):
+        module = w.todo_module()
+        status, output, state = w.todo_paths()
+        source = status / f"{OWNER}.md"
+        source.write_text(source.read_text() + "- Dismissed wait\n- Open wait\n")
+        active = source.read_text()
+        queued, dismissed, waiting = module.merge(status, output, state, now=100)["now"]
+        module.answer_item(queued, "now", state, output)
+        module.dismiss_item(dismissed, state, output)
+        record = a.records()[0]
+
+        source.write_text(active + "Paused: parked workspace=workspace\n")
+        parked = module.merge(status, output, state, now=150)
+        self.assertEqual(parked["now"], [])
+        self.assertEqual(parked["unreadable"], [])
+        self.assertEqual(output.read_text(), "Nothing waits on you.\n")
+        with a.queue_lock():
+            self.assertEqual(a.prune(record["at"] + 1), [record])
+
+        source.write_text(active)
+        resumed = module.merge(status, output, state, now=200)
+        self.assertEqual(resumed["now"], [dict(waiting, age=100)])
+        saved = json.loads(state.read_text())
+        self.assertCountEqual(saved["dismissed"], [queued["id"], dismissed["id"]])
+        self.assertEqual(
+            saved["first_seen"],
+            {item["id"]: 100 for item in (queued, dismissed, waiting)},
+        )
+
     def test_changed_generation_discards_only_the_obsolete_answer(self):
         module = w.todo_module()
         output = self.base / "todo.md"

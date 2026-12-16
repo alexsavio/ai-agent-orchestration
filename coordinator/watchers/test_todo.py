@@ -29,6 +29,20 @@ class TodoTest(IsolatedTestCase):
         (status / "Architect.md").write_text(text)
         return status
 
+    def test_only_parked_architect_waits_are_hidden_from_the_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status = self.sample(
+                Path(tmp),
+                "## Waits on the user\n- Parked wait\n\nPaused: parked workspace=wA\n",
+            )
+            (status / "Active.md").write_text(
+                "Paused: skip focus nudges\n```\nPaused: parked workspace=wB\n```\n"
+                "## Waits on the user\n- Active wait\n"
+            )
+            items, unreadable = todo.status_items(status)
+            self.assertEqual([item["text"] for item in items], ["Active wait"])
+            self.assertEqual(unreadable, [])
+
     def test_first_run_is_silent_then_one_new_item_alerts_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
