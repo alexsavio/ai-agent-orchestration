@@ -177,6 +177,10 @@ def finding_keys(findings):
     return {tuple(f[key] for key in FINDING_KEYS) for f in findings}
 
 
+def is_open_fix(finding):
+    return finding["class"] == "fix" and "dispute" not in finding
+
+
 def finding_problem(finding):
     """Why one kept or dropped finding has a missing or mistyped field, else None."""
     if not isinstance(finding, dict):
@@ -192,6 +196,11 @@ def finding_problem(finding):
         return f"finding {name}: class must be fix or nit"
     if finding.get("verdict") not in VERDICTS:
         return f"finding {name}: verdict {finding.get('verdict')!r} is not a validator verdict"
+    if "dispute" in finding and (
+        not isinstance(finding["dispute"], str)
+        or not re.fullmatch(r"[0-9]+/[^:\n]+", finding["dispute"])
+    ):
+        return f"finding {name}: dispute must name a sweep comment and finding"
     if "reason" in finding and not isinstance(finding["reason"], str):
         return f"finding {name}: reason must be a string"
     return None
@@ -270,7 +279,7 @@ def script_problem(record):
         said = record["verdicts"].get(verdict, 0)
         if held != said:
             return f"the findings hold {verdict} {held}, verdicts says {said}"
-    fixes = sum(1 for i in items if i["class"] == "fix")
+    fixes = sum(map(is_open_fix, items))
     open_fix = record["open_fix"]
     if isinstance(open_fix, bool) or not isinstance(open_fix, int) or open_fix < 0:
         return "open_fix must be a non-negative integer"
@@ -1029,7 +1038,7 @@ def gate_evidence(
     undisputed = [
         f"{cid}/{item['id']}"
         for item in record["items"]
-        if item["class"] == "fix" and (cid, item["id"]) not in disputes
+        if is_open_fix(item) and (cid, item["id"]) not in disputes
     ]
     if undisputed:
         return OpenFix(

@@ -685,11 +685,15 @@ def write_diff(path, base, head, files):
     return path
 
 
-def review_rules(no_context=False, big_repo=False):
+def sweep_rules():
     text = skill_text("finalize-sweep")
     start = text.index("- **No context.**", text.index("## 3. Sweep"))
     block = text[start : text.index("\nBefore starting them", start)].strip()
-    rules = re.split(r"\n(?=- \*\*)", block)
+    return re.split(r"\n(?=- \*\*)", block)
+
+
+def review_rules(no_context=False, big_repo=False):
+    rules = sweep_rules()
     if not no_context:
         rules = [rule for rule in rules if not rule.startswith("- **No context.**")]
     if big_repo:
@@ -761,12 +765,14 @@ def validator_prompt(
     chunk, context, merge_base, head, diff, session, nonce, big_repo=False
 ):
     big_repo_line = f"\n{BIG_REPO_RULE}" if big_repo else ""
+    impact = next(rule for rule in sweep_rules() if rule.startswith("- **Impact.**"))
     return f"""ROLE: validator
 finalize-sweep validator {head}
 {binding(head, session, nonce)}
 Validate the sweep findings below for a pull request at commit {head} (merge base {merge_base}). The PR diff is in {diff}; the code at {head} is in the current directory. Report only: create, change or delete no file in the repository.
 For each finding check: is it true of the code, was it raised before and with what outcome (the PR comments below hold earlier sweeps), and does the plan allow it or did this PR not cause it. Use RESPECT_DROP when the earlier reason holds and DISPUTED_DROP when it does not.
 {VERDICT_TABLE}
+{impact}
 {CLASSES}{big_repo_line}
 Answer with one JSON object and nothing else: {{"verdicts": [{{"id", "verdict", "class", "reason"}}]}}, exactly one entry per finding id.
 
@@ -837,17 +843,55 @@ def history(outcomes):
     return "\n".join(kept) or "- no findings"
 
 
+def collaborator(entry):
+    return entry.get("author_association") in {"OWNER", "MEMBER", "COLLABORATOR"}
+
+
+def claim(finding):
+    return finding["file"], " ".join(finding["summary"].split())
+
+
+def approved_disputes(reviews):
+    return {
+        (cid, fid, review.get("commit_id"))
+        for review in reviews
+        if collaborator(review) and orch_gate.is_approval(review)
+        for cid, fid in sweep_record.review_disputes(review.get("body"))
+    }
+
+
+def disputed_claims(url, pr, comments, reviews):
+    disputes = approved_disputes(reviews)
+    ids = {cid for cid, _, _ in disputes}
+    claims = {}
+    for comment in comments:
+        cid = comment.get("id")
+        if cid not in ids or not trusted_comment(comment, pr):
+            continue
+        record = sweep_record.comment_record(comment.get("body") or "")
+        if not record or record.get("pr") != url or record.get("kind") != "full":
+            continue
+        if sweep_record.record_problem(record, record.get("head")):
+            continue
+        for item in record["items"]:
+            key = cid, item["id"], record["head"]
+            if key in disputes and sweep_record.is_open_fix(item):
+                claims[claim(item)] = f"{cid}/{item['id']}"
+    return claims
+
+
+def trusted_comment(comment, pr):
+    login = (comment.get("user") or {}).get("login")
+    return collaborator(comment) or (login and login == pr.get("user", {}).get("login"))
+
+
 def context(pr, comments, threads, reviews):
     """The PR text, outcomes of the latest sweep comments within HISTORY_SWEEPS and HISTORY_BYTES, and the latest 50 other comments, thread comments and review summaries."""
     parts = [f"Title: {pr['title']}", f"Body:\n{pr['body'] or ''}"]
     others, outcomes, size, full = [], [], 0, False
     for c in reversed(comments):
         body = c.get("body") or ""
-        trusted = c.get("author_association") in {
-            "OWNER",
-            "MEMBER",
-            "COLLABORATOR",
-        } or (c.get("user") or {}).get("login") == pr.get("user", {}).get("login")
+        trusted = trusted_comment(c, pr)
         found = sweep_outcomes(body) if trusted and MARKER in body else None
         if found is None:
             others.append(c)
@@ -948,8 +992,9 @@ def comment_body(record, tables=("Kept", "Dropped"), indent=1, compressed=False)
         ]
         for i in rows:
             where = f"{i['file']}:{i['line']}" if i["line"] else i["file"]
+            label = f"disputed {code(i['dispute'])}" if "dispute" in i else i["class"]
             lines.append(
-                f"| {i['id']} | {i['class']} | {code(where)} | {cell(i['category'])} | {i['verdict']} | {cell(i['summary'])} | {cell(i.get('reason', ''))} |"
+                f"| {i['id']} | {label} | {code(where)} | {cell(i['category'])} | {i['verdict']} | {cell(i['summary'])} | {cell(i.get('reason', ''))} |"
             )
         lines.append("")
         if folded:
@@ -1151,6 +1196,7 @@ def run(args):
     for result in checked:
         given.update(result["answer"])
     verdicts = {v: 0 for v in sweep_record.VERDICTS}
+    disputes = disputed_claims(args.pr, pr, comments, reviews)
     items, dropped = [], []
     for f in found:
         v = given[f["id"]]
@@ -1159,7 +1205,12 @@ def run(args):
             "id": f["id"], "file": f["file"], "line": f["line"], "category": f["category"],
             "class": v["class"], "verdict": v["verdict"], "summary": f["summary"], "reason": v["reason"],
         }  # fmt: skip
-        (items if v["verdict"] in sweep_record.KEEP else dropped).append(entry)
+        if v["verdict"] not in sweep_record.KEEP:
+            dropped.append(entry)
+            continue
+        if v["class"] == "fix" and claim(f) in disputes:
+            entry["dispute"] = disputes[claim(f)]
+        items.append(entry)
     record = {
         "head": args.head,
         "base": merge_base,
@@ -1184,7 +1235,7 @@ def run(args):
         "sweep_agent_ids": [r["id"] for r in swept],
         "items": items,
         "dropped": dropped,
-        "open_fix": sum(1 for i in items if i["class"] == "fix"),
+        "open_fix": sum(map(sweep_record.is_open_fix, items)),
         "deviation": None,
     }
     paths = [cache_path(repo, number, args.head)] + (
@@ -1344,7 +1395,7 @@ def post_review(args):
     status, stdout, stderr = submit_review(repo, number, review)
     if status and identity and confirmed_self_approval(stdout, stderr):
         review["event"] = "COMMENT"
-        review["body"] = f"Verdict: APPROVE\n\n{review['body']}"
+        review["body"] = f"{orch_gate.SELF_APPROVAL}\n\n{review['body']}"
         status, stdout, stderr = submit_review(repo, number, review)
     if status:
         raise Failure(f"review POST outcome unknown: {stderr.strip()}", 2)

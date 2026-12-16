@@ -21,6 +21,7 @@ import sweep_record  # noqa: E402
 CHECKS = ("independent review", "finalize sweep", "pr-defend")
 FIELDS = "url,headRefOid,baseRefOid,baseRefName,author,reviews,comments"
 KINDS = {"claude", "codex", "agy"}
+SELF_APPROVAL = "Verdict: APPROVE"
 AGY_PANE_PREFIX = "agy-pane-"
 GateError = sweep_record.GateError
 
@@ -205,6 +206,14 @@ def independent(reviewer, author):
     return True
 
 
+def is_approval(review):
+    state = review.get("state")
+    return state == "APPROVED" or (
+        state == "COMMENTED"
+        and bool(re.match(rf"{SELF_APPROVAL}(?:\r?\n|$)", review.get("body") or ""))
+    )
+
+
 def approval(pr, records, author, own_login, deadline):
     head = pr["headRefOid"]
     try:
@@ -225,13 +234,7 @@ def approval(pr, records, author, own_login, deadline):
         reviewer = read_record(records / "reviews" / f"{node}.json", head)
         if not reviewer or not all(independent(reviewer, author) for author in authors):
             continue
-        state = review.get("state")
-        if reviewer.get("event") != state:
-            continue
-        if state == "APPROVED" or (
-            state == "COMMENTED"
-            and re.match(r"Verdict: APPROVE(?:\r?\n|$)", review.get("body") or "")
-        ):
+        if reviewer.get("event") == review.get("state") and is_approval(review):
             return review, None
     return None, "no independent recorded approval on this head"
 

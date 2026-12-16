@@ -6,6 +6,8 @@ Read this file before you write a worker brief. [dispatch.md](dispatch.md) holds
 
 ## Guardrails
 
+- For code changes, name the 1–3 repository guides that cover the files in scope.
+- Ask for small, well-named functions. Avoid long if-chains and magic exit codes.
 - Workers do not call the `advisor` tool; architects and the Coordinator keep it. Each call re-reads the whole transcript uncached on the advisor model.
 - `/goal` is not part of the default worker brief. It is not shown to help yet; keep it for a long job whose worker is known to stop early, and write the condition for all the work you will send to that pane.
 - The goal is checked only when a turn ends. A prompt sent to a busy pane joins the running turn, so a goal set for one task is checked after all of them; once met it clears.

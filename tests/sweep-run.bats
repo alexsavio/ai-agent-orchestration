@@ -1523,6 +1523,8 @@ validator=next(p for p in prompts.glob("validator.*") if p.suffix!=".diff").read
 assert "Do not read any PR" not in pr
 assert "No plan or ticket excuses" in sweep and "This skips the footprint" in sweep
 assert "**Report only.**" in pr and "**Evidence.**" in pr
+for prompt in (sweep, pr, validator):
+    assert "Does this case really happen?" in prompt and "Block on unreadable code" in prompt
 classes=(root/"skills/review-prs/references/finding-classes.txt").read_text().strip()
 assert classes in validator and "redundant but not misleading" in classes' "$ROOT" "$TMP/prompts"
 }
@@ -1982,6 +1984,45 @@ for fault in ("timeout", "oserror", "nonzero"):
   [ "$status" -eq 1 ]
   [[ "$stderr" == *'no full orch-sweep comment'* ]]
   [ ! -e "$TMP/review.json" ]
+}
+
+@test "a later sweep carries the disputed claim and leaves a different claim open" {
+  export FAKE_SOURCE=stable
+  FAKE_PR_FINDINGS=2 run_sweep
+  [ "$status" -eq 0 ]
+  as_comment author
+  edit_comments 'r["items"][1].update(id="old", line=42)'
+  printf '[[{"author_association":"MEMBER","state":"APPROVED","commit_id":"%s","body":"Sweep dispute 1/old: covered by a guard"}]]' "$HEAD_SHA" >"$TMP/reviews.json"
+
+  write docs/guide.md 7
+  commit docs
+  HEAD_SHA=$(git rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  FAKE_PR_FINDINGS=2 run_sweep
+  [ "$status" -eq 0 ]
+  [ "$(field 'r["open_fix"]')" = 1 ]
+  [ "$(field 'r["items"][1]["dispute"]')" = 1/old ]
+  as_comment author
+  review APPROVE
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"undisputed: 2/F1" ]]
+  review APPROVE '{"body":"Sweep dispute 2/F1: already fixed"}'
+  [ "$status" -eq 0 ]
+}
+
+@test "a later sweep carries a self-approval posted as a comment" {
+  export FAKE_SOURCE=stable FAKE_PR_FINDINGS=1
+  run_sweep
+  [ "$status" -eq 0 ]
+  as_comment author
+  REVIEW_SELF_APPROVE=1 review APPROVE '{"body":"Sweep dispute 1/F1: covered by a guard"}'
+  [ "$status" -eq 0 ]
+  jq '[[{state:"COMMENTED", author_association:"MEMBER", commit_id, body}]]' "$TMP/review.json" >"$TMP/reviews.json"
+
+  run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  [ "$(field 'r["items"][0]["dispute"]')" = 1/F1 ]
+  [ "$(field 'r["open_fix"]')" = 0 ]
 }
 
 @test "review body disputes need a reason and the exact sweep comment" {
