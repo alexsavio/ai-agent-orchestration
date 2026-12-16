@@ -540,7 +540,7 @@ write_file() {
 write_agy_hooks() {
   local cmd
   cmd="ORCH_CONFIG=$(printf '%q' "$(placeholder_value ORCH_CONFIG)") python3 -I -S ~/.claude/hooks/guard-bash-agy.py"
-  write_file "$AGY_PLUGIN/hooks.json" "$(jq -n --arg cmd "$cmd" '{"ai-agent-orchestration-guard-bash": {PreToolUse: [{matcher: "run_command|manage_task|read_file|write_file|edit_file", hooks: [{type: "command", command: $cmd, timeout: 10}]}]}}')" ""
+  write_file "$AGY_PLUGIN/hooks.json" "$(jq -n --arg cmd "$cmd" '{"ai-agent-orchestration-guard-bash": {PreToolUse: [{matcher: "run_command|manage_task", hooks: [{type: "command", command: $cmd, timeout: 10}]}]}}')" ""
 }
 
 link_agy_plugin() {
