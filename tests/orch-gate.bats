@@ -98,7 +98,7 @@ outside_fixture() {
 }
 
 sweep_comment() {
-  PYTHONPATH="$ROOT/lib" python3 - "$1" <<'PY'
+  PYTHONPATH="$ROOT/lib" python3 - "$@" <<'PY'
 import json, os
 import sys
 from pathlib import Path
@@ -114,6 +114,11 @@ record = dict(tool="orch-sweep", version=1, run_nonce="0" * 32,
     plan=[dict(name="gate", lines=1, files=[dict(path="gate.py", lines=1)])],
     pr_text=1, sweep_agent_ids=["comments", "footprint", "pr-text"], items=[],
     dropped=[], open_fix=0, deviation=None)
+if sys.argv[2:] == ["fix"]:
+    record.update(findings=1, open_fix=1, verdicts={"CONFIRMED_NEW": 1},
+        validators=1, validator_ids=["validator-1"],
+        items=[{"id": "F1", "file": "gate.py", "line": 1, "category": "stale-claim",
+            "class": "fix", "verdict": "CONFIRMED_NEW", "summary": "a kept fix finding"}])
 pr["comments"].append(dict(url=f"{pr['url']}#issuecomment-{len(pr['comments']) + 1}",
     author={"login": sys.argv[1]}, body=f"{MARKER}\n```json\n{json.dumps(record)}\n```"))
 path.write_text(json.dumps(pr))
@@ -715,6 +720,22 @@ all_pass() {
   AUTHOR_SESSION=6a97a4ec-741a-4132-891e-3ef18d9442de \
     "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
   reviewed_by 00000000-0000-4000-8000-000000000002 cursor
+  all_pass "$status" "$output" || { printf '%s\n' "$output"; return 1; }
+}
+
+@test "a Cursor author passes the gate with a review that disputes a kept sweep finding" {
+  fixture ''
+  rm "$RECORDS/author.json"
+  sweep_comment same-login fix
+  pane_herdr cursor
+  AUTHOR_SESSION=6a97a4ec-741a-4132-891e-3ef18d9442de \
+    "$ROOT/orch-gate" record-author "$PR" --head "$HEAD_SHA"
+  rm -f "$RECORDS/defend.json"
+  AUTHOR_SESSION=00000000-0000-4000-8000-000000000002 HERDR_PANE_ID=review-pane \
+    "$ROOT/orch-gate" record-defend "$PR" --head "$HEAD_SHA"
+  review 00000000-0000-4000-8000-000000000002 "$HEAD_SHA" APPROVED \
+    'Sweep dispute 1/F1: the cited line is unchanged from the merge base' cursor
+  run "$ROOT/orch-gate" check "$PR"
   all_pass "$status" "$output" || { printf '%s\n' "$output"; return 1; }
 }
 
