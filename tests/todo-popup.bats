@@ -12,7 +12,7 @@ setup() {
       TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-todo-popup-light.XXXXXX")
       # shellcheck disable=SC2034 # teardown_fixture reads FIXTURE_TMP.
       FIXTURE_TMP=$TMP
-      export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config"
+      use_home "$TMP/home"
       export ORCH_HERDR_SETTINGS_POPUP=0
       export HERDR_CALLS="$TMP/herdr.calls" HERDR_TODO_PLUGIN="$TMP/herdr.todo-plugin"
       HCONF="$HOME/.config/herdr/config.toml"

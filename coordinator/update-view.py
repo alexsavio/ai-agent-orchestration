@@ -167,6 +167,9 @@ class App:
         self.picker = None
         self.scroll, self.hits = 0, []
         self.values, self.path = {}, ""
+        # The imported schema cannot judge a file written for newer code.
+        self.code_changed = update_check.file_watch(orch_settings.__file__)
+        self.outdated = False
         self.last_refresh, self.shown_size, self.shown_state = None, None, None
         self.tool_log = ""
         self.folder = doctor_tab.state_folder(self.environ)
@@ -179,6 +182,7 @@ class App:
         self.updates.close()
 
     def load(self):
+        values = self.values
         self.values, self.error = {}, ""
         try:
             self.path = orch_settings.config_path(self.environ)
@@ -188,6 +192,10 @@ class App:
                 orch_settings.check_resolves(self.path, self.path)
         except (orch_settings.ConfigError, OSError) as error:
             self.error = f"ERROR: {error}"
+        if self.code_changed():
+            self.outdated = True
+            self.values, self.error = values, ""
+            self.picker, self.pending_update, self.check_token = None, False, None
         self.last_refresh = time.monotonic()
 
     def clone(self):
@@ -203,7 +211,7 @@ class App:
         return bool(self.error) and setting.env not in self.environ
 
     def start_checks(self):
-        if self.clone_unknown():
+        if self.outdated or self.clone_unknown():
             return
         repo = self.clone()
         self.doctor_runs.close()
@@ -258,7 +266,13 @@ class App:
                 )
                 sha = info["update_sha"]
                 self.check_found = (token, repo, lines, offer, sha)
-            if offer and not self.advisor_loaded:
+            # The popup can go stale during the fetch.
+            if (
+                offer
+                and not self.advisor_loaded
+                and token is self.check_token
+                and not self.code_changed()
+            ):
                 cached = update_popup.cached_advice(
                     self.environ, sha, self.clock(), repo
                 )
@@ -276,6 +290,7 @@ class App:
             and self.offered_clone is not None
             and not self.pending_update
             and not self.clone_unknown()
+            and not self.outdated
         )
 
     def tool_commands(self):
@@ -290,6 +305,7 @@ class App:
         if self.check_found is not None:
             token, repo, lines, offer, sha = self.check_found
             self.check_found = None
+            self.check_code()
             if token is self.check_token:
                 self.updates.lines, self.updates.offer = lines, offer
                 self.updates.update_sha = sha if offer else ""
@@ -326,12 +342,14 @@ class App:
             self.advisor,
             self.doctor_thread is not None,
             self.tool_log,
+            self.outdated,
         )
 
     def _launch_update(self):
         self.load()
         if (
-            self.clone_unknown()
+            self.outdated
+            or self.clone_unknown()
             or not self.updates.offer
             or not self.offered_clone
             or self.clone() != self.offered_clone
@@ -372,6 +390,7 @@ class App:
         self.pending_update = False
         if (
             not self.updates.ran
+            and not self.outdated
             and self.updates.offer
             and self.offered_clone == self.checked_clone
             and self.updates.update_sha
@@ -395,7 +414,13 @@ class App:
             if until is not None:
                 self.remind(until)
 
+    def check_code(self):
+        """Input can arrive before the next refresh notices new code."""
+        if not self.outdated and self.code_changed():
+            self.load()
+
     def key(self, token):
+        self.check_code()
         arrow = ARROW.fullmatch(token)
         if arrow:
             if not (self.picker and self.picker["mode"] == "type"):
@@ -430,12 +455,14 @@ class App:
             self.later()
 
     def escape(self):
+        self.check_code()
         if self.picker:
             self.picker, self.status = None, ""
         else:
             self.later()
 
     def click(self, column, line):
+        self.check_code()
         for row, first, last, name in self.hits:
             if row == line and first <= column <= last:
                 self.action(name)
@@ -485,7 +512,9 @@ class App:
             self.render()
 
     def body_lines(self, width):
-        if self.clone_unknown():
+        if self.outdated and not self.updates.ran:
+            raw = [update_check.CODE_CHANGED]
+        elif self.clone_unknown():
             raw = [BROKEN_FILE]
         elif self.pending_update:
             raw = [CHECKING_ADVISOR]
@@ -508,6 +537,11 @@ class App:
                 update_check.UPDATING_TOOLS
             ]:
                 raw += ["", *self.tool_log.splitlines()[-8:]]
+        if self.outdated and self.updates.ran and not self.updates.busy():
+            if raw[-1:] == [POPUP_UPDATED]:
+                raw[-1] = update_check.UPDATED
+            else:
+                raw += ["", update_check.reopen_line(self.updates)]
         out = []
         for line in raw:
             if line == "":

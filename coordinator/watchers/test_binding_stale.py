@@ -125,6 +125,21 @@ class StaleBindingTests(IsolatedTestCase):
             )
         self.assertEqual(cursor, before)
 
+    def test_parked_binding_is_quiet_until_the_pause_is_removed(self):
+        status = self.base / ".claude/coordinator/status"
+        status.mkdir(parents=True)
+        path = status / "Architect.md"
+        path.write_text("Paused: parked workspace=wA\n")
+        self.deliver()
+        self.assertEqual(self.sent, [])
+        self.assertFalse((self.base / inbox.FEED_NAME).exists())
+        (status / "Other.md").write_text(
+            "Paused: parked workspace=wB\n```\nPaused: parked workspace=wA\n```\n"
+        )
+        path.unlink()
+        self.deliver()
+        self.assertIn("BINDING STALE architect-session wA", self.sent[0][1])
+
     def test_live_unreadable_and_preview_bindings_do_not_raise_stale_alerts(self):
         self.deliver(dead=False)
         self.path.chmod(0o644)

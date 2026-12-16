@@ -20,7 +20,7 @@ DOC_READERS = {
     "watchers",
 }
 SOURCES = {
-    "lib/agy_settings.py": {"bats:gemini-start", "bats:install"},
+    "lib/agy_settings.py": {"bats:gemini-start"},
     "lib/sweep_record.py": SWEEP,
     "lib/sweep_run.py": {"bats:sweep-run"},
     "orch-sweep": SWEEP,

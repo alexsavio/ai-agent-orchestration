@@ -34,6 +34,8 @@ UPDATING_TOOLS = "Updating: updating tools..."
 UPDATED = "Updated. Close and reopen this popup to use the new version."
 TOOLS_BUSY = "Updated orchestrator; another tool update batch is already running."
 TOOLS_FAILED = "Updated orchestrator; a tool update failed (see Doctor update log)."
+FAILED = "Update failed:"
+CODE_CHANGED = "The code on disk changed. Close and reopen this popup."
 INSTALL_MARK = "== install"
 STEP_MARK = "@step "
 # install.sh's step words and the state shown for each.
@@ -249,6 +251,31 @@ def inspect_clone(
     }
 
 
+def file_watch(path):
+    """Returns a check that stays true once the file's bytes differ from the bytes now."""
+
+    def read():
+        try:
+            return Path(path).read_bytes()
+        except OSError:
+            return None
+
+    before, changed = read(), False
+
+    def check():
+        nonlocal changed
+        changed = changed or read() != before
+        return changed
+
+    return check
+
+
+def reopen_line(updates):
+    """What to show once the code changed; only our own successful update is "Updated"."""
+    succeeded = updates.ran and not updates.lines[-1:][0].startswith(FAILED)
+    return UPDATED if succeeded else CODE_CHANGED
+
+
 def format_status(info, heading="Update available:", tail=".", shown=SHOWN):
     if info["error"]:
         return [info["error"]], False
@@ -379,7 +406,7 @@ class Updater:
                         start_new_session=True,
                     )
         except OSError as error:
-            self.lines = [f"Update failed: {error.strerror or error}"]
+            self.lines = [f"{FAILED} {error.strerror or error}"]
 
     def output(self):
         with self.log.open("rb") as log:
@@ -445,7 +472,7 @@ class Updater:
                 result = TOOLS_FAILED
             elif code:
                 why = reason(installed if mark else head, self.repo)
-                result = f"Update failed: {why}"
+                result = f"{FAILED} {why}"
                 for name, state in self.steps.items():
                     if state == "running":
                         self.steps[name] = "failed"

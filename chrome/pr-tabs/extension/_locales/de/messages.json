@@ -20,6 +20,14 @@
   "actionMenuLabel": {
     "message": "Aktionen"
   },
+  "altShortcut": {
+    "message": "Alt+$KEY$",
+    "placeholders": { "key": { "content": "$1" } }
+  },
+  "optionShortcut": {
+    "message": "⌥$KEY$",
+    "placeholders": { "key": { "content": "$1" } }
+  },
   "openAllButton": {
     "message": "Alle öffnen"
   },

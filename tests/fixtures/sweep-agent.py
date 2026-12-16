@@ -102,7 +102,7 @@ else:
                 "file": files[0],
                 "line": i + 1,
                 "category": role,
-                "summary": f"{role} {os.getpid()} {i}"
+                "summary": f"{role} {os.environ.get('FAKE_SOURCE', os.getpid())} {i}"
                 + "x" * int(os.environ.get("FAKE_PAD", "0"))
                 + secrets.token_hex(int(os.environ.get("FAKE_NOISE", "0"))),
                 "evidence": f"{files[0]}:{i + 1}",

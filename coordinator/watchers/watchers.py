@@ -233,6 +233,9 @@ def worker_recycle(agent, value, owners):
     )
 
 
+FSMONITOR_DAEMON = re.compile(r"\sfsmonitor--daemon\s+(?:run|start)(?:\s+--\S+)*\s*$")
+
+
 def conditions(mode, raw):
     if mode in PRESSURE_SETTINGS:
         return thresholds(
@@ -286,6 +289,7 @@ def conditions(mode, raw):
                 kind = kind or (
                     "GITLONG"
                     if age >= int(os.environ.get("ORCH_HOG_GIT_AGE_S", 180))
+                    and not FSMONITOR_DAEMON.search(proc.get("command") or "")
                     else None
                 )
             if kind:

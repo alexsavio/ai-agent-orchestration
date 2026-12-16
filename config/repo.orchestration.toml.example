@@ -1,6 +1,7 @@
 # Repo settings. Commit this as .orchestration.toml at the repo root; personal overrides go in
 # .orchestration.local.toml next to it (git-ignored). The settings loader gives exported ORCH_*
-# values precedence. The acceptance gate reads its settings from the committed live base.
+# values precedence. The acceptance gate reads repository policy from the committed live base.
+# It reads the author login from global pr.author or ORCH_PR_AUTHOR.
 
 [guard]
 # Broad Git reads (git grep, cat-file over all objects) are blocked in this repo, and orch-sweep prompts steer agents to directory-scoped rg

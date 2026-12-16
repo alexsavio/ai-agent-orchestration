@@ -511,8 +511,8 @@ assert prs.needs_dispatch(pr, ledger) == (False, None), ledger
   grep -qF 'Haiku for mechanical, well-specified, low-risk work' "$ROOT/skills/coordinate/SKILL.md"
   grep -qF 'Haiku: lookups, read-only checks' "$ROOT/skills/architect/SKILL.md"
   grep -qF '(Opus for an Opus author)' "$ROOT/docs/settings.md"
-  grep -qF 'installer or watchers, or a HIGH finding' "$ROOT/docs/settings.md"
-  grep -qF 'installer or watchers, or a HIGH finding' "$ROOT/docs/architecture.md"
+  grep -qF 'agy adapter or watchers, or a HIGH finding' "$ROOT/docs/settings.md"
+  grep -qF 'agy adapter or watchers, or a HIGH finding' "$ROOT/docs/architecture.md"
   grep -qF 'left out when the brief needs an MCP tool' "$ROOT/skills/architect/references/dispatch.md"
   run grep -c "per SKILL.md's provider rule" "$ROOT/skills/architect/references/dispatch.md"
   [ "$output" = 0 ]
@@ -2020,11 +2020,12 @@ PYTEST
   contains "$prompt" 'post-review checks only the dispute lines in the body of the APPROVE call you send'
   contains "$prompt" 'lines in a REQUEST_CHANGES, COMMENT or earlier review do not count toward it'
   contains "$prompt" 'already fixed at this head (such as a PR-text finding fixed by a later edit) still needs its dispute line'
+  contains "$prompt" 'Does this case really happen?'
   contains "$prompt" 'send APPROVE with one dispute line for each of them in that body'
   contains "$prompt" 'nothing was posted'
   contains "$prompt" 'send APPROVE once more'
   contains "$prompt" 'otherwise post REQUEST_CHANGES quoting its ERROR line'
-  contains "$prompt" 'When that covers every kept fix and nothing else blocks'
+  contains "$prompt" 'When that covers every open fix and nothing else blocks'
   contains "$prompt" 'If you judge every named finding false or already fixed at this head and nothing else blocks'
   contains "$prompt" 'If that second APPROVE also exits 3, post REQUEST_CHANGES quoting its ERROR line'
   contains "$prompt" 'Exit 1 is a process refusal'

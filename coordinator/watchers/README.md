@@ -203,7 +203,7 @@ A PR event reaches its owner within the 150-second interval, the poll's own read
 
 Hog runs every 5 seconds with `--loop --interval 5` in both platform services.
 HOG means one process has an RSS of at least 3 GB; GITBIG means git RSS is at least 2 GB;
-GITLONG means git age is at least 180 seconds. Configured thresholds override these defaults.
+GITLONG means git age is at least 180 seconds, except `git fsmonitor--daemon`. Configured thresholds override these defaults.
 Alerts include RSS, age, the process name (`comm=[…]`, which keys feed delivery), a command capped at 300 characters and up to five parents.
 A hit alerts once per PID, start time and kind; when that hit ends, the watcher emits
 `<KIND> pid=<pid> comm=[<process>] cleared`. Every hit on every scan is appended to `<state-dir>/hog.log` and fsynced. At 1 MiB the log rotates to

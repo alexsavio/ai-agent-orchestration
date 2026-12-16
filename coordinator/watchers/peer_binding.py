@@ -2,9 +2,27 @@
 
 import json
 import os
+import re
 import socket
 import stat
 from pathlib import Path
+
+from status_file import unfenced_lines
+
+PARKED_WORKSPACE = re.compile(r"Paused: parked workspace=([A-Za-z0-9_-]+)[ \t]*")
+
+
+def parked_workspaces(status_dir):
+    workspaces = set()
+    for path in status_dir.glob("*.md"):
+        try:
+            lines = path.read_text().splitlines()
+        except (OSError, ValueError):
+            continue
+        for line in unfenced_lines(lines):
+            if match := PARKED_WORKSPACE.fullmatch(line):
+                workspaces.add(match[1])
+    return workspaces
 
 
 def binding_data(path):

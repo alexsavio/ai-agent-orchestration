@@ -36,9 +36,9 @@ EOF
   write docs/guide.md 6
   commit feature
   HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
-  export ORCH_CONFIG="$TMP/none.toml"
-  : >"$ORCH_CONFIG"
-  unset ORCH_REVIEW_FINALIZE_COMMANDS
+  export ORCH_CONFIG="$TMP/config.toml"
+  printf '[pr]\nauthor = "author"\n' >"$ORCH_CONFIG"
+  unset ORCH_REVIEW_FINALIZE_COMMANDS ORCH_PR_AUTHOR
   PR=https://github.com/acme/app/pull/7
   printf %s "$HEAD_SHA" >"$TMP/pr_head"
   printf %s "$BASE_SHA" >"$TMP/pr_base_sha"
@@ -80,7 +80,7 @@ case "$*" in
   "api repos/acme/app/compare/$(cat "$TMP/pr_base_sha")...$(cat "$TMP/pr_head")?per_page=1")
     if [ "${SLOW_COMPARE:-}" ]; then exec sleep 6; fi
     printf '{"merge_base_commit":{"sha":"%s"}}\n' "$(cat "$TMP/pr_base_sha")" ;;
-  'api user') echo '{"login":"me"}' ;;
+  'api user') printf '{"login":"%s"}\n' "${GH_VIEWER_LOGIN:-me}" ;;
   'api --paginate --slurp repos/acme/app/issues/7/comments') cat "$TMP/comments.json" 2>/dev/null || echo '[[]]' ;;
   'api --paginate --slurp repos/acme/app/pulls/7/comments') echo '[[]]' ;;
   'api --paginate --slurp repos/acme/app/pulls/7/reviews') cat "$TMP/reviews.json" 2>/dev/null || echo '[[]]' ;;
@@ -1534,6 +1534,8 @@ validator=next(p for p in prompts.glob("validator.*") if p.suffix!=".diff").read
 assert "Do not read any PR" not in pr
 assert "No plan or ticket excuses" in sweep and "This skips the footprint" in sweep
 assert "**Report only.**" in pr and "**Evidence.**" in pr
+for prompt in (sweep, pr, validator):
+    assert "Does this case really happen?" in prompt and "Block on unreadable code" in prompt
 classes=(root/"skills/review-prs/references/finding-classes.txt").read_text().strip()
 assert classes in validator and "redundant but not misleading" in classes' "$ROOT" "$TMP/prompts"
 }
@@ -1806,7 +1808,7 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
   printf %s "$NEW" >"$TMP/pr_head"
   gate "$NEW"
   [ "$status" -eq 1 ]
-  [[ "$stderr" == "ERROR: no full orch-sweep comment by the reviewer or PR author for the exact head $NEW" ]]
+  [[ "$stderr" == "ERROR: no full orch-sweep comment by a trusted login for the exact head $NEW" ]]
 }
 
 @test "the gate exits 2 when GitHub cannot be read, and 1 for a finding" {
@@ -1850,8 +1852,41 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
 @test "post-review refuses APPROVE when the gate fails and posts nothing" {
   review APPROVE
   [ "$status" -eq 1 ]
-  [[ "$stderr" == "ERROR: APPROVE refused: no full orch-sweep comment by the reviewer or PR author for the exact head $HEAD_SHA" ]]
+  [[ "$stderr" == "ERROR: APPROVE refused: no full orch-sweep comment by a trusted login for the exact head $HEAD_SHA" ]]
   [ ! -e "$TMP/review.json" ]
+}
+
+@test "post-review refuses outside PR sweep comments from the author and authenticated reviewer" {
+  run_sweep
+  as_comment author
+  as_comment me
+  ORCH_PR_AUTHOR=maintainer review APPROVE
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *'APPROVE refused: no full orch-sweep comment'* ]]
+  [ ! -e "$TMP/review.json" ]
+
+  as_comment Maintainer
+  as_comment author
+  ORCH_PR_AUTHOR=maintainer gate
+  [ "$status" -eq 0 ]
+  [ "$output" = "RECORD_COMMENT 3"$'\n'"OK: the sweep of $HEAD_SHA allows APPROVE" ]
+  ORCH_PR_AUTHOR=maintainer review APPROVE
+  [ "$status" -eq 0 ]
+}
+
+@test "sweep gate with no configured login accepts the reviewer and same-account author" {
+  run_sweep
+  as_comment me
+  ORCH_PR_AUTHOR='' gate
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'RECORD_COMMENT 1'* ]]
+
+  as_comment author
+  ORCH_PR_AUTHOR='' GH_VIEWER_LOGIN=author REVIEW_SELF_APPROVE=1 review APPROVE
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'REVIEW APPROVE'* ]]
+  grep -q '"event": "COMMENT"' "$TMP/review.json"
+  grep -q 'Verdict: APPROVE' "$TMP/review.json"
 }
 
 @test "post-review refuses an unswept newer head even when PR metadata lags" {
@@ -1882,7 +1917,7 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
   review APPROVE
   [ "$status" -eq 0 ]
   [ "$output" = "REVIEW APPROVE https://github.com/acme/app/pull/7#pullrequestreview-1" ]
-  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok", []), r' "$TMP/review.json" "$HEAD_SHA"
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok\n\nSent by Codex", []), r' "$TMP/review.json" "$HEAD_SHA"
 }
 
 @test "post-review posts REQUEST_CHANGES and COMMENT without a sweep" {
@@ -1960,6 +1995,45 @@ for fault in ("timeout", "oserror", "nonzero"):
   [ "$status" -eq 1 ]
   [[ "$stderr" == *'no full orch-sweep comment'* ]]
   [ ! -e "$TMP/review.json" ]
+}
+
+@test "a later sweep carries the disputed claim and leaves a different claim open" {
+  export FAKE_SOURCE=stable
+  FAKE_PR_FINDINGS=2 run_sweep
+  [ "$status" -eq 0 ]
+  as_comment author
+  edit_comments 'r["items"][1].update(id="old", line=42)'
+  printf '[[{"author_association":"MEMBER","state":"APPROVED","commit_id":"%s","body":"Sweep dispute 1/old: covered by a guard"}]]' "$HEAD_SHA" >"$TMP/reviews.json"
+
+  write docs/guide.md 7
+  commit docs
+  HEAD_SHA=$(git rev-parse HEAD)
+  printf %s "$HEAD_SHA" >"$TMP/pr_head"
+  FAKE_PR_FINDINGS=2 run_sweep
+  [ "$status" -eq 0 ]
+  [ "$(field 'r["open_fix"]')" = 1 ]
+  [ "$(field 'r["items"][1]["dispute"]')" = 1/old ]
+  as_comment author
+  review APPROVE
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"undisputed: 2/F1" ]]
+  review APPROVE '{"body":"Sweep dispute 2/F1: already fixed"}'
+  [ "$status" -eq 0 ]
+}
+
+@test "a later sweep carries a self-approval posted as a comment" {
+  export FAKE_SOURCE=stable FAKE_PR_FINDINGS=1
+  run_sweep
+  [ "$status" -eq 0 ]
+  as_comment author
+  REVIEW_SELF_APPROVE=1 review APPROVE '{"body":"Sweep dispute 1/F1: covered by a guard"}'
+  [ "$status" -eq 0 ]
+  jq '[[{state:"COMMENTED", author_association:"MEMBER", commit_id, body}]]' "$TMP/review.json" >"$TMP/reviews.json"
+
+  run_sweep --no-comment
+  [ "$status" -eq 0 ]
+  [ "$(field 'r["items"][0]["dispute"]')" = 1/F1 ]
+  [ "$(field 'r["open_fix"]')" = 0 ]
 }
 
 @test "review body disputes need a reason and the exact sweep comment" {
@@ -2134,7 +2208,7 @@ PYTEST
   edit_comments 'r["pr"] = "https://github.com/acme/app/pull/8"'
   review APPROVE
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"by the reviewer or PR author"* ]]
+  [[ "$stderr" == *"by a trusted login"* ]]
   [ ! -e "$TMP/review.json" ]
 }
 
@@ -2235,7 +2309,7 @@ PYTEST
   as_comment someone
   gate
   [ "$status" -eq 1 ]
-  [[ "$stderr" == "ERROR: no full orch-sweep comment by the reviewer or PR author for the exact head"* ]]
+  [[ "$stderr" == "ERROR: no full orch-sweep comment by a trusted login for the exact head"* ]]
 }
 
 
