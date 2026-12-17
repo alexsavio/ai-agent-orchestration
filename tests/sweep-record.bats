@@ -4,6 +4,7 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+  unset AGY_ESCAPE_MADE
   ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
   # No '.' and no empty segment: a child path must match CODEX_PATH.
   local parent="${TMPDIR:-/tmp}"
@@ -1181,10 +1182,14 @@ Local time placeholder.
   [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
 }
 
-@test "teardown keeps a directory an inherited AGY_PATH_ESCAPE names" {
+@test "setup and teardown keep a directory an inherited escape variable names" {
   local keep="$TMP/inherited"
-  mkdir -p "$keep" "$TMP/scratch"
-  (TMP="$TMP/scratch" AGY_PATH_ESCAPE="$keep" teardown)
+  mkdir -p "$keep"
+  (
+    export "AGY_ESCAPE_MADE=$keep" "AGY_PATH_ESCAPE=$keep"
+    setup
+    teardown
+  )
   [ -d "$keep" ]
 }
 
