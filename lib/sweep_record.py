@@ -546,10 +546,10 @@ def agy_user_request(text):
         return ""
     if not text.startswith("<USER_REQUEST>"):
         return text
-    opening, _, rest = text.partition("\n")
-    body, close, tail = rest.partition("\n</USER_REQUEST>")
-    if opening == "<USER_REQUEST>" and close and agy_trailing_metadata(tail):
-        return body
+    opening = "<USER_REQUEST>\n"
+    body, close, tail = text.partition("\n</USER_REQUEST>")
+    if body.startswith(opening) and close and agy_trailing_metadata(tail):
+        return body[len(opening) :]
     return ""
 
 
@@ -561,7 +561,7 @@ def agy_subagent_message(text):
     if not match:
         return None, None
     body = text[match.end() : -len("\n</SYSTEM_MESSAGE>")]
-    if "\n[Message] timestamp=" in body:
+    if "\n[Message] timestamp=" in body or "\n</SYSTEM_MESSAGE>" in body:
         return None, None
     return match.group(1), body
 
