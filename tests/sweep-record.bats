@@ -1186,7 +1186,7 @@ Local time placeholder.
   local keep="$TMP/inherited"
   mkdir -p "$keep"
   (
-    export "AGY_ESCAPE_MADE=$keep" "AGY_PATH_ESCAPE=$keep"
+    export "AGY_ESCAPE_MADE=$keep"
     setup
     teardown
   )
