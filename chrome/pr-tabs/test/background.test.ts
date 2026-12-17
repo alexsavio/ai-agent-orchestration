@@ -19,6 +19,7 @@ const {
   goTo,
   openAll,
   panes,
+  poll,
   prEntries,
   checkNow: chromeMessageCheck,
 } = await import("#/background");
@@ -438,7 +439,7 @@ test("existing check cadence regroups tabs after ownership changes or disappears
   assert.equal(world.grouped.at(-1)?.title, "webapp");
 });
 
-test("a tab open before its PR finished closes, while a tab opened after it stays", async () => {
+test("the automatic poll keeps a tab opened after its PR finished and the manual check closes it", async () => {
   const clock = fakeClock();
   world.tabs = [{ id: 11, url: `${PR}/7`, active: false }];
   world.store = {};
@@ -453,7 +454,7 @@ test("a tab open before its PR finished closes, while a tab opened after it stay
   clock.advance(1);
   world.tabs.push({ id: 12, url: `${PR}/7`, active: false });
 
-  assert.deepEqual(await chromeMessageCheck(), {
+  assert.deepEqual(await poll(), {
     tabs: 2,
     prs: 1,
     checked: 1,
@@ -461,6 +462,15 @@ test("a tab open before its PR finished closes, while a tab opened after it stay
     inView: [],
   });
   assert.deepEqual(ids(), [12]);
+
+  assert.deepEqual(await chromeMessageCheck(), {
+    tabs: 1,
+    prs: 1,
+    checked: 1,
+    closed: [{ key: "acme/webapp#7", state: "MERGED" }],
+    inView: [],
+  });
+  assert.deepEqual(ids(), []);
 });
 
 test("a restarted worker restores ownership before grouping persisted PR metadata", async () => {

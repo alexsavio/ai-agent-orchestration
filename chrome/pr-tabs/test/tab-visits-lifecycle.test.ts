@@ -71,7 +71,7 @@ function answerHoldingCloseRead(prs: Record<string, PrState>) {
 }
 
 async function closedBy(worker: typeof Background): Promise<Closed[]> {
-  const result = await worker.checkNow();
+  const result = await worker.poll();
 
   assert.ok("closed" in result);
 
@@ -95,7 +95,7 @@ test("a subpage of the same PR keeps the visit after a service-worker restart", 
   world.tabs = [{ id: 1, url: A, active: false }];
   const worker = await freshWorker("subpage-before");
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   const restarted = await freshWorker("subpage-after");
@@ -112,7 +112,7 @@ test("leaving and returning to a PR starts a new visit, even during the final ta
   world.tabs = [{ id: 1, url: A, active: false }];
   const worker = await freshWorker("close-gap");
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   let release: ((tab: chrome.tabs.Tab) => void) | undefined;
@@ -140,7 +140,7 @@ test("leaving and returning to a PR during the final visit read keeps the tab", 
   world.tabs = [{ id: 1, url: A, active: false }];
   const worker = await freshWorker("visit-read-gap");
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   const hold = answerHoldingCloseRead({ [KEY_A]: { state: "MERGED", closedAt: tick() } });
@@ -159,7 +159,7 @@ test("a tab known from a URL event that leaves and returns during the final visi
   const worker = await freshWorker("known-return-gap");
   navigate(1, A);
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   const hold = answerHoldingCloseRead({ [KEY_A]: { state: "MERGED", closedAt: tick() } });
@@ -178,7 +178,7 @@ test("a subpage of the same PR opened during the final visit read still closes",
   const worker = await freshWorker("subpage-gap");
   navigate(1, A);
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   const hold = answerHoldingCloseRead({ [KEY_A]: { state: "MERGED", closedAt: tick() } });
@@ -195,7 +195,7 @@ test("a visit write still pending when the close reads visits keeps the returned
   world.tabs = [{ id: 1, url: A, active: false }];
   const worker = await freshWorker("pending-write");
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   const closedAt = tick();
@@ -224,7 +224,7 @@ test("a tab activated during the final visit read stays", async () => {
   world.tabs = [{ id: 1, url: A, active: false }];
   const worker = await freshWorker("activation-gap");
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   const hold = answerHoldingCloseRead({ [KEY_A]: { state: "MERGED", closedAt: tick() } });
@@ -243,7 +243,7 @@ test("a scan from before the tab left PRs does not restore its visit", async () 
   world.tabs = [{ id: 1, url: A, active: false }];
   const worker = await freshWorker("stale-scan");
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   const scanned = world.tabs.map((tab) => ({ ...tab }));
@@ -273,7 +273,7 @@ test("a same-PR subpage opened during a scan after a worker restart keeps the vi
   world.tabs = [{ id: 1, url: A, active: false }];
   const worker = await freshWorker("scan-subpage-before");
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   await flush();
 
   const restarted = await freshWorker("scan-subpage-after");
@@ -311,7 +311,7 @@ test("a delayed prune cannot drop a newer visit", async () => {
   tick();
   world.tabs = [{ id: 1, url: A, active: false }];
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  const checking = worker.checkNow();
+  const checking = worker.poll();
   await flush();
 
   const closedAt = tick();
@@ -328,7 +328,7 @@ test("an older poll keeps the visit of a tab opened during its host request", as
   const worker = await freshWorker("overlap");
   let release: ((reply: unknown) => void) | undefined;
   world.nativeHandler = () => new Promise((resolve) => (release = resolve));
-  const checking = worker.checkNow();
+  const checking = worker.poll();
   await flush();
   assert.ok(release);
 
@@ -375,7 +375,7 @@ test("tabs outside the polled batch keep their visits until their PR is checked"
     };
   };
 
-  await worker.checkNow();
+  await worker.poll();
   closedAt = tick();
 
   assert.equal((await closedBy(worker)).length, 100);
@@ -386,10 +386,10 @@ test("the tab in view stays and is reported until the user leaves it", async () 
   world.tabs = [{ id: 1, url: A, active: true }];
   const worker = await freshWorker("in-view");
   world.nativeHandler = answer({ [KEY_A]: { state: "OPEN" } });
-  await worker.checkNow();
+  await worker.poll();
   world.nativeHandler = answer({ [KEY_A]: { state: "MERGED", closedAt: tick() } });
 
-  assert.deepEqual(await worker.checkNow(), {
+  assert.deepEqual(await worker.poll(), {
     tabs: 1,
     prs: 1,
     checked: 1,
@@ -410,7 +410,7 @@ test("the tab in view on an already merged PR is not reported", async () => {
   const worker = await freshWorker("in-view-merged");
   world.nativeHandler = answer({ [KEY_A]: { state: "MERGED", closedAt } });
 
-  assert.deepEqual(await worker.checkNow(), {
+  assert.deepEqual(await worker.poll(), {
     tabs: 1,
     prs: 1,
     checked: 1,

@@ -1,7 +1,9 @@
 """Conversation resolution from agy's local SQLite store."""
 
+import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -58,6 +60,12 @@ class ConversationResolutionTests(IsolatedTestCase):
             + self.varint(len(uri))
             + uri
         )
+
+    def child_metadata(self, uri, parent, root=None):
+        data = self.metadata(uri) + b"\x2a" + self.varint(len(parent)) + parent
+        if root is not None:
+            data += b"\x32" + self.varint(len(root)) + root
+        return data
 
     def nested_metadata(self, uri):
         data = self.metadata(uri)
@@ -169,6 +177,104 @@ class ConversationResolutionTests(IsolatedTestCase):
             self.nested_metadata(f"file://{folder}".encode()),
         )
         self.assertIsNone(agy_conversation.resolve(folder, self.store))
+
+    def test_resolve_latest_picks_the_newest_matching_conversation(self):
+        folder = self.root / "shared"
+        older = "11111111-1111-1111-1111-111111111111"
+        newer = "22222222-2222-2222-2222-222222222222"
+        other = "33333333-3333-3333-3333-333333333333"
+        self.conversation(older, folder)
+        self.conversation(newer, folder)
+        self.conversation(other, self.root / "other")
+        os.utime(self.store / f"{older}.db", (100, 100))
+        os.utime(self.store / f"{newer}.db", (200, 200))
+        os.utime(self.store / f"{other}.db", (300, 300))
+
+        self.assertIsNone(agy_conversation.resolve(folder, self.store))
+        self.assertEqual(agy_conversation.resolve_latest(folder, self.store), newer)
+
+    def test_resolve_latest_uses_wal_mtime_for_activity(self):
+        folder = self.root / "shared"
+        first = "11111111-1111-1111-1111-111111111111"
+        second = "22222222-2222-2222-2222-222222222222"
+        self.conversation(first, folder)
+        self.conversation(second, folder)
+        os.utime(self.store / f"{first}.db", (100, 100))
+        os.utime(self.store / f"{second}.db", (200, 200))
+        wal = self.store / f"{first}.db-wal"
+        wal.write_bytes(b"")
+        os.utime(wal, (300, 300))
+
+        self.assertEqual(agy_conversation.resolve_latest(folder, self.store), first)
+
+    def test_resolve_latest_returns_none_when_deadline_expired(self):
+        folder = self.root / "one"
+        self.conversation("11111111-1111-1111-1111-111111111111", folder)
+
+        self.assertIsNone(
+            agy_conversation.resolve_latest(
+                folder, self.store, deadline=time.monotonic() - 1
+            )
+        )
+
+    def test_resolve_latest_skips_unreadable_database(self):
+        folder = self.root / "one"
+        valid = "11111111-1111-1111-1111-111111111111"
+        self.conversation(valid, folder)
+        (self.store / "22222222-2222-2222-2222-222222222222.db").write_bytes(
+            b"not sqlite"
+        )
+
+        self.assertEqual(agy_conversation.resolve_latest(folder, self.store), valid)
+
+    def test_resolve_latest_excludes_child_conversations_when_child_wrote_later(self):
+        folder = self.root / "shared"
+        parent = "11111111-1111-1111-1111-111111111111"
+        child = "22222222-2222-2222-2222-222222222222"
+        self.conversation(parent, folder)
+        self.conversation(
+            child,
+            folder,
+            self.child_metadata(
+                f"file://{folder}".encode(), parent.encode(), parent.encode()
+            ),
+        )
+        os.utime(self.store / f"{parent}.db", (100, 100))
+        os.utime(self.store / f"{child}.db", (200, 200))
+
+        self.assertEqual(agy_conversation.resolve_latest(folder, self.store), parent)
+
+    def test_resolve_latest_picks_most_recent_root_when_multiple_roots_remain(self):
+        folder = self.root / "shared"
+        older_root = "11111111-1111-1111-1111-111111111111"
+        newer_root = "22222222-2222-2222-2222-222222222222"
+        child = "33333333-3333-3333-3333-333333333333"
+        self.conversation(older_root, folder)
+        self.conversation(newer_root, folder)
+        self.conversation(
+            child,
+            folder,
+            self.child_metadata(f"file://{folder}".encode(), newer_root.encode()),
+        )
+        os.utime(self.store / f"{older_root}.db", (100, 100))
+        os.utime(self.store / f"{newer_root}.db", (200, 200))
+        os.utime(self.store / f"{child}.db", (300, 300))
+
+        self.assertEqual(
+            agy_conversation.resolve_latest(folder, self.store), newer_root
+        )
+
+    def test_resolve_latest_returns_none_when_only_child_conversations_match(self):
+        folder = self.root / "shared"
+        parent = "11111111-1111-1111-1111-111111111111"
+        child = "22222222-2222-2222-2222-222222222222"
+        self.conversation(
+            child,
+            folder,
+            self.child_metadata(f"file://{folder}".encode(), parent.encode()),
+        )
+
+        self.assertIsNone(agy_conversation.resolve_latest(folder, self.store))
 
 
 if __name__ == "__main__":

@@ -47,7 +47,9 @@ def agy_payload(tool, args, cwd=None, **extra):
     return payload
 
 
-def decision(payload, home, adapter=ADAPTER):
+def decision(payload, home, adapter=None):
+    if adapter is None:
+        adapter = home / ".claude/hooks" / ADAPTER.name
     result = run(adapter, payload, home)
     assert result.returncode == 0 and not result.stderr, result
     return json.loads(result.stdout) if result.stdout else None
@@ -89,6 +91,42 @@ def test_shared_guard_parity(root, home, repo):
                 differences.append((command, bypass, expected, actual))
     assert expected_decisions == {"auto_approve", "deny"}, expected_decisions
     assert not differences, differences
+
+
+def test_quoted_arguments(root, home, repo):
+    event = agy_payload("run_command", {"CommandLine": '"git" "status"'}, repo)
+    assert decision(event, home) == AUTO_APPROVE
+    push = "git push --force origin main"
+    expected = shared_decision(push, repo, home)
+    assert expected["decision"] == "deny"
+    event = agy_payload("run_command", {"CommandLine": json.dumps(push)}, repo)
+    assert decision(event, home) == expected
+    event = agy_payload(
+        "manage_task",
+        {"Action": json.dumps("send_input"), "Input": json.dumps(push)},
+        repo,
+    )
+    assert decision(event, home) == expected
+
+    expected = shared_decision(PUSH_MAIN, repo, home)
+    assert expected["decision"] == "deny"
+    for command in (json.dumps(PUSH_MAIN) + " ", "\u00a0" + json.dumps(PUSH_MAIN)):
+        event = agy_payload("run_command", {"CommandLine": command}, repo)
+        assert decision(event, home) == expected, command
+
+    command = "git push origin HEAD"
+    linked = root / "linked"
+    event = agy_payload(
+        "run_command", {"CommandLine": command, "Cwd": json.dumps(str(linked))}, repo
+    )
+    assert decision(event, home) == shared_decision(command, linked, home)
+
+
+def test_apostrophes_in_paths(root, home, repo):
+    cwd = repo / "o'brien"
+    cwd.mkdir()
+    command = agy_payload("run_command", {"CommandLine": "git status"}, cwd)
+    assert decision(command, home) == AUTO_APPROVE
 
 
 def test_working_directory(root, home, repo):
@@ -138,6 +176,9 @@ def test_malformed_events_block(root, home, repo):
         "missing task input": agy_payload(
             "manage_task", {"Action": "send_input"}, repo
         ),
+        "malformed Cwd": agy_payload(
+            "run_command", {"CommandLine": "git status", "Cwd": '"unfinished'}, repo
+        ),
     }
     fail_open = []
     for label, payload in payloads.items():
@@ -167,6 +208,12 @@ def test_shared_decision_contract(root, home, repo):
     adapter = root / ADAPTER.name
     adapter.write_text(ADAPTER.read_text())
     guard = root / GUARD.name
+    guard.write_text(
+        "import sys\nsys.exit(0 if sys.flags.isolated and sys.flags.no_site else 1)\n"
+    )
+    event = agy_payload("run_command", {"CommandLine": "git status"}, repo)
+    assert decision(event, home, adapter) == AUTO_APPROVE
+
     cases = (
         ("silent pass", 0, b"", b"", "auto_approve", None),
         (
@@ -346,12 +393,25 @@ def setup(root):
         "initial",
     )
     git("worktree", "add", "-q", "-b", "main", str(root / "linked"))
+    kit = root / "kit"
+    for source in (
+        ADAPTER,
+        GUARD,
+        ROOT / "lib/orch_settings.py",
+        ROOT / "coordinator/watchers/coord-lib.sh",
+    ):
+        target = kit / source.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+    (home / ".claude/hooks" / ADAPTER.name).symlink_to(kit / "hooks" / ADAPTER.name)
     return home, repo
 
 
 def main():
     for test in (
         test_shared_guard_parity,
+        test_quoted_arguments,
+        test_apostrophes_in_paths,
         test_working_directory,
         test_task_input_and_unrelated_tools,
         test_malformed_events_block,

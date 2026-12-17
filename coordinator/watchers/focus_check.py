@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import discovery
+from status_file import unfenced_lines
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 import github_poll
@@ -88,13 +89,7 @@ def user_todo():
 
 
 def paused(lines):
-    fenced = False
-    for line in lines:
-        if line.strip().startswith("```"):
-            fenced = not fenced
-        elif not fenced and PAUSED.match(line):
-            return True
-    return False
+    return any(PAUSED.match(line) for line in unfenced_lines(lines))
 
 
 class OpenPrs:

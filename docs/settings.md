@@ -6,7 +6,7 @@ Settings come from three places. Each setting has one scope and lives in only on
 - **Repo** settings (big-repo guard, legacy scan, focus report, merge gate checks) live at the root of each repo: `.orchestration.toml` is committed and shared, `.orchestration.local.toml` is personal. [`config/repo.orchestration.toml.example`](../config/repo.orchestration.toml.example) lists them.
 - `review.finalize_commands` and `review.finalize_comment` are repo settings the global file also accepts. The global value is the default for every repo, a repo file overrides it, and `finalize_commands = []` opts a repo out.
 - When the resolved `review.finalize_commands` names `/finalize-change-footprint` or `/finalize-code-comments` and not `/finalize-sweep`, `orch-settings` and the repo loader print one `WARNING:` line on stderr naming the file (or the `ORCH_REVIEW_FINALIZE_COMMANDS` variable) that set it. `/finalize-sweep` replaces those commands. The warning goes to stderr only; it does not affect the exit code or stdout.
-- An **exported** `ORCH_*` variable wins over both files, for every setting.
+- The settings loader gives **exported** `ORCH_*` variables precedence over both files. The acceptance gate reads its repository policy from the committed live base and the GitHub login from global `pr.author` or `ORCH_PR_AUTHOR`.
 
 A repo key in the global file (except the two `review.*` keys above), a global key in a repo file, an unknown key, a value of the wrong type, a list entry that is empty or contains its separator (whitespace, `,`, `|` or `:`) and invalid TOML are errors that name the file and the key. A script that lacks a setting or a command prints `ERROR: …` and exits with status 2. Reading TOML needs Python 3.11 or newer: the loader takes `ORCH_PYTHON3` from the environment, then `python3` on `PATH`, then the Homebrew paths.
 
@@ -20,7 +20,7 @@ A repo key in the global file (except the two `review.*` keys above), a global k
 
 With the herdr env, `prefix+shift+s` opens a popup titled "Settings Orchestrator" that edits the global file. `herdr.settings_popup = false` plus a run of `install.sh` removes the key and the plugin; `python3 ~/.claude/coordinator/settings-view.py` runs the same editor in any terminal.
 
-It lists every setting the global file accepts by its short name, such as `codex_worker`, under the relevant tab, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The Doctor and Update tabs show diagnostics and actions. The last tab, Advanced, shows the settings file path followed by the `install` and `doctor` settings.
+It lists every setting the global file accepts by its short name, such as `codex_worker`, under the relevant tab, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The Doctor and Update tabs show diagnostics and actions. The last tab, Advanced, shows the settings file path, the `install` and `doctor` settings, and the Status line editor.
 
 | Tab | Sections |
 |---|---|
@@ -31,7 +31,7 @@ It lists every setting the global file accepts by its short name, such as `codex
 | Herdr | `herdr`, `user_todo`, `user_questions`, `remote_control` |
 | Doctor | [Doctor checks and advice](#doctor) |
 | Update | [Orchestrator updates](#-update-from-the-popup) |
-| Advanced | `install`, `doctor` |
+| Advanced | `install`, `doctor`, `statusline` |
 
 Enter edits a value in its row or opens the list editor. Enter confirms a value, `s` confirms a list, and Esc cancels the field or list edit. Confirmed changes stay in the popup until Apply writes them to the file. An on/off setting or a fixed set of values shows `‹ value ›`, and ← and → change it.
 
@@ -42,21 +42,24 @@ Enter edits a value in its row or opens the list editor. Enter confirms a value,
 | a list of fixed values (providers) | Enter, Space to tick, `s` to confirm |
 | text and numbers | Enter, type, Enter. Ctrl-U clears the field |
 | other lists | Enter, then `a` add, Enter edit, `x` delete, `J`/`K` move, `s` confirm |
+| status line (`statusline.blocks`) | On the Advanced tab: ↑ and ↓ select, Space toggles on/off, Shift+↑ and Shift+↓ move, `s` saves, `r` resets to the default order |
 
 On a selected setting, `u` selects its default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups matches by tab name. Clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter. Opening Settings again keeps an existing popup and its edits. Esc or `q` from the settings list closes the popup immediately when it is clean. With unsaved changes, `a` applies and closes, `s` discards and closes, and Esc returns to the editor. Clicking a row selects it, and clicking its value opens the editor for that setting.
 
 - A value is checked before it is written: its type, its allowed values, and that the whole file still loads. The popup also checks number ranges (finite and not negative; `audit.page_prs` and `audit.page_nodes` 1-100; `alerts.escalate_ratio` above 1; `workers.wait_repeat_s` at least 60; `host.pressure_min_pct` and `recycle.pct` at most 100; `heavy_slots.max`, `audit.packs_max`, `audit.worktrees_max`, `legacy.scans_max`, `legacy.reads_max`, `workers.ask_timeout_s` and `doctor.timeout_s` at least 1) and refuses control characters.
 - Only the changed value is rewritten. Comments, other lines, line endings, the file mode and a symlink stay. Comments inside a multi-line list you change move above its key. A key written in a form that cannot be changed in place (such as an inline table) is refused; edit it by hand.
-- A file that does not load is shown with its error and is not edited. Apply creates a missing default file from the example. A missing `ORCH_CONFIG` file is an error.
+- A file that does not load is not edited. It is shown with its error, unless the installed settings code changed (below). Apply creates a missing default file from the example. A missing `ORCH_CONFIG` file is an error.
 - A setting overridden by an `ORCH_*` variable shows that value and cannot be changed. The editor sees only its own environment (in the popup, the one Herdr runs it in): a variable exported in another shell or service is not shown.
 - **Apply.** The footer counts changes still waiting to be applied. `a` checks for a running Feed Monitor with a heartbeat at most 180 seconds old, writes confirmed changes together, and appends one `SETTINGS APPLY <key>, <key> ...` line to the Coordinator's feed. The Coordinator handles any follow-up steps for the changed settings ([the rule](../skills/coordinate/SKILL.md)). If a staged edit conflicts with a value on disk, select its row and press `r` to discard that edit before applying the rest.
 - If notification fails after the write, the saved values stay on disk. On the close prompt, `a` applies any new edits and retries the notification, then closes on success. Press `s` to discard new edits, drop the notification, and close. Esc returns to the editor.
+
+When the installed settings code changes after the popup opened, every tab shows the reopen line in place of settings file errors, and the popup starts no check or update and saves or applies no edit until it is reopened; an editor that is already open still takes typing. An update this popup ran keeps its steps and result on screen. While that update still runs, the tabs show its progress, and the reopen line appears after it ends.
 
 Limits: file 1 MiB, text field 4096 characters, list 200 entries, filter 64 characters, 3 write attempts when another program changes the file. One settings popup per Herdr session.
 
 ## ⬆️ Update from the popup
 
-Each time the `update` tab opens, it runs `git fetch` in the background in the clone `install.repo_path` names and compares the checked-out commit with its upstream. It shows `Checking for updates...`, then one of:
+Each time the `update` tab opens, unless the installed settings code changed under the popup (see above), it runs `git fetch` in the background in the clone `install.repo_path` names and compares the checked-out commit with its upstream. It shows `Checking for updates...`, then one of:
 
 - `Orchestrator is up to date.`
 - `Update available: N new changes.`, the subjects of up to 8 commits that affect installed files, newest first, and `and N more`.
@@ -64,6 +67,7 @@ Each time the `update` tab opens, it runs `git fetch` in the background in the c
 - `Could not check for updates:` and the reason.
 - `An update is already running.` while an update, started from this or another popup, has not finished.
 - `Fix the settings file first.` when the settings file does not load and `ORCH_REPO_PATH` is not set. Nothing is checked or updated until it loads.
+- `The code on disk changed. Close and reopen this popup.` when the installed settings code changed after the popup opened, or `Updated. Close and reopen this popup to use the new version.` when this popup's own update succeeded.
 
 When an update is available, `u` runs `git pull --ff-only` in the clone and then its `./install.sh`, and shows `Updated` or the error in one line. It never forces, resets or stashes. On Doctor, `u` previews pending tool updates. On a selected setting, including filter matches, `u` selects its default. Apply writes the default to the file. The update runs in its own session with no terminal, so `install.sh` asks no questions.
 
@@ -77,7 +81,7 @@ Limits, per open popup: one check or one update at a time; `git fetch` 60 second
 
 ![Update popup with sample changes and controls to update or defer](assets/update-popup.png)
 
-With the herdr env and `herdr.update_popup = true`, the answers watcher also checks the clone in the background and opens a popup titled "Update Orchestrator" when new commits on `main` affect installed files and no other popup is open. It shows `New version: N new changes`, up to 5 commit subjects and `and K more`, plus any newer models and pending tool updates from `orch-doctor --json`. `u` updates the orchestrator, appends `- <date time>: orch updated to <version>: N changes` to `~/.claude/coordinator/notes.md`, sends the same line to the Coordinator, and runs pending tool updates in the same step. Press `r` to open the shared reminder picker to reopen at the chosen time. A newer commit affecting installed files reopens the popup early. Press `Esc` to dismiss the offer until a newer commit affecting installed files arrives. Changes to `herdr.update_popup` take effect after the watchers restart. Run `install.sh` to link or unlink the popup plugin.
+With the herdr env and `herdr.update_popup = true`, the answers watcher also checks the clone in the background and opens a popup titled "Update Orchestrator" when new commits on `main` affect installed files and no other popup is open. It shows `New version: N new changes`, up to 5 commit subjects and `and K more`, plus any newer models and pending tool updates from `orch-doctor --json`. `u` updates the orchestrator, appends `- <date time>: orch updated to <version>: N changes` to `~/.claude/coordinator/notes.md`, sends the same line to the Coordinator, and runs pending tool updates in the same step. Press `r` to open the shared reminder picker to reopen at the chosen time. A newer commit affecting installed files reopens the popup early. Press `Esc` to dismiss the offer until a newer commit affecting installed files arrives. When the installed settings code changes after the popup opened, it shows `The code on disk changed. Close and reopen this popup.` (after its own successful update, `Updated. Close and reopen this popup to use the new version.`) and offers nothing; the steps and result of its own update stay on screen. Changes to `herdr.update_popup` take effect after the watchers restart. Run `install.sh` to link or unlink the popup plugin.
 
 ## 📁 Repo files
 
@@ -102,7 +106,7 @@ Order, lowest first: the built-in default, `.orchestration.toml`, `.orchestratio
 | `cursor` | `models.cursor_worker`, `models.cursor_smart` | at least one; it then serves both tiers, and `orch-settings` prints it for both. Off until a model is set (unlike codex) |
 | `gemini` | `models.gemini_worker`, `models.gemini_smart` | at least one; it then serves both tiers, and `orch-settings` prints it for both. Off until a model is set (unlike codex) |
 
-A family left out is never started: the installer does not ask for its models, architects do not pick it (a review falls back to a fresh Sonnet pane of the author's family (Opus for an Opus author), a stronger allowed tier only for credentials, security, shared config, money, installer or watchers, or a HIGH finding; with no stronger allowed tier, a fresh pane of the strongest allowed tier that did not write the code), `/review-prs` dispatches no Codex review, and `pi-start.sh` / `cursor-start.sh` / `gemini-start.sh` refuse. Its model settings may stay empty. On a terminal run with `providers.enabled` empty, answering `-` to both Codex model questions writes `enabled = ["claude"]` (plus `"pi"` / `"cursor"` / `"gemini"` when a model of that family is set). A new family is one more entry in `PROVIDERS` in `lib/orch_settings.py`, with its model settings.
+A family left out is never started: the installer does not ask for its models, architects do not pick it (a review falls back to a fresh Sonnet pane of the author's family (Opus for an Opus author), a stronger allowed tier only for credentials, security, deploy, shared config, money, installer, Bash guard, agy adapter or watchers, or a HIGH finding; with no stronger allowed tier, a fresh pane of the strongest allowed tier that did not write the code; a Gemini-written PR goes to Claude or Codex, on a strong tier for credentials, security, deploy, installer, Bash guard or agy adapter), `/review-prs` dispatches no Codex review, and `pi-start.sh` / `cursor-start.sh` / `gemini-start.sh` refuse. Its model settings may stay empty. On a terminal run with `providers.enabled` empty, answering `-` to both Codex model questions writes `enabled = ["claude"]` (plus `"pi"` / `"cursor"` / `"gemini"` when a model of that family is set). A new family is one more entry in `PROVIDERS` in `lib/orch_settings.py`, with its model settings.
 
 `[providers] claude` lists the Claude worker tiers the architects may start: `haiku`, `sonnet`, `opus`, `fable` (the default is all four). Only these names, at least one; anything else stops with an `ERROR:`. The architects pick Claude tiers only from the list, and `orch-settings` prints it as `ORCH_CLAUDE_TIERS`. The Coordinator and architect models are their own settings.
 
@@ -122,7 +126,8 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 |---|---|---|---|
 | `doctor.ai` | `ORCH_DOCTOR_AI` | `true` | Enable Ask AI in the Doctor tab and orch-doctor --ai |
 | `doctor.timeout_s` | `ORCH_DOCTOR_TIMEOUT_S` | `60` | Maximum seconds for the Claude advice request |
-| `pr.author` | `ORCH_PR_AUTHOR` | empty | GitHub login whose open PRs the audit watches in the repos of the open workspaces ("@me" works); required by the audit watcher |
+| `statusline.blocks` | `ORCH_STATUSLINE_BLOCKS` | `["model", "context", "repo", "worktree", "branch", "style", "usage"]` | Status line blocks to show, in display order (model, context, repo, worktree, branch, style, usage) |
+| `pr.author` | `ORCH_PR_AUTHOR` | empty | GitHub login used by the acceptance gate and required by the audit watcher ("@me" works) |
 | `pr.since` | `ORCH_PR_SINCE` | empty | Only PRs updated on or after this date (YYYY-MM-DD); empty means no date filter |
 | `pr.bot_reviewer_login` | `ORCH_BOT_REVIEWER_LOGIN` | empty | Optional bot whose "Needs a closer look" review raises a COPILOT line; empty disables bot-review events |
 | `audit.packs_max` | `ORCH_PACKS_MAX` | `50` | Pack files in a clone of the open work before a PACKS line |
@@ -179,6 +184,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 | `herdr.todo_pane` | `ORCH_HERDR_TODO_PANE` | `true` | The Coordinator opens a to-do pane beside its own at start and after a recycle; `false` makes `todo-pane.sh` open none and close every pane labelled To-do. The to-do popup is separate |
 | `herdr.settings_popup` | `ORCH_HERDR_SETTINGS_POPUP` | `true` | install.sh links a Herdr plugin that opens a settings editor for this file in a popup on prefix+shift+s, with a marked `[[keys.command]]` block in Herdr's `config.toml`; `false` removes both. Needs the herdr env |
 | `herdr.usage_popup` | `ORCH_HERDR_USAGE_POPUP` | `true` | install.sh links the AI usage popup on prefix+shift+u in the herdr env; `false` removes the key and plugin |
+| `herdr.usage_auto_refresh` | `ORCH_HERDR_USAGE_AUTO_REFRESH` | `true` | Automatically refresh AI usage in the background watcher and while the popup is open. With `false`, the usage watcher skips collection and the popup refreshes only on open and r. `herdr.quota_popup` probes independently. Disable both settings to stop automatic provider probes |
 | `herdr.update_popup` | `ORCH_HERDR_UPDATE_POPUP` | `true` | install.sh links a Herdr plugin that opens a popup titled "Update Orchestrator" when a new orchestrator version is available; `false` unlinks the plugin and stops opening the popup. Needs the herdr env |
 | `herdr.quota_popup` | `ORCH_HERDR_QUOTA_POPUP` | `true` | Shows a Herdr popup when a weekly or 5-hour AI quota has under 25% left and is projected to run out before reset |
 | `user_todo.status_dir` | `ORCH_USER_TODO_STATUS_DIR` | empty | To-do status directory; empty means ~/.claude/coordinator/status |
@@ -200,6 +206,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 | `workers.wait_s` | `ORCH_WAIT_S` | `600` | Seconds idle or done before WORKER WAITING |
 | `workers.wait_repeat_s` | `ORCH_WAIT_REPEAT_S` | `1800` | Seconds between repeated waiting alerts and to-do answer failure alerts (minimum 60) |
 | `workers.idle_s` | `ORCH_WORKER_IDLE_S` | `7200` | Seconds idle or done before WORKER IDLE (no open PR) |
+| `architects.idle_s` | `ORCH_ARCHITECT_IDLE_S` | `1800` | Seconds idle or done before ARCHITECT IDLE |
 | `pr_tabs.org` | `ORCH_PR_TABS_ORG` | empty | Organization the PR tabs extension manages; empty turns org actions off |
 | `pr_tabs.default_repo` | `ORCH_PR_TABS_DEFAULT_REPO` | empty | Repo name for bare PR numbers; number jumps are off when pr_tabs.repos is empty too |
 | `pr_tabs.repos` | `ORCH_PR_TABS_REPOS` | empty | Repo names in pr_tabs.org the popup can send a bare PR number to, besides default_repo; the popup shows a picker when there are two or more |
@@ -212,8 +219,9 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 
 | Key | Variable | Default | Meaning |
 |---|---|---|---|
-| `guard.big_repo` | `ORCH_BIG_REPO` | `false` | Broad Git reads (git grep, cat-file over all objects) are blocked in this repo |
+| `guard.big_repo` | `ORCH_BIG_REPO` | `false` | Broad Git reads (git grep, cat-file over all objects) are blocked in this repo, and orch-sweep prompts steer agents to directory-scoped rg |
 | `audit.merge_gate_checks` | `ORCH_MERGE_GATE_CHECKS` | empty | Check names that only run on a full CI run; an approved PR on a non-default base reports "full CI ran" or "full CI not run" |
+| `review.acceptance_gate` | `ORCH_REVIEW_ACCEPTANCE_GATE` | `true` | Require acceptance evidence before github-write marks a PR ready or merges it. The wrapper reads the setting from the committed live base. |
 | `review.finalize_commands` | `ORCH_REVIEW_FINALIZE_COMMANDS` | `["/finalize-sweep"]` | Slash commands workers run before calling a PR done or ready, and again after every merge or rebase of the base; empty skips this step. The global file sets it for every repo; a repo file overrides it |
 | `review.finalize_comment` | `ORCH_REVIEW_FINALIZE_COMMENT` | `true` | After the approved findings are applied and pushed, the worker posts one PR comment with every finding. The global file sets it for every repo; a repo file overrides it |
 | `legacy.scan` | `ORCH_LEGACY_SCAN` | `false` | Open PRs of this repo are scanned for added lines that legacy.rules count (LEGACY line) |
@@ -233,7 +241,7 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 
 ### ♊ gemini workers (agy)
 
-`models.gemini_worker` and `models.gemini_smart` are agy model ids, for example `gemini-4-neon-medium` and `gemini-4-neon-high`. Check ids with `agy models`. Both default to empty; empty means the gemini family is off. Per agy's docs, agy sends the code a worker reads and the prompts it gets to Google, and there is no per-repo opt-in like `[pi] deepseek`: once a gemini model is set, every repo may use Gemini, so set one only if you accept that. With at least one set (and `providers.enabled` empty, or `"gemini"` in the list), architects start workers with `~/.claude/coordinator/gemini-start.sh <name> <pane> <worker|smart> <report-dir>`, which runs `herdr agent start --kind agy` with `--model`, `--mode auto` and `--settings` (sandbox paths and session command rules), takes no other arguments, and refuses while the agy plugin `install.sh` builds is missing (see `docs/workers.md`). One filled model serves both tiers, like Codex. A gemini worker runs in agy's Auto mode. The installed plugin runs the shared Bash guard through the agy adapter. The adapter auto-approves commands the guard passes, which skips Auto’s default permission prompts. The launcher loads native session grants from the settings generator. Personal Antigravity rules are configured separately under `permissions` in `~/.gemini/antigravity-cli/settings.json`. [Session settings generator](../coordinator/agy-sandbox-settings.py)
+`models.gemini_worker` and `models.gemini_smart` are agy model ids, for example `gemini-4-neon-medium` and `gemini-4-neon-high`. Check ids with `agy models`. Both default to empty; empty means the gemini family is off. Per agy's docs, agy sends the code a worker reads and the prompts it gets to Google, and there is no per-repo opt-in like `[pi] deepseek`: once a gemini model is set, every repo may use Gemini, so set one only if you accept that. With at least one set (and `providers.enabled` empty, or `"gemini"` in the list), architects start workers with `~/.claude/coordinator/gemini-start.sh <name> <pane> <worker|smart> <report-dir> [--add-dir <directory>]...`, which runs `herdr agent start --kind agy` with `--model` and `--mode accept-edits`, and refuses while the agy plugin `install.sh` builds is missing (see `docs/workers.md`). One filled model serves both tiers, like Codex. The installed plugin runs the shared Bash guard through the agy adapter. The adapter auto-approves commands the guard passes, which skips default command permission prompts. Antigravity loads native permissions from `~/.gemini/antigravity-cli/settings.json`. The installer leaves these permissions unchanged.
 
 DeepSeek sends the code to a remote API, so it is off for every repo. A repo opts in with `[pi] deepseek = true` in its personal `.orchestration.local.toml` (the main checkout's file also applies to its linked worktrees). The key in a committed `.orchestration.toml` is ignored with a warning, because a committed file would opt in every clone. The same key in a git-tracked `.orchestration.local.toml` is ignored too, and so is it when git cannot say whether the file is tracked (a broken index or a timeout), with a warning. DeepSeek counts as named when `deepseek` appears, in any case, in the provider or in the model id (`openrouter/deepseek/…`); every other provider, LM Studio included, needs no opt-in. `coordinator/pi-start.sh` enforces this when it starts a pi worker: it refuses an empty provider, ignores an exported `ORCH_PI_DEEPSEEK` and `GIT_*` variables, and its refusal tells the session to ask the user rather than edit the file. The Bash guard denies the ways around it; `docs/bash-guard.md` lists what stays open.
 

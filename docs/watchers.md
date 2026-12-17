@@ -6,12 +6,14 @@ The watchers write alerts to files. One notifier turns them into a feed at `~/.c
 |---|---|
 | audit | Your open PRs in the repos of the open workspaces (red CI, open threads, a review comment, conflicts, missing reviewer, approved), blocked workers, stale heavy slots, git pile-ups in those clones |
 | pulls | PR events (`APPROVED`, `RED`, `CHANGES`, `THREADS`, `COPILOT`, `COMMENTED`, `MERGED`, `CLOSED`), sent straight to the owning architect |
-| context | Session token use; sends `RECYCLE` (architect, to the Coordinator) and `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD` (worker, to the owning architect) |
+| context | Session token use (Claude panes via `~/.claude/context-usage/`, following `panes/<pane-id>` when strictly newer than Herdr's session; Codex workers via the newest usable `token_count` in their `$CODEX_HOME/sessions/` rollout tail, defaulting to `~/.codex/sessions/`); sends `RECYCLE` (architect, to the Coordinator) and `RECYCLE-WORKER-SOFT` / `RECYCLE-WORKER-HARD` (worker, to the owning architect) |
 | host | Memory, swap, processes, open files, load |
 | hog | Big processes and long or big `git` processes |
 | balance | Worktree CPU and memory against the heavy-slot cap |
-| workers | `WORKER QUESTION` (pane, question, options, ask id and answer command; see [Workers](workers.md)) and `WORKER DONE` pushed to the owner architect through the shared notifier/outbox; `WORKER REVIEW` for completed workers waiting on requested review. Blocked, errored or vanished agents; finished workers waiting on their architect; sends `WORKER IDLE` (worker idle or done for `workers.idle_s`, 2 h by default, with no open PR) to the owning architect |
+| workers | `WORKER QUESTION` (pane, question, options, ask id and answer command; see [Workers](workers.md)) and `WORKER DONE` pushed to the owner architect through the shared notifier/outbox; `WORKER REVIEW` for completed workers waiting on requested review. Blocked, errored or vanished agents; finished workers waiting on their architect; sends `WORKER IDLE` (worker idle or done for `workers.idle_s`, 2 h by default, with no open PR) to the owning architect and `ARCHITECT IDLE` (architect idle or done for `architects.idle_s`, 30 minutes by default) to the Coordinator feed |
 | user-todo | What waits on you (see [The to-do pane](todo.md)) |
+
+On each successful scan, the context watcher checks saved recycle readings against the current limits. A reading below its limit clears the condition and allows a fresh alert on the next crossing. A current architect reading below its limit also clears the condition, including after compaction. A restart with the same limits keeps qualifying conditions open.
 
 ## 🔔 With services
 
@@ -48,7 +50,7 @@ FOCUS workers=<working> focus_workers_live=<n> slots=<live> idle_no_worker=<name
 
 `idle_no_worker` lists an architect that is idle (it and its workers are not working, and it holds no live heavy slot) and has open work: a worker pane in a workspace it owns (`tokens.owner`), an open PR on the branch of such a workspace (on the clone's `origin` repo, or on its `upstream` repo when the PR's head repository belongs to the owner of `origin`), or an item under `## Waits on the user` in its status file. An idle architect without open work is resting and never listed. A branch, origin, upstream or PR lookup that fails, or a PR list at its limit of 200, counts as open work; at most 20 repos are looked up per pass. `no_focus_worker` uses each repo's `focus.pattern`.
 
-A line `Paused: <reason>` in `~/.claude/coordinator/status/<architect>.md` leaves that architect out of both lists until the line is removed. A status file that exists but cannot be read makes the line `FOCUS READFAIL status <path>`; a missing file or folder means no waits.
+A line `Paused: <reason>` in `~/.claude/coordinator/status/<architect>.md` leaves that architect out of both focus lists until the line is removed. An ordinary focus pause keeps the architect's waits visible in the user to-do list. The parking marker `Paused: parked workspace=<id>` hides those waits and retains their queued answers, dismissals, and ages. A status file that exists but cannot be read makes the line `FOCUS READFAIL status <path>`; a missing file or folder means no waits.
 
 Alert kinds, deadlines, feed delivery and recovery rules are in the [watcher guide](../coordinator/watchers/README.md).
 
@@ -73,6 +75,7 @@ A dead architect binding emits `bindings: BINDING STALE <architect-session> <wor
 to the Coordinator through the action feed and existing native fallback. The notifier
 checks bindings each pass and persists a fingerprint, so a stale binding alerts once
 across restarts. Rebinding replaces that identity; a later dead successor can alert again.
+The notifier skips the workspace named by a `Paused: parked workspace=<id>` marker until the marker is removed.
 Unreadable bindings retain known state. Architects bind themselves at startup and after
 reboot/resume or recycle, before taking over worker watches, and verify a native round-trip.
 

@@ -911,18 +911,13 @@ class SignalTests(IsolatedTestCase):
 
     def test_worker_brief_retains_execution_and_picker_rules(self):
         root = Path(s.__file__).parents[2]
-        for relative in (
-            "skills/architect/SKILL.md",
-            "skills/architect/references/dispatch.md",
-        ):
-            text = (root / relative).read_text()
-            self.assertIn("run_in_background", text)
-            self.assertIn("above `--timeout`", text)
-            self.assertIn("`write_stdin`", text)
-            self.assertIn("never end the turn while it runs", text)
-        skill = (root / "skills/architect/SKILL.md").read_text()
-        self.assertIn("SLOT: go", skill)
-        self.assertIn("may not answer", skill)
+        text = (root / "skills/architect/references/dispatch.md").read_text()
+        self.assertIn("run_in_background", text)
+        self.assertIn("above `--timeout`", text)
+        self.assertIn("`write_stdin`", text)
+        self.assertIn("never end the turn while it runs", text)
+        self.assertIn("SLOT: go", text)
+        self.assertIn("may not answer", text)
         for relative in ("README.md", "docs/architecture.md", "docs/watchers.md"):
             lines = [
                 line

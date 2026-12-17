@@ -59,7 +59,7 @@ async function runMenuAction(wrapper: ReturnType<typeof mountPopup>, label: stri
 
 function menuItem(label: string): HTMLElement | undefined {
   return [...document.body.querySelectorAll<HTMLElement>(".p-menu-item-link")].find(
-    (element) => element.textContent?.trim() === label,
+    (element) => element.querySelector(".menu-item-label")?.textContent === label,
   );
 }
 
@@ -166,6 +166,56 @@ test("each menu action sends its own request, refreshes the summary and shows th
   } finally {
     vi.useRealTimers();
   }
+});
+
+function pressShortcut(input: HTMLInputElement, options: KeyboardEventInit): boolean {
+  return input.dispatchEvent(
+    new KeyboardEvent("keydown", { ...options, bubbles: true, cancelable: true }),
+  );
+}
+
+test("Option+A opens the Actions menu from the focused field", async () => {
+  const { wrapper } = await popup([]);
+  const field = wrapper.get<HTMLInputElement>("#target").element;
+
+  assert.equal(document.activeElement, field);
+  assert.equal(pressShortcut(field, { altKey: true, code: "KeyA", key: "å" }), false);
+  await flushPromises();
+
+  assert.equal(wrapper.get("#actions-menu").attributes("aria-expanded"), "true");
+  assert.equal(menuItem("Open all")?.getAttribute("aria-keyshortcuts"), "Alt+O");
+  assert.ok(menuItem("Open all")?.querySelector("kbd")?.textContent?.trim().endsWith("O"));
+});
+
+test.each([
+  { code: "KeyM", key: "µ", type: "checkNow" },
+  { code: "KeyD", key: "∂", type: "closeDuplicates" },
+  { code: "KeyO", key: "ø", type: "openAll" },
+])("Option+$code runs $type from the focused field", async ({ code, key, type }) => {
+  const action = ACTIONS.find(({ request }) => request.type === type);
+  assert.ok(action);
+  const { wrapper, sent } = await popup([], { [type]: action.reply });
+
+  assert.equal(
+    pressShortcut(wrapper.get<HTMLInputElement>("#target").element, { altKey: true, code, key }),
+    false,
+  );
+  await flushPromises();
+
+  assert.deepEqual(withoutPolls(sent), [action.request, { type: "summary" }]);
+  assert.equal(wrapper.get("#status").text(), action.status);
+});
+
+test("a plain shortcut letter still enters the Go to a PR field", async () => {
+  const { wrapper, sent } = await popup([]);
+  const field = wrapper.get<HTMLInputElement>("#target");
+
+  assert.equal(pressShortcut(field.element, { code: "KeyA", key: "a" }), true);
+  await field.setValue("a");
+
+  assert.equal(field.element.value, "a");
+  assert.equal(wrapper.get("#actions-menu").attributes("aria-expanded"), "false");
+  assert.deepEqual(sent, []);
 });
 
 test("a named repo opens directly with the picked repo and closes the popup", async () => {
@@ -343,7 +393,7 @@ test("actions live in the burger menu", async () => {
   const items = [...document.body.querySelectorAll<HTMLElement>(".p-menu-item-link")];
   assert.equal(document.body.querySelectorAll(".p-menu-separator").length, 2);
   assert.deepEqual(
-    items.map((item) => item.textContent?.trim()),
+    items.map((item) => item.querySelector(".menu-item-label")?.textContent),
     ["Open all", "Open reviews", "Close merged", "Close duplicates", "Settings"],
   );
   wrapper.unmount();

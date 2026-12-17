@@ -133,12 +133,7 @@ def agy_rules(ctx):
     if "gemini" not in settings.enabled_providers(ctx.values):
         return Result(True, "Gemini is disabled.")
     plugin = ctx.home / ".gemini/config/plugins/ai-agent-orchestration"
-    paths = (
-        "plugin.json",
-        "hooks.json",
-        "rules/AGENTS.md",
-        "rules/orch-agy-sandbox.md",
-    )
+    paths = ("plugin.json", "hooks.json", "rules/AGENTS.md")
     if (
         not all((plugin / p).is_file() for p in paths)
         or not (ctx.home / ".claude/hooks/guard-bash-agy.py").is_file()
@@ -146,18 +141,6 @@ def agy_rules(ctx):
         return Result(
             False, "Run install.sh to restore the Gemini plugin, guard and rules."
         )
-    config = ctx.home / ".gemini/antigravity-cli/settings.json"
-    required = {
-        "command(git push --force)",
-        "command(git push -f)",
-        "command(git reset --hard)",
-        "command(git clean)",
-        "command(gh pr merge)",
-    }
-    if not config.is_file() or not required.issubset(
-        json.loads(config.read_text()).get("permissions", {}).get("deny", [])
-    ):
-        return Result(False, "Install the Gemini deny rules listed in docs/workers.md.")
     return Result(True, "Gemini rules and guard are installed.")
 
 

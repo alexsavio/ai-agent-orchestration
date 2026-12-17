@@ -6,11 +6,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 import github_poll  # noqa: E402
+from question_lock import wait_group_gone  # noqa: E402
 
 COMMAND_TIMEOUT = 45
 ITERATION_TIMEOUT = 600
@@ -19,14 +21,73 @@ TRACEBACK_GRACE = 30
 _HARD_DEADLINES = []
 _SOFT_DEADLINES = []
 _ACTIVE_PROCESS = None
+_ACTIVE_PROBE = None
 
 
 def kill_command(process):
-    # Only the private process group created by run(), never a host job.
+    # The PID identifies a private process group.
     try:
         github_poll.kill_capture(process)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def stop_probe(process):
+    kill_command(process)
+    wait_group_gone(process, 1)
+
+
+@contextlib.contextmanager
+def probe_process(argv, **kwargs):
+    global _ACTIVE_PROBE
+    if threading.current_thread() is not threading.main_thread():
+        with subprocess.Popen(argv, start_new_session=True, **kwargs) as process:
+            try:
+                yield process
+            finally:
+                stop_probe(process)
+        return
+
+    process = None
+    pending = set()
+
+    def defer(signum, _frame):
+        pending.add(signum)
+
+    def terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    stops = (signal.SIGTERM, signal.SIGINT)
+    signals = (*stops, signal.SIGALRM)
+    handlers = {signum: signal.signal(signum, defer) for signum in signals}
+    try:
+        try:
+            process = subprocess.Popen(argv, start_new_session=True, **kwargs)
+            _ACTIVE_PROBE = process
+        finally:
+            for signum, handler in handlers.items():
+                signal.signal(
+                    signum, terminate if signum == signal.SIGTERM else handler
+                )
+            for signum in signals:
+                if signum in pending:
+                    pending.remove(signum)
+                    signal.raise_signal(signum)
+        yield process
+    finally:
+        for signum in stops:
+            signal.signal(signum, defer)
+        try:
+            if process is not None:
+                with process:
+                    stop_probe(process)
+        finally:
+            _ACTIVE_PROBE = None
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+            for signum in stops:
+                if signum in pending:
+                    signal.raise_signal(signum)
 
 
 def run(argv, timeout=None):
@@ -192,14 +253,17 @@ class deadline:
                 os.write(
                     2, f"watcher deadline exceeded: {label} ({seconds}s)\n".encode()
                 )
-                if _ACTIVE_PROCESS is not None:
-                    os.write(2, f"active command: {_ACTIVE_PROCESS.args!r}\n".encode())
+                process = _ACTIVE_PROBE or _ACTIVE_PROCESS
+                if process is not None:
+                    os.write(2, f"active command: {process.args!r}\n".encode())
                 faulthandler.dump_traceback(file=2, all_threads=True)
             except OSError:
                 pass
             finally:
                 try:
-                    if _ACTIVE_PROCESS is not None:
+                    if _ACTIVE_PROBE is not None:
+                        stop_probe(_ACTIVE_PROBE)
+                    elif _ACTIVE_PROCESS is not None:
                         kill_command(_ACTIVE_PROCESS)
                     if blocking is not None:
                         os.set_blocking(2, blocking)

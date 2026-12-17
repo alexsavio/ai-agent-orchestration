@@ -544,24 +544,27 @@ function handleCheckSettled(): void {
 }
 
 // One check at a time; a check requested during one runs once after it.
-function poll(): Promise<Reply<"checkNow">> {
+export function poll(manual = false): Promise<Reply<"checkNow">> {
   if (current) {
     pollAgain = true;
 
     return current;
   }
 
-  current = checkOnce().finally(handleCheckSettled);
+  current = checkOnce(manual).finally(handleCheckSettled);
 
   return current;
 }
 
 export async function checkNow(): Promise<Reply<"checkNow">> {
-  if (current) {
-    await current;
+  let pending = current;
+
+  while (pending) {
+    await pending;
+    pending = current;
   }
 
-  return poll();
+  return poll(true);
 }
 
 function prRefs(batch: PrKey[], byKey: Map<PrKey, Pr>): PrRef[] {
@@ -620,11 +623,11 @@ async function closeIfFinished(
 async function closeFinished(
   rules: Rules,
   entries: PrEntry[],
-  states: States,
+  { states, manual }: { states: States; manual: boolean },
 ): Promise<Pick<CheckResult, "closed" | "inView">> {
   const keyById = new Map(entries.map((entry) => [entry.tab.id, entry.pr.key]));
   const revisions = new Map(entries.map(({ tab }) => [tab.id, revisionOf(tab.id)]));
-  const visits = await withTabVisits(async (latest) => latest);
+  const visits = manual ? null : await withTabVisits(async (latest) => latest);
   const closed: Closed[] = [];
 
   for (const id of tabsToClose(entries, states, visits)) {
@@ -639,7 +642,7 @@ async function closeFinished(
   return { closed, inView: activeFinished(entries, states, visits) };
 }
 
-function isFinished(entry: PrEntry, states: States, visits: TabVisits): boolean {
+function isFinished(entry: PrEntry, states: States, visits: TabVisits | null): boolean {
   const { tab, pr } = entry;
   const state = states[pr.key];
 
@@ -647,11 +650,11 @@ function isFinished(entry: PrEntry, states: States, visits: TabVisits): boolean 
     tab.active &&
     state?.state !== undefined &&
     FINISHED.has(state.state) &&
-    closedDuringVisit(state, visits[tab.id], pr.key)
+    (visits === null || closedDuringVisit(state, visits[tab.id], pr.key))
   );
 }
 
-function activeFinished(entries: PrEntry[], states: States, visits: TabVisits): PrKey[] {
+function activeFinished(entries: PrEntry[], states: States, visits: TabVisits | null): PrKey[] {
   return entries.filter((entry) => isFinished(entry, states, visits)).map((entry) => entry.pr.key);
 }
 
@@ -673,10 +676,10 @@ async function regroup(rules: Rules, entries: PrEntry[]): Promise<void> {
 async function applyStates(
   rules: Rules,
   entries: PrEntry[],
-  fetched: FetchedStates,
+  fetched: FetchedStates & { manual: boolean },
 ): Promise<CheckResult> {
   const { states, prs, checked, nextCursor } = fetched;
-  const { closed, inView } = await closeFinished(rules, entries, states);
+  const { closed, inView } = await closeFinished(rules, entries, fetched);
 
   await updateMeta((meta) => recordStates(meta, states));
   await writeStored({ failures: 0, cursor: nextCursor });
@@ -690,9 +693,7 @@ function noTabsChecked(): CheckResult {
   return { tabs: 0, prs: 0, checked: 0, closed: [], inView: [] };
 }
 
-// Fetches the PR states in one host call, closes background tabs whose PR merged or closed during
-// the tab's visit and reports what happened.
-async function checkOnce(): Promise<Reply<"checkNow">> {
+async function checkOnce(manual: boolean): Promise<Reply<"checkNow">> {
   const rules = await loadRules();
   const entries = await prEntries(rules);
 
@@ -708,7 +709,7 @@ async function checkOnce(): Promise<Reply<"checkNow">> {
     return fetched;
   }
 
-  return applyStates(rules, entries, fetched);
+  return applyStates(rules, entries, { ...fetched, manual });
 }
 
 // Re-checks the open tabs inside the serial chain, so a tab opened since the search is not

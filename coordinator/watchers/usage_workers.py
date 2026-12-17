@@ -25,10 +25,7 @@ class Worker:
     tokens: int | None
 
 
-def gemini_worker(home, session, folder, deadline):
-    store = home / ".gemini/antigravity-cli/conversations"
-    if not session and folder:
-        session = agy_conversation.resolve(folder, store, deadline=deadline)
+def _gemini_session_usage(store, session, deadline):
     if not session or time.monotonic() >= deadline:
         return None, None
     try:
@@ -133,6 +130,11 @@ def live_workers(home, codex_home, query, cancelled):
     )
     workers = []
     gemini = {}
+    claimed_gemini = {
+        session for _, provider, session in active if provider == "gemini" and session
+    }
+    seen_gemini_folders = set()
+    store = home / ".gemini/antigravity-cli/conversations"
     deadline = time.monotonic() + 2
     for row, provider, session in active:
         model, tokens = None, None
@@ -141,11 +143,20 @@ def live_workers(home, codex_home, query, cancelled):
         elif provider == "codex":
             model, tokens = codex.get(session, (None, None))
         elif provider == "gemini" and not cancelled() and time.monotonic() < deadline:
-            folder = row.get("foreground_cwd") or row.get("cwd")
-            key = session, folder
-            if key not in gemini:
-                gemini[key] = gemini_worker(home, session, folder, deadline)
-            model, tokens = gemini[key]
+            if session:
+                if session not in gemini:
+                    gemini[session] = _gemini_session_usage(store, session, deadline)
+                model, tokens = gemini[session]
+            else:
+                folder = row.get("foreground_cwd") or row.get("cwd")
+                if folder and folder not in seen_gemini_folders:
+                    seen_gemini_folders.add(folder)
+                    resolved = agy_conversation.resolve_latest(
+                        folder, store, deadline=deadline
+                    )
+                    if resolved and resolved not in claimed_gemini:
+                        claimed_gemini.add(resolved)
+                        model, tokens = _gemini_session_usage(store, resolved, deadline)
         workers.append(
             Worker(
                 provider,

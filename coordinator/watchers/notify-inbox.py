@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import alert_policy
+import discovery
 import watcher_runtime as runtime
 import watchers as w
 from feed_actions import (
@@ -34,7 +35,13 @@ from feed_attach import (
     read_record,
     will_read,
 )
-from peer_binding import binding, binding_data, owns_session, send_to_socket
+from peer_binding import (
+    binding,
+    binding_data,
+    owns_session,
+    parked_workspaces,
+    send_to_socket,
+)
 
 POLICY_KEY = "delivery"
 PR_MODES = ("audit", "pulls")
@@ -70,9 +77,14 @@ def stale_binding_alerts(args, cursor):
     except OSError:
         return [], False
     current, events = {}, []
+    parked = parked_workspaces(discovery.status_directory())
     for path in paths:
         match = re.fullmatch(r"architect-([A-Za-z0-9_-]+)\.json", path.name)
         if not match:
+            continue
+        if match[1] in parked:
+            if path.name in old:
+                current[path.name] = old[path.name]
             continue
         try:
             value = binding_data(path)
@@ -552,7 +564,7 @@ def snapshot_lines(mode, before):
         return [
             line
             for key, line in before.items()
-            if not key.startswith(w.WINDOW_WARN_PREFIX)
+            if key != w.RECYCLE_READINGS and not key.startswith(w.WINDOW_WARN_PREFIX)
         ]
     if mode == "hog":
         return list(before.values())
@@ -730,6 +742,7 @@ def history(base, cursor, modes, now, late=None):
                 seen = 0
         if mode in ("workers", "todo") and late is not None:
             prefixes = (
+                "ARCHITECT IDLE ",
                 "WORKER DONE ",
                 "WORKER QUESTION ",
                 "WORKER ANSWER ",
@@ -777,6 +790,7 @@ def history(base, cursor, modes, now, late=None):
                         for line in alert.get("events", [])
                         if not line.startswith(
                             (
+                                "ARCHITECT IDLE ",
                                 "WORKER DONE ",
                                 "WORKER QUESTION ",
                                 "WORKER ANSWER ",

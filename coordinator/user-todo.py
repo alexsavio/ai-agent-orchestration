@@ -23,6 +23,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "watchers"))
 import todo_answers  # noqa: E402
+from peer_binding import PARKED_WORKSPACE  # noqa: E402
+from status_file import unfenced_lines  # noqa: E402
 
 NOW = "## Waits on the user"
 PLACEHOLDERS = {"none", "none yet", "nothing", "nothing yet", "n/a", "-"}
@@ -46,7 +48,7 @@ def placeholder(text):
     return text.casefold().strip(" ()[]{}.,;:!") in PLACEHOLDERS
 
 
-def status_items(directory, read=None):
+def status_items(directory, read=None, parked=None):
     now, unreadable = [], []
     read = [] if read is None else read
     try:
@@ -58,19 +60,17 @@ def status_items(directory, read=None):
         return now, [str(directory)]
     for path in files:
         try:
-            lines = path.read_text().splitlines()
+            lines = list(unfenced_lines(path.read_text().splitlines()))
         except (OSError, ValueError):
             unreadable.append(str(path))
             continue
         read.append(path.name)
+        if any(PARKED_WORKSPACE.fullmatch(line) for line in lines):
+            if parked is not None:
+                parked.append(str(path))
+            continue
         section = None
-        fenced = False
         for line in lines:
-            if line.strip().startswith("```"):
-                fenced = not fenced
-                continue
-            if fenced:
-                continue
             heading = line.rstrip().casefold()
             if heading == NOW.casefold():
                 section = now
@@ -176,20 +176,28 @@ def merge(directory, output, state_path, now=None, links=None):
     state_path.parent.mkdir(parents=True, exist_ok=True)
     with state_path.with_suffix(state_path.suffix + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        read = []
-        current, unreadable = status_items(directory, read)
+        read, parked = [], []
+        current, unreadable = status_items(directory, read, parked)
         try:
             state = json.loads(state_path.read_text())
         except (OSError, ValueError):
             state = {"first_seen": {}, "items": {}}
         cached = state.setdefault("items", {})
         dismissed = set(state.get("dismissed", []))
+        parked_sources = {Path(path).name for path in parked}
         unreadable_sources = {Path(path).name for path in unreadable}
+        if str(directory) in unreadable:
+            parked_sources.update(state.get("parked_sources", []))
+        else:
+            parked_sources.update(
+                unreadable_sources.intersection(state.get("parked_sources", []))
+            )
+        retained_sources = parked_sources | unreadable_sources
         retained = (
             list(cached.values())
             if str(directory) in unreadable
             else [
-                item for item in cached.values() if item["source"] in unreadable_sources
+                item for item in cached.values() if item["source"] in retained_sources
             ]
         )
         current += [dict(item) for item in retained if not item.get("later")]
@@ -198,6 +206,9 @@ def merge(directory, output, state_path, now=None, links=None):
             seen.setdefault(item["id"], now)
             item["age"] = max(0, int(now - seen[item["id"]]))
         present = {item["id"] for item in current}
+        parked_ids = {
+            item["id"] for item in current if item["source"] in parked_sources
+        }
         dismissed.update(todo_answers.pending_item_ids(seen) & present)
         dismissed &= present
         closed_links = {
@@ -208,20 +219,18 @@ def merge(directory, output, state_path, now=None, links=None):
         reopened = {
             key
             for key, url in closed_links.items()
-            if links.get(url, {}).get("state") == "open"
+            if key not in parked_ids and links.get(url, {}).get("state") == "open"
         }
         dismissed -= reopened
         state["closed_links"] = {
             key: url for key, url in closed_links.items() if key not in reopened
         }
+        hidden = dismissed | parked_ids
+        visible = [item for item in current if item["id"] not in hidden]
         auto_closed = []
-        for item in current:
+        for item in visible:
             url = item_link(item["text"])
-            if (
-                item["id"] not in dismissed
-                and url
-                and links.get(url, {}).get("state") in RESOLVED
-            ):
+            if url and links.get(url, {}).get("state") in RESOLVED:
                 auto_closed.append(dict(item, url=url, resolution=links[url]["state"]))
         known = state.get("links", {})
         state["links"] = {
@@ -240,8 +249,8 @@ def merge(directory, output, state_path, now=None, links=None):
             for item in current
         }
         state["dismissed"] = sorted(dismissed)
+        state["parked_sources"] = sorted(parked_sources)
         atomic_write(state_path, json.dumps(state, sort_keys=True))
-        visible = [item for item in current if item["id"] not in dismissed]
         render(output, visible)
         closing = {item["id"] for item in auto_closed}
         return {

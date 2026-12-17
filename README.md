@@ -45,7 +45,7 @@ The first run copies [`config/orchestration.toml.example`](config/orchestration.
 | `[pr] author` (`ORCH_PR_AUTHOR`) | your GitHub login (`"@me"` works); the watchers find the repos from the open workspaces |
 | `[models] codex_worker`, `codex_smart` (`ORCH_CODEX_WORKER_MODEL`, `ORCH_CODEX_SMART_MODEL`) | a Codex model name; one is enough, it then serves both tiers. `/coordinate` and `/architect` stop while both are empty or a placeholder. No Codex? Answer `-` to both questions and the installer writes `[providers] enabled = ["claude"]` (plus `"pi"` / `"cursor"` / `"gemini"` when a model of that family is set) when the list is empty, or set it yourself; it then stops asking |
 | `[models] cursor_worker`, `cursor_smart` (`ORCH_CURSOR_WORKER_MODEL`, `ORCH_CURSOR_SMART_MODEL`) | optional Cursor CLI models (for example `grok-4.7-medium` / `grok-4.7-high`); one is enough. Empty means the cursor family is off. List ids with `cursor-agent --list-models` |
-| `[models] gemini_worker`, `gemini_smart` (`ORCH_GEMINI_WORKER_MODEL`, `ORCH_GEMINI_SMART_MODEL`) | optional Gemini models through the `agy` CLI (for example `gemini-4-neon-medium` / `gemini-4-neon-high`); one is enough. Empty means the gemini family is off. List ids with `agy models` |
+| `[models] gemini_worker`, `gemini_smart` (`ORCH_GEMINI_WORKER_MODEL`, `ORCH_GEMINI_SMART_MODEL`) | optional Gemini models through the `agy` CLI (for example `gemini-4-neon-medium` / `gemini-4-neon-high`); one is enough. Empty means the gemini family is off. List ids with `agy models`. Like Claude and Codex, agy runs only the shared [Bash guard](docs/bash-guard.md) |
 | `[herdr] bin`, `socket` (`ORCH_HERDR_BIN`, `ORCH_HERDR_SOCKET`) | Herdr's executable and socket; needed for the watcher services |
 
 Settings for one repo (big-repo guard, legacy scan and its rules, focus) go in that repo's `.orchestration.toml` (committed, shared), or `.orchestration.local.toml` for your own (keep it out of git). An exported `ORCH_*` variable beats both files. Restart Claude Code afterwards so it loads the hooks and skills. Every key: [`docs/settings.md`](docs/settings.md). Watcher services: [`docs/watchers.md`](docs/watchers.md).
@@ -58,7 +58,14 @@ To sync and link newly shared files without changing `settings.json`, starting s
 
 ### 🧭 Start the Coordinator
 
-There is one Coordinator per machine. In a Herdr pane of its own, start Claude Code and run:
+There is one Coordinator per machine. Start it in its own Herdr pane:
+
+```sh
+orch-pane-title "$HERDR_PANE_ID" Coordinator &&
+  CLAUDE_CODE_SESSION_NAME=Coordinator CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude --remote-control Coordinator
+```
+
+In Claude Code, run:
 
 ```text
 /coordinate
@@ -68,7 +75,17 @@ It lists the `Architect::<area>` sessions, introduces itself, tags its pane `rol
 
 ### 📐 Start an architect
 
-When `remote_control.architects` is on (the default), start with `claude --remote-control "Architect::<area>"`; otherwise start Claude normally. Name the session `Architect::<area>`, run `/architect`, and give it the initiative:
+In the architect's Herdr pane, substitute the area and start Claude Code:
+
+```sh
+title='Architect::<area>'
+orch-pane-title "$HERDR_PANE_ID" "$title" &&
+  CLAUDE_CODE_SESSION_NAME="$title" CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude --remote-control "$title"
+```
+
+Omit `--remote-control "$title"` when `remote_control.architects` is off. The startup commands set the name Herdr shows and preserve its blocked question indicator. `--name` and `/rename` add a divider that can hide the indicator.
+
+Run `/architect` and give it the initiative:
 
 ```text
 /architect Move the acme/webapp billing page to the new API
@@ -154,7 +171,7 @@ Open Herdr’s Agents panel to see worker activity grouped by architect. [Read m
 - [Workers](docs/workers.md). Follow agents in their own panes and worktrees as they report progress or hand off work.
 - [PR reviews](docs/pr-reviews.md). Find PRs waiting for your review, dispatch reviews, and check the evidence behind a PR.
 - [Finalize sweep](docs/sweep-script.md). Check a PR’s diff and description, validate findings, and record the reviewed head.
-- [Heavy slots](docs/heavy-slot.md). Share a cap on concurrent test runs, browsers, and builds.
+- [Heavy slots](docs/heavy-slot.md). Share a cap on concurrent test runs, browsers, and builds with automatic cleanup of dead slot records.
 - [Watchers](docs/watchers.md). Get updates when PRs change, workers need attention, or the machine is under pressure.
 - [Bash guard](docs/bash-guard.md). Block risky shell commands in agent sessions.
 - [Installer](docs/installer.md). Set up or update the skills, hooks, services, and Herdr integration.

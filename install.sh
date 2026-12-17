@@ -539,7 +539,7 @@ write_file() {
 
 write_agy_hooks() {
   local cmd
-  cmd="ORCH_CONFIG=$(printf '%q' "$(placeholder_value ORCH_CONFIG)") python3 ~/.claude/hooks/guard-bash-agy.py"
+  cmd="ORCH_CONFIG=$(printf '%q' "$(placeholder_value ORCH_CONFIG)") python3 -I -S ~/.claude/hooks/guard-bash-agy.py"
   write_file "$AGY_PLUGIN/hooks.json" "$(jq -n --arg cmd "$cmd" '{"ai-agent-orchestration-guard-bash": {PreToolUse: [{matcher: "run_command|manage_task", hooks: [{type: "command", command: $cmd, timeout: 10}]}]}}')" ""
 }
 
@@ -774,6 +774,15 @@ personal_config() {
   drop_removed_keys
   have=$(settings_cli keys "$CONFIG" 2>&1) || die "${have#ERROR: }"
   have=" $have "
+  case "$have" in
+    *" ORCH_STATUSLINE_BLOCKS "*) ;;
+    *)
+      local default_blocks
+      default_blocks=$(settings_cli default ORCH_STATUSLINE_BLOCKS) || die "cannot read default ORCH_STATUSLINE_BLOCKS"
+      write_config_key ORCH_STATUSLINE_BLOCKS "$default_blocks"
+      have="$have ORCH_STATUSLINE_BLOCKS "
+      ;;
+  esac
   load_config_cache
   local missing_project_keys=""
   for k in ORCH_PR_TABS_ORG ORCH_PR_TABS_DEFAULT_REPO ORCH_PR_TABS_OPEN_ALL; do
@@ -894,7 +903,7 @@ verify_guard() {
     *) die "$CLAUDE_DIR/hooks/guard-bash.py did not deny a forbidden command (exit $status: ${reason:-no reason}); Bash is unguarded" ;;
   esac
   reason=$(printf '%s' '{"toolCall":{"name":"run_command","args":{"CommandLine":"git commit -m \"Co-Authored-By: Claude\""}},"cwd":"/"}' |
-    python3 "$CLAUDE_DIR/hooks/guard-bash-agy.py" | jq -r 'select(.decision == "deny") | .reason' 2>/dev/null) || true
+    python3 -I -S "$CLAUDE_DIR/hooks/guard-bash-agy.py" | jq -r 'select(.decision == "deny") | .reason' 2>/dev/null) || true
   case "$reason" in
     "No AI attribution"*) say "verified" "$CLAUDE_DIR/hooks/guard-bash-agy.py denies a forbidden command" ;;
     *) die "$CLAUDE_DIR/hooks/guard-bash-agy.py did not deny a forbidden command (${reason:-no deny}); agy workers are unguarded" ;;
@@ -999,6 +1008,13 @@ render_services() {
         if [ -z "$(config_file_value ORCH_PR_AUTHOR)" ]; then
           label=$(basename "$t" .template)
           skip "${label%.*} watcher (set ORCH_PR_AUTHOR in $CONFIG)"
+          continue
+        fi
+        ;;
+      *coord-watcher-usage.*)
+        if [ "$(config_file_value ORCH_HERDR_USAGE_AUTO_REFRESH)" = 0 ]; then
+          label=$(basename "$t" .template)
+          skip "${label%.*} watcher (herdr.usage_auto_refresh is false)"
           continue
         fi
         ;;

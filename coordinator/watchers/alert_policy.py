@@ -299,6 +299,11 @@ def worker_facts(line):
             if idle.group(2)
             else [fact(key, line, clearable=True)]
         )
+    architect = re.fullmatch(r"ARCHITECT IDLE (\S+) .+ \d+m", line)
+    if architect:
+        return [
+            fact(f"workers:architect-idle:{architect.group(1)}", line, terminal=True)
+        ]
     match = re.match(r"WORKER (\S+) (RECOVERED )?(.+)$", line)
     if not match:
         return None

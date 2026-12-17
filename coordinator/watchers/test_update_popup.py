@@ -16,7 +16,7 @@ import time
 import unittest
 from collections import namedtuple
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_support import IsolatedTestCase
 
@@ -1433,6 +1433,249 @@ class UpdatePopupTest(IsolatedTestCase):
                 "models.pi_models → ollama/llama-4 (the CLI names this successor)",
             ],
         )
+
+
+class OutdatedCodeTest(IsolatedTestCase):
+    """The popup after the installed settings schema changed under it."""
+
+    NEW_KEY = "\n[statusline]\nkey_from_newer_code = true\n"
+    BROKEN = "Fix the settings file first."
+
+    setUp = UpdatePopupTest.setUp
+    git = UpdatePopupTest.git
+    commit = UpdatePopupTest.commit
+    make_app = UpdatePopupTest.make_app
+    keys = UpdatePopupTest.keys
+    frame = UpdatePopupTest.frame
+
+    def schema(self):
+        copy = self.root / "loaded_orch_settings.py"
+        copy.write_text("old schema\n")
+        patcher = patch.object(self.view.orch_settings, "__file__", str(copy))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return copy
+
+    def add_new_key(self):
+        with self.config.open("a") as stream:
+            stream.write(self.NEW_KEY)
+
+    def offer(self, install):
+        stub = self.origin / "install.sh"
+        stub.write_text("#!/bin/sh\n" + install)
+        self.git(self.origin, "add", "install.sh")
+        self.git(self.origin, "commit", "-q", "-m", "new setting")
+        self.git(self.clone, "fetch", "-q")
+
+    def run_update(self, app):
+        self.keys(app, "u")
+        app.updates.process.wait(60)
+        app.load()
+        app.render()
+        return " ".join(self.frame().split())
+
+    def install_new_schema(self, copy, code=0):
+        return (
+            f"echo new >'{copy}'\n"
+            f"printf '\\n[statusline]\\nkey_from_newer_code = true\\n' >>'{self.config}'\n"
+            f"echo '@step done link'\nexit {code}\n"
+        )
+
+    def test_own_update_that_adds_a_key_keeps_its_result(self):
+        copy = self.schema()
+        self.offer(self.install_new_schema(copy))
+        app = self.make_app()
+        frame = self.run_update(app)
+        self.assertNotIn(self.BROKEN, frame)
+        self.assertNotIn("unknown key", frame)
+        self.assertIn("done link", frame)
+        self.assertEqual(frame.count(update_check.UPDATED), 1)
+
+    def test_own_failed_update_keeps_its_reason(self):
+        copy = self.schema()
+        self.offer("echo 'ERROR: link broke'\n" + self.install_new_schema(copy, 1))
+        app = self.make_app()
+        frame = self.run_update(app)
+        self.assertNotIn(self.BROKEN, frame)
+        self.assertNotIn("unknown key", frame)
+        self.assertIn("Update failed: link broke", frame)
+        self.assertIn("done link", frame)
+        self.assertIn("The code on disk changed. Close and reopen this popup.", frame)
+        self.assertNotIn("Updated.", frame)
+
+    def test_outside_update_asks_to_reopen_and_offers_nothing(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        app = self.make_app()
+        self.assertTrue(app.offered())
+        self.keys(app, "r")
+        copy.write_text("new schema\n")
+        self.add_new_key()
+        app.load()
+        app.render()
+        frame = " ".join(self.frame().split())
+        self.assertIn(update_check.CODE_CHANGED, frame)
+        self.assertNotIn("Updated.", frame)
+        self.assertNotIn(self.BROKEN, frame)
+        self.assertNotIn("unknown key", frame)
+        self.assertNotIn("u update now", frame)
+        self.assertIsNone(app.picker)
+        head = self.git(self.clone, "rev-parse", "HEAD")
+        self.keys(app, "u")
+        self.assertFalse(app.updates.ran)
+        self.assertEqual(self.git(self.clone, "rev-parse", "HEAD"), head)
+        self.keys(app, "q")
+        self.assertNotIn(
+            "dismissed_sha",
+            update_popup.read_state(update_popup.state_path(self.env)),
+        )
+
+    def test_waiting_update_does_not_start_after_the_code_changed(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow_doctor(*_):
+            release.wait(30)
+            return {"models": [], "tools": []}
+
+        app = self.view.App(
+            self.env, io.StringIO(), lambda: self.size, doctor_fn=slow_doctor
+        )
+        self.addCleanup(app.close)
+        self.keys(app, "u")
+        self.assertTrue(app.pending_update)
+        copy.write_text("new schema\n")
+        release.set()
+        app.doctor_thread.join(30)
+        with patch.object(app.updates, "update") as update:
+            app.poll()
+        self.assertTrue(app.outdated)
+        update.assert_not_called()
+
+    def test_changed_code_starts_no_new_check(self):
+        copy = self.schema()
+        app = self.make_app()
+        copy.write_text("new schema\n")
+        app.load()
+        with patch.object(app.updates, "seed", return_value=False) as seed:
+            with patch.object(update_check, "inspect_clone", side_effect=OSError):
+                app.start_checks()
+        seed.assert_not_called()
+
+    @contextlib.contextmanager
+    def finished_check_after_code_change(self, detected=False):
+        """A fetch that ends after the code changed; yields the app, its Doctor and mark_shown."""
+        copy = self.schema()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        # Only the fetch waits; the local seed finds nothing.
+        def slow_inspect(*_, fetch, **__):
+            if fetch:
+                release.wait(30)
+            return {
+                "error": "",
+                "offer": fetch,
+                "count": 1,
+                "subjects": ["x"],
+                "update_sha": "abc",
+            }
+
+        doctor = Mock(return_value={"models": [], "tools": []})
+        self.out = io.StringIO()
+        with (
+            patch.object(update_check, "inspect_clone", slow_inspect),
+            patch.object(update_popup, "mark_shown") as shown,
+        ):
+            app = self.view.App(self.env, self.out, lambda: self.size, doctor_fn=doctor)
+            self.addCleanup(app.close)
+            copy.write_text("new schema\n")
+            if detected:
+                app.load()
+            release.set()
+            app.doctor_thread.join(30)
+            yield app, doctor, shown
+
+    def test_check_in_flight_starts_no_doctor_after_the_code_changed(self):
+        for detected in (True, False):
+            with self.subTest(detected=detected):
+                with self.finished_check_after_code_change(detected) as (_, doctor, _):
+                    pass
+                doctor.assert_not_called()
+
+    def stale_app(self, copy):
+        """An offered popup; the caller changes the code before the next refresh."""
+        copy.write_text("old schema\n")
+        app = self.make_app()
+        self.assertTrue(app.offered())
+        return app
+
+    def test_leaving_before_the_next_refresh_dismisses_nothing(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        for how in ("q", "\x1b", "click"):
+            with self.subTest(how=how):
+                app = self.stale_app(copy)
+                hit = next(h for h in app.hits if h[3] == "later")
+                copy.write_text("new schema\n")
+                with patch.object(update_popup, "dismiss") as dismiss:
+                    if how == "click":
+                        app.click(hit[1], hit[0])
+                    else:
+                        self.keys(app, how)
+                dismiss.assert_not_called()
+                self.assertTrue(app.closing)
+
+    def test_reminder_key_before_the_next_refresh_opens_no_picker(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        app = self.stale_app(copy)
+        copy.write_text("new schema\n")
+        self.keys(app, "r")
+        self.assertIsNone(app.picker)
+
+    def test_reminder_pick_before_the_next_refresh_schedules_nothing(self):
+        copy = self.schema()
+        self.offer("exit 0\n")
+        app = self.stale_app(copy)
+        self.keys(app, "r")
+        self.assertIsNotNone(app.picker)
+        copy.write_text("new schema\n")
+        with patch.object(update_popup, "schedule_remind") as schedule:
+            self.keys(app, next(iter(self.view.PICK_KEYS)))
+        schedule.assert_not_called()
+        self.assertFalse(app.closing)
+
+    def test_found_check_before_the_next_refresh_shows_no_offer(self):
+        with self.finished_check_after_code_change() as (app, _, shown):
+            app.poll()
+            shown.assert_not_called()
+            self.assertFalse(app.updates.offer)
+
+    def test_the_redraw_check_sees_the_outdated_state(self):
+        app = self.make_app()
+        before = app.state_snapshot()
+        app.outdated = not app.outdated
+        self.assertNotEqual(app.state_snapshot(), before)
+
+    def test_found_check_before_the_next_refresh_shows_the_reopen_line(self):
+        with self.finished_check_after_code_change() as (app, _, _):
+            app.tick()
+            frame = " ".join(self.frame().split())
+        self.assertTrue(app.outdated)
+        self.assertIn(update_check.CODE_CHANGED, frame)
+        self.assertNotIn(update_check.CHECKING, frame)
+
+    def test_broken_file_with_unchanged_code_still_shows_the_error(self):
+        self.schema()
+        self.add_new_key()
+        self.make_app()
+        frame = " ".join(self.frame().split())
+        self.assertIn(self.BROKEN, frame)
+        self.assertIn("unknown key", frame)
+        self.assertNotIn(update_check.UPDATED, frame)
 
 
 if __name__ == "__main__":

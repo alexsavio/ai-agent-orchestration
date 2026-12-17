@@ -78,9 +78,8 @@ setup_fixture() {
   ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/ao-install-bats.XXXXXX") || return
   FIXTURE_TMP=$TMP
-  HOME="$TMP/home"
-  export HOME XDG_CONFIG_HOME="$HOME/.config"
-  unset CODEX_HOME
+  use_home "$TMP/home"
+  unset CODEX_HOME AO_TEST_SUITES
   BIN="$TMP/bin"
   SRC="$TMP/source"
   ORIGIN="$TMP/origin.git"
@@ -121,6 +120,7 @@ case "$1 ${2:-}" in
     [ ! -f "$HERDR_USAGE_PLUGIN" ] || printf -- '- combinaut.usage (AI usage) enabled [local:%s]\n' "$(cat "$HERDR_USAGE_PLUGIN")"
     [ ! -f "$HERDR_UPDATE_PLUGIN" ] || printf -- '- combinaut.update (Update popup) enabled [local:%s]\n' "$(cat "$HERDR_UPDATE_PLUGIN")"
     [ ! -f "$HERDR_QUOTA_PLUGIN" ] || printf -- '- combinaut.quota (Quota alert) enabled [local:%s]\n' "$(cat "$HERDR_QUOTA_PLUGIN")"
+    [ ! -f "$HERDR_AGENTS_PLUGIN" ] || printf -- '- combinaut.agents (Agent order) enabled [local:%s]\n' "$(cat "$HERDR_AGENTS_PLUGIN")"
     [ ! -f "$HERDR_PLUGIN" ] || printf -- '- hhdebb.herdr-radar (Radar) enabled [local:%s%s]\n' "$(cat "$HERDR_PLUGIN")" "${HERDR_PLUGIN_DIAGNOSTIC:-}"
     exit 0
     ;;
@@ -131,10 +131,11 @@ case "$1 ${2:-}" in
     [ "$3" != combinaut.usage ] || rm -f "$HERDR_USAGE_PLUGIN"
     [ "$3" != combinaut.update ] || rm -f "$HERDR_UPDATE_PLUGIN"
     [ "$3" != combinaut.quota ] || rm -f "$HERDR_QUOTA_PLUGIN"
+    [ "$3" != combinaut.agents ] || rm -f "$HERDR_AGENTS_PLUGIN"
     ;;
   'plugin link')
     case "$3" in *"/${HERDR_LINK_FAIL:-none}") echo "link failed: $3" >&2; exit 1 ;; esac
-    case "$3" in */todo-plugin) printf '%s' "$3" >"$HERDR_TODO_PLUGIN" ;; */settings-plugin) printf '%s' "$3" >"$HERDR_SETTINGS_PLUGIN" ;; */usage-plugin) printf '%s' "$3" >"$HERDR_USAGE_PLUGIN" ;; */update-plugin) printf '%s' "$3" >"$HERDR_UPDATE_PLUGIN" ;; */quota-plugin) printf '%s' "$3" >"$HERDR_QUOTA_PLUGIN" ;; *) printf '%s' "$3" >"$HERDR_PLUGIN" ;; esac
+    case "$3" in */todo-plugin) printf '%s' "$3" >"$HERDR_TODO_PLUGIN" ;; */settings-plugin) printf '%s' "$3" >"$HERDR_SETTINGS_PLUGIN" ;; */usage-plugin) printf '%s' "$3" >"$HERDR_USAGE_PLUGIN" ;; */update-plugin) printf '%s' "$3" >"$HERDR_UPDATE_PLUGIN" ;; */agents-plugin) printf '%s' "$3" >"$HERDR_AGENTS_PLUGIN" ;; */quota-plugin) printf '%s' "$3" >"$HERDR_QUOTA_PLUGIN" ;; *) printf '%s' "$3" >"$HERDR_PLUGIN" ;; esac
     ;;
   'plugin action')
     case "$*" in
@@ -287,6 +288,7 @@ EOF
   export INSTALL_SOURCE="$SRC" ORCH_REPO_URL="file://$ORIGIN"
   export HERDR_CALLS="$TMP/herdr.calls" HERDR_PLUGIN="$TMP/herdr.plugin" HERDR_TODO_PLUGIN="$TMP/herdr.todo-plugin" HERDR_SETTINGS_PLUGIN="$TMP/herdr.settings-plugin" HERDR_UPDATE_PLUGIN="$TMP/herdr.update-plugin"
   export HERDR_QUOTA_PLUGIN="$TMP/herdr.quota-plugin"
+  export HERDR_AGENTS_PLUGIN="$TMP/herdr.agents-plugin"
   export HERDR_USAGE_PLUGIN="$TMP/herdr.usage-plugin"
   # shellcheck disable=SC2016 # Expansions belong to the downloaded script.
   export ONE_LINER='s=$(curl -fsSL https://raw.githubusercontent.com/combinaut/ai-agent-orchestration/main/install.sh) && bash -c "${s:?empty download}" _ "$@"'
@@ -321,8 +323,14 @@ install_fails() {
   [ "$status" -ne 0 ]
 }
 
+# preserve_mise_state_dir: keeps host mise shims trusted when HOME moves.
+preserve_mise_state_dir() {
+  export MISE_STATE_DIR="${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}"
+}
+
 # use_home <dir>: a fresh HOME for the rest of the test.
 use_home() {
+  preserve_mise_state_dir
   mkdir -p "$1"
   HOME=$1
   export HOME XDG_CONFIG_HOME="$1/.config"

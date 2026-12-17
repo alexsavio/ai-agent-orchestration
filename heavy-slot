@@ -86,10 +86,11 @@ LOCK_HELD=0
 case $SLOT_MAX in ''|*[!0-9]*|0) printf 'heavy-slot: ORCH_HEAVY_SLOTS_MAX must be a positive integer\n' >&2; exit 64 ;; esac
 case $KILL_GRACE in ''|*[!0-9]*) printf 'heavy-slot: ORCH_HEAVY_SLOTS_KILL_GRACE must be a non-negative integer\n' >&2; exit 64 ;; esac
 case $LONG_RUN in ''|*[!0-9]*) printf 'heavy-slot: ORCH_HEAVY_SLOTS_LONG_RUN must be a non-negative integer\n' >&2; exit 64 ;; esac
+KILL_GRACE=$((10#$KILL_GRACE))
 LONG_RUN=$((10#$LONG_RUN))
 
 usage() {
-  printf 'usage: heavy-slot {count|list|stop <name>|take <architect>-<job> [--wait-max seconds] [--note text] -- <command> [args...]}\n       take exits 73 when the slot directory is not writable' >&2
+  printf 'usage: heavy-slot {count|list|prune|stop <name>|take <architect>-<job> [--wait-max seconds] [--note text] -- <command> [args...]}\n       take exits 73 when the slot directory is not writable' >&2
   exit 64
 }
 
@@ -178,22 +179,28 @@ stop_watch() {
   WATCH_PID=''
 }
 
-# signal_live <kill target...>: kill -0 succeeds or fails with EPERM (a sandbox or another user).
+# Only ESRCH establishes that a process or group is gone.
 signal_live() {
   local err
   err=$(LC_ALL=C kill -0 "$@" 2>&1) && return 0
-  case $err in *"not permitted"*) return 0 ;; esac
-  return 1
+  case $err in *"No such process"*) return 1 ;; esac
+  return 0
 }
 
-is_pid_live() {
+valid_process_id() {
   case ${1:-} in ''|*[!0-9]*|0|0[0-9]*) return 1 ;; esac
-  signal_live "$1"
+  [ "${#1}" -le 10 ] && [ "$1" -le 2147483647 ]
 }
 
-is_group_live() {
-  case ${1:-} in ''|*[!0-9]*|0|0[0-9]*) return 1 ;; esac
-  signal_live -- "-$1"
+is_pid_live() { valid_process_id "${1:-}" && signal_live "$1"; }
+is_group_live() { valid_process_id "${1:-}" && signal_live -- "-$1"; }
+
+slot_is_live() {
+  is_pid_live "$1" || is_group_live "${2:-$1}"
+}
+
+slot_ids_valid() {
+  valid_process_id "$1" && valid_process_id "${2:-$1}"
 }
 
 file_mtime() {
@@ -211,16 +218,41 @@ file_age() {
   printf '%s' "$((now - mtime))"
 }
 
-live_count() {
-  local file pid pgid count
-  count=0
-  [ -d "$SLOT_DIR" ] || { printf '0\n'; return; }
+read_slot() {
+  local record
+  { IFS= read -r -d '' record && return 1; :; } 2>/dev/null <"$1" || return 1
+  read -r "$2" "$3" <<< "${record//[[:space:]]/ }"
+}
+
+# The slot lock covers the liveness check, deletion and publication.
+scan_slots() {
+  local file pid pgid name
+  SLOT_COUNT=0
   for file in "$SLOT_DIR"/*; do
     [ -f "$file" ] || continue
-    read -r pid pgid <"$file" || true
-    if [ -n "$pgid" ]; then is_group_live "$pgid"; else is_pid_live "$pid"; fi && count=$((count + 1))
+    read_slot "$file" pid pgid || continue
+    if slot_is_live "$pid" "$pgid"; then
+      SLOT_COUNT=$((SLOT_COUNT + 1))
+    elif [ ! -L "$file" ] && slot_ids_valid "$pid" "$pgid"; then
+      name=${file##*/}
+      rm -f "$NOTES_DIR/$name" "$IDS_DIR/$name" && rm -f "$file" || return 73
+    fi
   done
-  printf '%s\n' "$count"
+  return 0
+}
+
+count_or_prune() {
+  SLOT_COUNT=0
+  if [ -d "$SLOT_DIR" ]; then
+    trap '[ "$LOCK_HELD" -eq 0 ] || release_lock' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    take_lock "$(( $(date +%s) + LOCK_MAX_AGE ))" || return "$?"
+    scan_slots || return "$?"
+    release_lock
+  fi
+  if [ "$1" = count ]; then printf '%s\n' "$SLOT_COUNT"; fi
 }
 
 list_slots() {
@@ -228,10 +260,10 @@ list_slots() {
   [ -d "$SLOT_DIR" ] || return 0
   for file in "$SLOT_DIR"/*; do
     [ -f "$file" ] || continue
-    read -r pid pgid <"$file" || true
+    read_slot "$file" pid pgid || continue
     age=$(file_age "$file")
     state=live
-    if [ -n "$pgid" ]; then is_group_live "$pgid"; else is_pid_live "$pid"; fi || state=stale
+    slot_is_live "$pid" "$pgid" || state=stale
     note=$(cat "$NOTES_DIR/${file##*/}" 2>/dev/null || true)
     printf '%s pid=%s age=%ss note=%s %s\n' "${file##*/}" "${pid:-invalid}" "$age" "${note:--}" "$state"
   done
@@ -267,9 +299,10 @@ clear_lock() {
 }
 
 take_lock() {
-  local deadline=${1:-} holder started reclaim_status
+  local deadline=${1:-} job_pid=${2:-} holder started reclaim_status
   mkdir -p "$SLOT_DIR" 2>/dev/null || { cannot_write_slot_dir; return $?; }
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    if [ -n "$job_pid" ] && ! is_pid_live "$job_pid"; then return 1; fi
     if ! test -d "$LOCK_DIR"; then
       probe_slot_dir
     else
@@ -388,13 +421,22 @@ read_identity() {
 }
 
 record_identity() {
-  local start='' rest=''
+  local start='' rest='' held='' saved=0
   read_identity "$2"
   read -r start rest <<<"$IDENTITY"
   if [ -n "$start" ]; then
-    mkdir -p "$IDS_DIR" 2>/dev/null && printf '%s %s\n' "$2" "$start" >"$IDS_DIR/$1" 2>/dev/null && return 0
+    CLEANUP_MODE=1
+    if take_lock "$(( $(date +%s) + KILL_GRACE + LOCK_MAX_AGE ))" "$2"; then
+      read -r held rest 2>/dev/null <"$SLOT_DIR/$1" || true
+      if [ "$held" = "$2" ] && mkdir -p "$IDS_DIR" 2>/dev/null &&
+        printf '%s %s\n' "$2" "$start" >"$IDS_DIR/$1" 2>/dev/null; then
+        saved=1
+      fi
+      release_lock
+    fi
+    CLEANUP_MODE=0
   fi
-  is_pid_live "$2" || return 0
+  [ "$saved" -eq 0 ] && is_pid_live "$2" || return 0
   printf 'heavy-slot: no start time recorded for pid %s; heavy-slot stop will refuse slot %s\n' "$2" "$1" >&2
 }
 
@@ -461,7 +503,7 @@ stop_slot() {
 }
 
 take_slot() {
-  local name=$1 max=$2 existing_pid='' existing_group='' count status deadline now remaining pause waited=0
+  local name=$1 max=$2 existing_pid existing_group status deadline now remaining pause waited=0
   shift 2
   probe_slot_dir
   orch_python >/dev/null 2>&1 || true
@@ -473,16 +515,23 @@ take_slot() {
       printf 'NEED SLOT: %s waited %ss for one of %s heavy slots\n' "$name" "$WAIT_MAX" "$SLOT_MAX" >&2
       exit 75
     fi
-    read -r existing_pid existing_group 2>/dev/null <"$SLOT_FILE" || true
-    if { [ -n "${existing_group:-}" ] && is_group_live "$existing_group"; } || is_pid_live "$existing_pid"; then
-      release_lock
-      printf 'heavy-slot: slot %s is already live (pid %s)\n' "$name" "$existing_pid" >&2
-      exit 65
+    scan_slots || { status=$?; release_lock; exit "$status"; }
+    if [ -e "$SLOT_FILE" ] || [ -L "$SLOT_FILE" ]; then
+      existing_pid='' existing_group=''
+      [ ! -f "$SLOT_FILE" ] || read_slot "$SLOT_FILE" existing_pid existing_group || true
+      if slot_is_live "$existing_pid" "$existing_group"; then
+        release_lock
+        printf 'heavy-slot: slot %s is already live (pid %s)\n' "$name" "$existing_pid" >&2
+        exit 65
+      elif [ -L "$SLOT_FILE" ] && { [ ! -e "$SLOT_FILE" ] || slot_ids_valid "$existing_pid" "$existing_group"; }; then
+        rm -f "$SLOT_FILE" || { release_lock; die "cannot replace $SLOT_FILE"; }
+      else
+        release_lock
+        printf 'heavy-slot: slot %s already exists\n' "$name" >&2
+        exit 65
+      fi
     fi
-    { [ -e "$SLOT_FILE" ] || [ -L "$SLOT_FILE" ]; } && ! rm -f "$SLOT_FILE" && { release_lock; die "cannot replace $SLOT_FILE"; }
-    count=$(live_count)
-    if [ "$count" -lt "$SLOT_MAX" ]; then
-      : >"$SLOT_FILE" || { release_lock; die "cannot create $SLOT_FILE"; }
+    if [ "$SLOT_COUNT" -lt "$SLOT_MAX" ]; then
       trap cleanup EXIT
       trap 'forward_signal INT 130' INT
       trap 'forward_signal TERM 143' TERM
@@ -519,7 +568,7 @@ take_slot() {
     release_lock
     if [ "$waited" -eq 0 ]; then
       waited=1
-      emit_event WAIT "$$" "slots=$count/$SLOT_MAX"
+      emit_event WAIT "$$" "slots=$SLOT_COUNT/$SLOT_MAX"
     fi
     now=$(date +%s)
     if [ "$now" -ge "$deadline" ]; then
@@ -535,9 +584,9 @@ take_slot() {
 
 [ "$#" -gt 0 ] || usage
 case $1 in
-  count)
+  count|prune)
     [ "$#" -eq 1 ] || usage
-    live_count
+    count_or_prune "$1"
     ;;
   list)
     [ "$#" -eq 1 ] || usage

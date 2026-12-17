@@ -670,8 +670,8 @@ body {
   position: absolute;
   inset: 44px 12px auto auto !important;
   box-sizing: border-box;
-  width: 208px;
-  min-width: 208px;
+  width: 232px;
+  min-width: 232px;
   margin: 0;
   padding: 4px;
   border: 1px solid var(--line);
@@ -703,6 +703,14 @@ body {
   font-size: 13px;
   line-height: 20px;
   text-decoration: none;
+}
+
+.menu-item-shortcut {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .action-menu-overlay .p-menu-item:not(.p-disabled) > .p-menu-item-content:hover,

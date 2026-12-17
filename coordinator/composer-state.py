@@ -21,6 +21,7 @@ ESCAPE = re.compile(
 BROAD_COLOR = {"38", "48", "58"}
 PROMPT = "❯"
 BASH_PROMPT = "!"
+NAMED_RULE = re.compile(r"─+\s+\S(?:.*\S)?\s+─+")
 
 
 def dim_after(params, dim):
@@ -61,8 +62,13 @@ def parse_lines(screen):
 
 
 def is_rule(plain):
-    """Composer borders start at column 0; typed continuation lines are indented."""
-    return plain.startswith("───")
+    """Composer borders start at column 0 and may embed a session name; continuation lines are indented."""
+    line = plain.rstrip()
+    if not line or line[0].isspace() or is_prompt(line):
+        return False
+    if line.startswith("───") or line.endswith("───"):
+        return True
+    return bool(NAMED_RULE.fullmatch(line))
 
 
 def is_prompt(plain):
@@ -73,12 +79,17 @@ def typed_text(screen):
     """The composer's input with dim text removed, or None without a composer."""
     lines = parse_lines(screen)
     rules = [i for i, (plain, _) in enumerate(lines) if is_rule(plain)]
-    if not rules:
+    top_index = next(
+        (
+            index
+            for index in range(len(rules) - 2, -1, -1)
+            if is_prompt(lines[rules[index] + 1][0])
+        ),
+        None,
+    )
+    if top_index is None:
         return None
-    bottom = rules[-1]
-    top = next((i for i in reversed(rules[:-1]) if is_prompt(lines[i + 1][0])), None)
-    if top is None:
-        return None
+    top, bottom = rules[top_index], rules[top_index + 1]
     body = [undimmed for _, undimmed in lines[top + 1 : bottom]]
     body[0] = body[0].removeprefix(PROMPT)
     return "\n".join(part.strip() for part in body).strip()

@@ -645,6 +645,7 @@ export interface ActionMenuItem {
   icon: string;
   busy: boolean;
   separated?: boolean;
+  shortcut?: "KeyM" | "KeyD" | "KeyO";
   run: () => void;
 }
 

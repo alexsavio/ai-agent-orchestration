@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Translate agy PreToolUse commands and task input to and from the shared Bash guard."""
+"""Delegate agy shell commands to the shared Bash guard."""
 
 import datetime
 import json
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 GUARD = Path(__file__).resolve().with_name("guard-bash.py")
 GUARD_TIMEOUT = 8  # The installed agy hook has a 10-second deadline.
@@ -26,10 +27,35 @@ def log_failure(error):
         pass
 
 
+def string_arg(value):
+    if not isinstance(value, str):
+        raise ValueError("invalid string argument")
+    stripped = value.strip()
+    if stripped.startswith('"') and stripped.endswith('"'):
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            pass
+    return value
+
+
+def path_arg(value):
+    path = string_arg(value)
+    stripped = path.strip()
+    if (
+        not stripped
+        or path != stripped
+        or (stripped.startswith("'") and stripped.endswith("'"))
+        or any(char in path for char in '"\0\r\n')
+        or urlsplit(path).scheme
+    ):
+        raise ValueError("invalid path argument")
+    return path
+
+
 def working_directory(data, requested):
     if requested is not None:
-        if not isinstance(requested, str) or not requested.strip():
-            raise ValueError("invalid command Cwd")
+        requested = path_arg(requested)
         if Path(requested).is_absolute():
             return requested
 
@@ -39,8 +65,7 @@ def working_directory(data, requested):
         if not isinstance(workspaces, list):
             raise ValueError("invalid workspacePaths")
         cwd = workspaces[0] if workspaces else None
-    if not isinstance(cwd, str) or not cwd.strip():
-        raise ValueError("missing or invalid working directory")
+    cwd = path_arg(cwd)
     return str(Path(cwd) / requested) if requested is not None else cwd
 
 
@@ -54,8 +79,8 @@ def bash_input(data):
         command = args["CommandLine"]
         requested_cwd = args.get("Cwd")
     elif tool == "manage_task":
-        action = args["Action"]
-        if not isinstance(action, str) or not action.strip():
+        action = string_arg(args["Action"])
+        if not action.strip() or '"' in action:
             raise ValueError("invalid task action")
         if action != "send_input":
             return None
@@ -64,8 +89,7 @@ def bash_input(data):
     else:
         return None
 
-    if not isinstance(command, str):
-        raise ValueError("invalid command text")
+    command = string_arg(command)
     cwd = working_directory(data, requested_cwd)
     return {"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}
 
@@ -111,12 +135,13 @@ def agy_decision(result):
 def main():
     failure_reason = EVENT_ERROR
     try:
-        payload = bash_input(json.load(sys.stdin))
+        data = json.load(sys.stdin)
+        payload = bash_input(data)
         if payload is None:
             return
         failure_reason = GUARD_ERROR
         result = subprocess.run(
-            [sys.executable, str(GUARD), "--strict-errors"],
+            [sys.executable, "-I", "-S", str(GUARD), "--strict-errors"],
             input=json.dumps(payload),
             capture_output=True,
             text=True,
