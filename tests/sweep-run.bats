@@ -1906,7 +1906,13 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
   review APPROVE
   [ "$status" -eq 0 ]
   [ "$output" = "REVIEW APPROVE https://github.com/acme/app/pull/7#pullrequestreview-1" ]
-  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok\n\nSent by Codex", []), r' "$TMP/review.json" "$HEAD_SHA"
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok\n\nSent by Codex\n\n*(Generated using Codex)*", []), r' "$TMP/review.json" "$HEAD_SHA"
+}
+
+@test "post-review keeps one Codex attribution trailer at the end" {
+  review COMMENT '{"body": "ok\n\n*(Generated using Codex)*\n", "comments": []}'
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["body"] == "ok\n\nSent by Codex\n\n*(Generated using Codex)*", r' "$TMP/review.json"
 }
 
 @test "post-review posts REQUEST_CHANGES and COMMENT without a sweep" {

@@ -1391,7 +1391,13 @@ def post_review(args):
         kind = None
     if kind in ("claude", "codex", "agy"):
         family = "Gemini" if kind == "agy" else kind.capitalize()
-        review["body"] = f"{review['body'].rstrip()}\n\nSent by {family}"
+        body = review["body"].rstrip()
+        if kind == "codex":
+            trailer = TRAILERS["codex"]
+            body = body.removesuffix(trailer).rstrip()
+            review["body"] = f"{body}\n\nSent by {family}\n\n{trailer}"
+        else:
+            review["body"] = f"{body}\n\nSent by {family}"
     status, stdout, stderr = submit_review(repo, number, review)
     if status and identity and confirmed_self_approval(stdout, stderr):
         review["event"] = "COMMENT"
