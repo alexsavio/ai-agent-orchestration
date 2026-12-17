@@ -248,7 +248,7 @@ env_install() {
   install_popups
 }
 
-# popup_select <todo|settings|usage|update|quota>: sets the popup the functions below work on.
+# popup_select <todo|settings|usage|update|quota|agents>: sets the popup the functions below work on.
 popup_select() {
   case "$1" in
     todo)
@@ -266,6 +266,10 @@ popup_select() {
     update)
       POPUP_NAME="update" POPUP_ID="combinaut.update" POPUP_DIR=update-plugin POPUP_KEY=""
       POPUP_DESCRIPTION="orchestrator updates" POPUP_SETTING=ORCH_HERDR_UPDATE_POPUP
+      ;;
+    agents)
+      POPUP_NAME="agent order" POPUP_ID="combinaut.agents" POPUP_DIR=agents-plugin POPUP_KEY=""
+      POPUP_DESCRIPTION="agent order" POPUP_SETTING=""
       ;;
     quota)
       POPUP_NAME="quota alert" POPUP_ID="combinaut.quota" POPUP_DIR=quota-plugin POPUP_KEY=""
@@ -388,7 +392,8 @@ popup_config_sync() {
 # Herdr reloads after each change to its config. Runs outside any condition, so errexit stays on.
 install_popup() {
   local enabled plugin source
-  enabled=$(config_value "$POPUP_SETTING")
+  enabled=1
+  if [ -n "$POPUP_SETTING" ]; then enabled=$(config_value "$POPUP_SETTING"); fi
   [ "$enabled" = 0 ] || enabled=1
   plugin="$ORCH_REPO/env/herdr/$POPUP_DIR"
   source=$("$HERDR_EXE" plugin list | sed -n "s/^- $POPUP_ID .*\[\(.*\)\]\$/\1/p")
@@ -417,6 +422,11 @@ install_popups() {
     popup_select "$name"
     install_popup
   done
+  case "$(herdr_version)" in
+    0.9|0.9.[0-4]) return 0 ;;
+  esac
+  popup_select agents
+  install_popup
 }
 
 herdr_config_file() { printf '%s/herdr/config.toml' "${XDG_CONFIG_HOME:-$HOME/.config}"; }

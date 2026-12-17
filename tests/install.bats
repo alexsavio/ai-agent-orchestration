@@ -1032,6 +1032,18 @@ EOF
   not_contains "$(cat "$HERDR_CALLS")" 'plugin link'
 }
 
+@test "agent ordering links once after a Herdr upgrade to the plugin minimum" {
+  fresh_install
+  install_ok --env herdr
+  [ ! -f "$HERDR_AGENTS_PLUGIN" ]
+  export HERDR_VERSION=0.9.5
+  install_ok --env herdr
+  [ "$(cat "$HERDR_AGENTS_PLUGIN")" = "$(cd "$CLONE" && pwd -P)/env/herdr/agents-plugin" ]
+  : >"$HERDR_CALLS"
+  install_ok --env herdr
+  not_contains "$(cat "$HERDR_CALLS")" 'plugin link'
+}
+
 @test "current Herdr does not download an installer" {
   fresh_install
   install_ok --env herdr

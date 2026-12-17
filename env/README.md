@@ -58,6 +58,14 @@ An env without the file, or `install.env = "none"`, has no open work: the watche
 
 To move either pin, change `env/herdr/radar.pin` (a full commit SHA from `combinaut/herdr-radar`) or `env/herdr/node.pin` (an exact Node version) in a PR.
 
+### Fixed agent order
+
+Herdr 0.9.5 and newer get the `combinaut.agents` plugin. If Radar's active or recent view is on, run `herdr plugin action invoke hhdebb.herdr-radar.view-native` once to turn it off. Leave Radar's view off while using fixed order.
+
+Run `herdr plugin action invoke combinaut.agents.open`. Select an architect with ↑/↓ and move it with k/j. Enter saves the order and Esc cancels. Bind `combinaut.agents.up` and `combinaut.agents.down` as Herdr `plugin_action` commands to move the focused architect or a worker's group.
+
+The first save or move activates fixed order for this session. It also changes Space numbers. The Coordinator comes first, then architects with their workers, then unrelated Spaces. New architects join the end of the architect list. Herdr's grouped/priority switch is unavailable while the view is active. Order is stored by workspace ID in `~/.claude/agent-order-<socket hash>.json`. Disable the plugin to release the view.
+
 ## PR tab ownership
 
 The native host calls `coordinator/watchers/discovery.branch_owners`, using the same `open_work` adapter contract, workspace/pane snapshot and GitHub-origin parser as repository discovery. No separate PR-tabs adapter is required. It resolves architect labels and checked-out branches, omitting conflicting owners for one repository/branch. The host bounds the whole scan to five seconds.
