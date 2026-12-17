@@ -52,13 +52,11 @@ The architect confirms `tokens.owner` with `herdr workspace get <worker-id>` bef
 
 Workspace names stay true: `PR <n> · <job>` once a PR exists, `#<issue> · <job> (no PR yet)` before. A finished worker is closed once its report is read, it has no open work and `composer-state.py` finds nothing typed in its composer (a dim prompt suggestion is not typed). A reviewer's pane is closed with `close-pane.sh` (a workspace closes with its last pane), then its workspace with `herdr workspace close <id>` if it is still there, and its detached worktree removed (`git worktree remove <path> --force`), once its findings are dispatched. An author pane lives as long as its PR is open, because it owns the review cycle. Panes are closed with [`close-pane.sh`](../coordinator/watchers/close-pane.sh), which marks the close as on purpose so the workers watcher does not report the pane as disappeared.
 
-### Radar
+### Sidebar
 
-Radar adds agent states and workspace groups to Herdr’s Agents panel. It uses the worker workspace’s `owner` tag to group workers under their architect. The `role` tag puts the Coordinator or architect first in its group.
+On Herdr 0.9.5 and newer, the agent order plugin adds state marks and workspace groups to Herdr’s Agents panel. It uses the worker workspace’s `owner` tag to group workers under their architect. The `role` tag puts the Coordinator or architect first in its group.
 
-![Herdr Radar Agents panel with demo sessions](assets/radar.png)
-
-The Herdr adapter installs Radar. Its checkout location is set by `ORCH_RADAR_PATH`. See the [Herdr adapter](../env/README.md) and the [Radar guide](https://github.com/combinaut/herdr-radar).
+![Agents grouped by architect in the Herdr sidebar](assets/agents.png)
 
 ## 💬 Messaging
 
@@ -127,7 +125,7 @@ sequenceDiagram
 - The architect first edits `initiative_<initiative>.md`, the initiative's big-picture page in its memory (what we build and why, architecture, what is live where, current stage, settled user decisions with dates, links). It is edited, never overwritten, and gets a dated line in the same step as every user decision or stage change and at every recycle. The Coordinator runs `coordinator/watchers/initiative-check.py` on the handoff and refuses it when the page or the handoff was not written since the architect's session started or the handoff's "Big picture changes since last handoff" line is missing, empty or still the unchanged template placeholder.
 - The handoff is overwritten, never appended, and stays under about 12,000 characters. Architect template: big picture changes since last handoff (what changed in `initiative_<initiative>.md`, or none), open PRs (full GitHub URL, head SHA, state, what each waits on), workers (pane id, worktree, model), standing decisions (`decision · decided by (user + date + short quote, or architect) · why · how to re-check`), link to append-only `decisions_<initiative>.md` in the same memory folder for long reasons (written in the same step as each decision: decision, who, why, evidence, date), rules that bit us (one line per rule linking its feedback memory file or doc), open user questions, Coordinator session name. When active decisions or rule links would push the handoff past ~12,000 characters, move the overflow into `decisions_<initiative>.md` (or a rules index) behind one compact link.
 - After `orch-settings` and `bind-self.py`, the successor reads in order (never the old transcript): `initiative_<initiative>.md`, the handoff, every file linked under "Rules that bit us" before its first action (including any linked rules index), the linked `decisions_<initiative>.md` (including any overflow active decisions), and `~/.claude/coordinator/notes.md`. User decisions stand as given; any decision made by an architect, predecessor, or worker is a claim that the successor re-checks read-only before building on it, noting the result.
-- The successor keeps the session name, Herdr agent name, tab name, and `owner` and `role` tags, so `ListAgents`, Radar and the user see one continuous session.
+- The successor keeps the session name, Herdr agent name, tab name, and `owner` and `role` tags, so `ListAgents`, the sidebar and the user see one continuous session.
 - One architect recycles at a time, and never one that holds a heavy slot.
 - The Coordinator recycles the same way with `handoff_coordinator.md`. Its successor stops inherited Monitors, arms the feed Monitor, re-runs `bind-self.py`, and closes the ancestor.
 - With `recycle.park_idle = true` an architect with no open PR, running worker or watcher writes its handoff, runs `initiative-check.py` on it, sends `PARKED <path>` and exits after the Coordinator's ack; the Coordinator restarts it from that accepted handoff when work arrives.

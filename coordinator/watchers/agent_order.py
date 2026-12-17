@@ -5,9 +5,10 @@ import hashlib
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
-import popup_terminal
+import sidebar_colors
 import todo_popup
 from question_remind import atomic_write
 
@@ -57,11 +58,21 @@ def pane_roles(panes):
 
 class Groups:
     def __init__(self, snapshot, saved):
+        self.snapshot = snapshot
         spaces = snapshot["workspaces"]
         self.ids = [w["workspace_id"] for w in spaces]
         self.labels = {
             w["workspace_id"]: w.get("label") or w["workspace_id"] for w in spaces
         }
+        self.options = saved.get("options", {})
+        self.worktrees = {}
+        primary = {}
+        for space in spaces:
+            tree = space.get("worktree")
+            if tree:
+                target = self.worktrees if tree["is_linked_worktree"] else primary
+                target[space["workspace_id"]] = tree["repo_key"]
+        roots = {repo: key for key, repo in primary.items()}
         roles = pane_roles(snapshot["panes"])
         self.owners = {}
         self.pinned = []
@@ -83,12 +94,59 @@ class Groups:
                 self.owners[key] = owner
             elif key in previous:
                 architects.add(key)
+            elif self.worktrees.get(key) in roots:
+                self.owners[key] = roots[self.worktrees[key]]
         self.order = [
             key for key in dict.fromkeys([*previous, *self.ids]) if key in architects
         ]
+        self.colors = {
+            key: value
+            for key, value in saved.get("colors", {}).items()
+            if key in architects and value in sidebar_colors.SWATCHES
+        }
+        self.chosen = self.colors.keys() & saved.get("chosen_colors", self.colors)
+        sidebar_colors.assign_colors(self.order, self.colors, self.pinned)
+        self.reset_edits()
+
+    def reset_edits(self):
+        self.initial_order = self.order.copy()
+        self.initial_options = self.options.copy()
+        self.initial_colors = self.colors.copy()
+        self.color_edits = {}
+
+    def choose_colors(self, edits):
+        self.color_edits.update({k: v for k, v in edits.items() if k in self.colors})
+        selected = set(self.color_edits.values())
+        self.colors = {
+            key: value
+            for key, value in self.initial_colors.items()
+            if key in self.chosen or value not in selected
+        }
+        self.colors.update(self.color_edits)
+        self.chosen.update(self.color_edits)
+        sidebar_colors.assign_colors(self.order, self.colors, self.pinned)
+
+    def merge(self, edited):
+        for key, value in edited.options.items():
+            if value != edited.initial_options.get(key):
+                self.options[key] = value
+        if edited.order != edited.initial_order:
+            self.order = [key for key in edited.order if key in self.order] + [
+                key for key in self.order if key not in edited.order
+            ]
+        if edited.color_edits:
+            self.choose_colors(edited.color_edits)
+        self.reset_edits()
 
     def state(self):
-        return dict(order=self.order, pinned=self.pinned, owners=self.owners)
+        return dict(
+            order=self.order,
+            pinned=self.pinned,
+            owners=self.owners,
+            options=self.options,
+            colors=self.colors,
+            chosen_colors=sorted(self.chosen),
+        )
 
     def spaces(self):
         groups = {key: [key] for key in self.pinned + self.order}
@@ -103,16 +161,20 @@ class Groups:
         return move(self.order, self.owners.get(key) or key, step)
 
 
+def read_state(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+
+
 def load(path):
-    saved = json.loads(path.read_text()) if path.exists() else {}
-    return Groups(call("session.snapshot")["snapshot"], saved)
+    return Groups(call("session.snapshot")["snapshot"], read_state(path))
 
 
 def apply(step=0, edited=None):
     path = order_path()
     automatic = not step and edited is None
-    if automatic and not path.exists():
-        return
     with path.with_suffix(".lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if automatic else 0))
@@ -120,14 +182,13 @@ def apply(step=0, edited=None):
             return
         groups = load(path)
         if edited is not None:
-            groups.order = [key for key in edited if key in groups.order] + [
-                key for key in groups.order if key not in edited
-            ]
+            groups.merge(edited)
         if step and not groups.shift(step):
             return
         call("agent.view.set", **VIEW)
         try:
             save(groups, path)
+            return groups
         except (OSError, RuntimeError, ValueError):
             if not path.exists():
                 call("agent.view.clear", source=VIEW["source"])
@@ -143,73 +204,21 @@ def save(groups, path):
         atomic_write(path, text)
 
 
+_recovery = None
+
+
 def watch_pass():
-    if os.environ.get("HERDR_SOCKET_PATH"):
-        apply()
+    global _recovery
+    if not os.environ.get("HERDR_SOCKET_PATH") or (_recovery and _recovery.is_alive()):
+        return
+    import sidebar
 
-
-class Editor:
-    def __init__(self, out):
-        self.out = out
-        self.groups = load(order_path())
-        self.order = self.groups.order
-        self.index = 0
-        self.closing = False
-        self.buf = ""
-        self.status = "↑/↓ select   k/j move   Enter save   Esc cancel"
-
-    def tick(self):
-        width, height = os.get_terminal_size()
-        count = max(1, height - 2)
-        first = max(0, self.index - count + 1)
-        lines = ["Architects"]
-        for i in range(first, min(first + count, len(self.order))):
-            label = self.groups.labels[self.order[i]]
-            safe = "".join(c for c in label if c.isprintable())
-            lines.append(f"{'>' if i == self.index else ' '} {i + 1}. {safe}")
-        if not self.order:
-            lines.append("No architects detected")
-        lines.append(self.status)
-        self.out.write(
-            "\033[H\033[2J"
-            + "\r\n".join(popup_terminal.fit(line, width - 1) for line in lines)
-        )
-        self.out.flush()
-
-    def lone_escape(self):
-        if self.buf == "\x1b":
-            self.closing = True
-
-    def feed(self, text):
-        keys, self.buf = popup_terminal.split_input(self.buf + text)
-        for key in keys:
-            if key in ("q", *popup_terminal.ESCAPES):
-                self.closing = True
-                return
-            if key in ("\r", "\n"):
-                try:
-                    apply(edited=self.order)
-                    self.closing = True
-                except (OSError, RuntimeError, ValueError):
-                    self.status = "Could not apply order. Enter retries."
-                return
-            if key in ("k", "j", "\x1b[A", "\x1b[B") and self.order:
-                step = -1 if key in ("k", "\x1b[A") else 1
-                if key in ("k", "j"):
-                    move(self.order, self.order[self.index], step)
-                self.index = max(0, min(len(self.order) - 1, self.index + step))
-
-
-def main(action):
-    todo_popup.configure(
-        __file__, PLUGIN, "ORCH_AGENT_ORDER_TOKEN", "agent-order", "agent order"
-    )
-    if action == "open":
-        return todo_popup.open_popup(keep_existing=True)
-    if action == "--popup":
-        return popup_terminal.serve(Editor, True, lambda *_: sys.exit())
-    apply(step={"up": -1, "down": 1, "apply": 0}[action])
+    _recovery = threading.Thread(target=sidebar.recover, daemon=True)
+    try:
+        _recovery.start()
+    except RuntimeError:
+        _recovery = None
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    apply(step={"up": -1, "down": 1, "apply": 0}[sys.argv[1]])

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SessionStart hook: says when the ai-agent-orchestration clone is behind origin or Radar is behind its pin.
+# SessionStart hook: says when the ai-agent-orchestration clone is behind origin.
 # Never pulls. Network and repository failures are silent; the remote check gives up after 3 seconds.
 # An invalid explicitly selected configuration is reported as an error.
 set -u
@@ -44,24 +44,14 @@ if [ -n "$branch" ] && [ -n "$remote" ] && [ -n "$merge" ] && tmp=$(mktemp 2>/de
   rm -f "$tmp"
 fi
 
-pin_file="$repo/env/herdr/radar.pin"
 err=$(mktemp 2>/dev/null) || exit 0
 # shellcheck source=coordinator/watchers/coord-lib.sh
-if ! radar=$(. "$repo/coordinator/watchers/coord-lib.sh" && orch_load_config 2>"$err" && printf '%s' "${ORCH_RADAR_PATH:-}"); then
+if ! (. "$repo/coordinator/watchers/coord-lib.sh" && orch_load_config 2>"$err"); then
   sed 's/^ERROR: /orch-update-check: /' "$err" >&2
   rm -f "$err"
   exit 1
 fi
 rm -f "$err"
-case "$radar" in \~/*) radar="$HOME/${radar#\~/}" ;; esac
-[ -n "$radar" ] || radar="$HOME/.claude/herdr-radar"
-if [ -f "$pin_file" ] && git -C "$radar" rev-parse --git-dir >/dev/null 2>&1; then
-  pin=$(tr -d '[:space:]' <"$pin_file")
-  head=$(git -C "$radar" rev-parse HEAD 2>/dev/null)
-  if [ "$head" != "$pin" ] && ! git -C "$radar" merge-base --is-ancestor "$pin" HEAD 2>/dev/null; then
-    behind=1
-  fi
-fi
 
 [ -n "$behind" ] || exit 0
 msg="ai-agent-orchestration setup out of date, run install.sh ($repo/install.sh)"

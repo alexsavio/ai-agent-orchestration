@@ -1,9 +1,6 @@
 # shellcheck shell=bash
-# Installs Herdr, mise Node, and the pinned combinaut Radar plugin.
+# Installs Herdr and its orchestration plugins.
 # Sourced by install.sh; see env/README.md for the contract.
-
-RADAR_ID="hhdebb.herdr-radar"
-RADAR_URL="https://github.com/combinaut/herdr-radar.git"
 
 # version_at_least <version> <major> <minor>
 version_at_least() {
@@ -23,13 +20,12 @@ install_official_script() (
 )
 
 install_herdr() { HERDR_INSTALL_DIR="$HOME/.local/bin" install_official_script https://herdr.dev/install.sh; }
-install_mise() { MISE_INSTALL_PATH="$HOME/.local/bin/mise" install_official_script https://mise.run; }
 
 herdr_version() { "$HERDR_EXE" --version 2>/dev/null | sed -n 's/^herdr \([0-9][0-9.]*\).*/\1/p'; }
 
 env_check() {
   command -v curl >/dev/null 2>&1 || die "curl not found. Fix: $(platform_dependency_fix curl)"
-  command -v python3 >/dev/null 2>&1 || die "python3 not found. Fix: $(platform_dependency_fix python3)"
+  command -v python3 >/dev/null 2>&1 || die "python3 not found. The sidebar needs Python 3.11 or newer. Fix: $(platform_dependency_fix python3)"
 }
 
 runtime_path_hint() {
@@ -37,20 +33,13 @@ runtime_path_hint() {
     "$HOME/.local/bin":*) ;;
     *)
       # shellcheck disable=SC2016
-      say "PATH setup" 'Add export PATH="$HOME/.local/bin:$PATH" to your shell startup file (e.g. '"$(platform_shell_profile)"'); then open a new shell for herdr and mise commands.'
+      say "PATH setup" 'Add export PATH="$HOME/.local/bin:$PATH" to your shell startup file (e.g. '"$(platform_shell_profile)"'); then open a new shell for herdr commands.'
       ;;
   esac
 }
 
-radar_origin_matches() {
-  case "${1%/}" in
-    https://github.com/combinaut/herdr-radar|https://github.com/combinaut/herdr-radar.git|git@github.com:combinaut/herdr-radar|git@github.com:combinaut/herdr-radar.git|ssh://git@github.com/combinaut/herdr-radar|ssh://git@github.com/combinaut/herdr-radar.git) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 install_runtime() {
-  local version="" node_version caller_path=$PATH status=installed existing managed
+  local version="" caller_path=$PATH status=installed existing managed
   existing=$(type -P herdr 2>/dev/null || true)
   [ -z "$existing" ] || existing="$(cd "$(dirname "$existing")" && pwd -P)/${existing##*/}"
   managed="$(cd "$HOME/.local/bin" 2>/dev/null && pwd -P || printf '%s' "$HOME/.local/bin")/herdr"
@@ -59,7 +48,7 @@ install_runtime() {
   if [ -n "$existing" ] && [ "$existing" != "$managed" ]; then
     HERDR_EXE=$existing
     version=$(herdr_version)
-    version_at_least "$version" 0 9 || die "Herdr at $existing reports ${version:-no readable version}; this setup needs 0.9 or newer. Fix: upgrade it the way you installed it, then run install.sh again"
+    version_at_least "$version" 0 9 || die "Herdr at $existing reports ${version:-no readable version}; this setup needs 0.9 or newer. The sidebar needs Herdr 0.9.5 or newer. Run $(printf '%q update && bash %q --env herdr' "$existing" "$ORCH_REPO/install.sh")"
     say "herdr" "already installed ($version, $existing)"
   else
     HERDR_EXE="$HOME/.local/bin/herdr"
@@ -76,176 +65,73 @@ install_runtime() {
       say "herdr" "already installed ($version)"
     fi
   fi
-  if ! command -v mise >/dev/null 2>&1; then
-    install_mise
-  fi
-  if [ "$HERDR_EXE" = "$HOME/.local/bin/herdr" ] || [ "$(command -v mise)" = "$HOME/.local/bin/mise" ]; then
+
+  if [ "$HERDR_EXE" = "$HOME/.local/bin/herdr" ]; then
     runtime_path_hint "$caller_path"
   fi
-  node_version=$(tr -d '[:space:]' <"$ENV_DIR/node.pin")
-  (cd "$ENV_DIR" && mise install "node@$node_version")
-  RADAR_NODE=$(cd "$ENV_DIR" && mise which node --tool "node@$node_version")
-  [ -x "$RADAR_NODE" ] || die "mise did not provide Node $node_version"
-  [ "$("$RADAR_NODE" --version)" = "v$node_version" ] || die "mise Node version does not match $ENV_DIR/node.pin"
 }
 
-prune_runtime_links() {
-  local entry
-  for entry in "$RADAR_PLUGIN"/* "$RADAR_PLUGIN"/.[!.]* "$RADAR_PLUGIN"/..?*; do
-    if [ -L "$entry" ] && [ ! -e "$entry" ]; then
-      rm "$entry"
-      moved=1
-      say "removed stale" "$entry"
-    fi
-  done
-}
-
-prepare_runtime_directory() {
-  local backup
-  RADAR_PLUGIN="$CLAUDE_DIR/herdr-radar-runtime"
-  if [ -L "$RADAR_PLUGIN" ]; then
-    backup=$(backup_name "$RADAR_PLUGIN")
-    mv "$RADAR_PLUGIN" "$backup"
-    moved=1
-    say "backed up" "$RADAR_PLUGIN -> $backup"
+herdr_online() {
+  local reply
+  if reply=$("$HERDR_EXE" workspace list 2>&1); then
+    return 0
   fi
-  mkdir -p "$RADAR_PLUGIN"
-  RADAR_PLUGIN=$(cd "$RADAR_PLUGIN" && pwd -P)
+  case "$reply" in
+    *server_not_running*) return 1 ;;
+    *) die "cannot check Herdr server: $reply" ;;
+  esac
 }
 
-replace_runtime_manifest() {
-  python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"
-}
-
-prepare_plugin() {
-  local path=$1 entry tmp
-  prepare_runtime_directory
-  prune_runtime_links
-  for entry in "$path"/*; do
-    [ "${entry##*/}" = herdr-plugin.toml ] && continue
-    if [ "$(readlink "$RADAR_PLUGIN/${entry##*/}" 2>/dev/null || true)" != "$entry" ]; then moved=1; fi
-    link_entry "$entry" "$RADAR_PLUGIN/${entry##*/}"
+run_plugin_action() {
+  local plugin=$1 action=$2 log status attempt
+  log=$("$HERDR_EXE" plugin action invoke "$plugin.$action" | jq -er '.result.log.log_id') || die "cannot start $plugin.$action"
+  for ((attempt=0; attempt<60; attempt++)); do
+    status=$("$HERDR_EXE" plugin log list --plugin "$plugin" | jq -r --arg id "$log" '
+      .result.logs[] | select(.log_id == $id) |
+      if .status == "failed" and ((.stderr // "") | test("No module named .tomllib|python3: (not found|command not found)"))
+      then "missing-python" else .status end')
+    case "$status" in
+      succeeded) return ;;
+      running|"") sleep 0.2 ;;
+      missing-python) die "$(sidebar_python_fix)" ;;
+      *) break ;;
+    esac
   done
-  tmp=$(mktemp "$RADAR_PLUGIN/.herdr-plugin.XXXXXX")
-  if ! python3 "$ENV_DIR/pin-runtime.py" "$path/herdr-plugin.toml" "$RADAR_NODE" >"$tmp"; then
-    rm -f "$tmp"
-    die "cannot pin the Radar runtime manifest"
-  fi
-  if [ -L "$RADAR_PLUGIN/herdr-plugin.toml" ] || ! cmp -s "$tmp" "$RADAR_PLUGIN/herdr-plugin.toml"; then
-    if ! replace_runtime_manifest "$tmp" "$RADAR_PLUGIN/herdr-plugin.toml"; then
-      rm -f "$tmp"
-      die "cannot replace the Radar runtime manifest"
+  die "check $HERDR_EXE plugin log list --plugin $plugin for $action"
+}
+
+offer_radar_removal() {
+  local runtime="$CLAUDE_DIR/herdr-radar-runtime" source action exe ANSWER=no
+  source=$("$HERDR_EXE" plugin list --json | jq -r '
+    .result.plugins[] | select(.plugin_id == "hhdebb.herdr-radar") |
+    if .source.kind == "local" then "local:" + .plugin_root else .source.kind end')
+  case "$source" in
+    local:*) action="unlink" ;;
+    github) action=uninstall ;;
+    *) return 0 ;;
+  esac
+  if [ ! -d "$runtime" ] || [ -L "$runtime" ] || [ "$source" != "local:$(cd "$runtime" && pwd -P)" ]; then
+    if interactive && [ -z "${CI:-}" ] && [ "${ORCH_INSTALL_PROGRESS:-0}" != 1 ]; then
+      ask "Our sidebar replaces Herdr Radar. Remove Radar now?" no
     fi
-    moved=1
-  else
-    rm -f "$tmp"
+    case "$ANSWER" in
+      [yY]|[yY][eE][sS]) ;;
+      *)
+        printf -v exe '%q' "$HERDR_EXE"
+        say "kept" "Herdr Radar. To remove it later, run $exe plugin action invoke hhdebb.herdr-radar.unconfigure and after it succeeds run $exe plugin $action hhdebb.herdr-radar"
+        return 0 ;;
+    esac
   fi
-}
-
-# radar_daemon <checkout>: pid of the daemon answering this Herdr session's control endpoint, empty when none does.
-# Radar's endpoint path follows the plugin variables; a caller inside another plugin (the settings popup) carries that plugin's.
-radar_daemon() {
-  env -u HERDR_PLUGIN_ID -u HERDR_PLUGIN_STATE_DIR "$RADAR_NODE" -e 'require(process.argv[1] + "/lib/control").request({ cmd: "ping" }).then((r) => { if (r && r.ok && r.pid) console.log(r.pid); })' "$1" 2>/dev/null || true
-}
-
-# radar_daemon_wait <stop|start> <checkout> <pid before>: succeeds once this session's daemon is not the pid before (stop) or is a running pid other than it (start).
-radar_daemon_wait() {
-  local mode=$1 tries=${ORCH_RADAR_WAIT_TRIES:-40} now
-  while :; do
-    now=$(radar_daemon "$2")
-    if [ "$mode" = stop ]; then
-      [ "$now" != "$3" ] && return 0
-    else
-      [ -n "$now" ] && [ "$now" != "$3" ] && return 0
-    fi
-    tries=$((tries - 1))
-    [ "$tries" -gt 0 ] || return 1
-    sleep "${ORCH_RADAR_WAIT_SLEEP:-0.5}"
-  done
-}
-
-radar_start() {
-  local status=0
-  herdr_config_snapshot
-  platform_run_detached "$HERDR_EXE" plugin action invoke "$RADAR_ID.state-start" >/dev/null || status=$?
-  herdr_config_check
-  [ "$status" = 0 ] || die "Radar state-start failed (status $status); run install.sh again"
+  run_plugin_action hhdebb.herdr-radar unconfigure
+  "$HERDR_EXE" plugin "$action" hhdebb.herdr-radar >/dev/null
+  run_plugin_action combinaut.agents configure
 }
 
 env_install() {
-  local pin path url head moved=0 source origin known=""
-  pin=$(tr -d '[:space:]' <"$ENV_DIR/radar.pin")
-  path=$(config_value ORCH_RADAR_PATH)
-  if [ -z "$path" ]; then
-    path="$CLAUDE_DIR/herdr-radar"
-    say "note" "ORCH_RADAR_PATH is empty; using $path (set it in $CONFIG)"
-  fi
-  url=$RADAR_URL
-  local may_keep=1
-
-  if [ ! -e "$path" ]; then
-    mkdir -p "$(dirname "$path")"
-    git clone -q "$url" "$path"
-    say "cloned" "$path"
-    may_keep=0
-  else
-    [ -e "$path/.git" ] || die "$path exists but is not a git clone. Move it away or set ORCH_RADAR_PATH."
-    refuse_local_changes "$path" "the Herdr Radar checkout"
-    origin=$(git -C "$path" remote get-url origin 2>/dev/null || true)
-    if ! radar_origin_matches "$origin"; then
-      may_keep=0
-      # origin names the fork only after its fetch succeeds.
-      git -C "$path" fetch -q "$url" '+refs/heads/*:refs/remotes/origin/*'
-      git -C "$path" remote set-url origin "$url"
-      say "replaced" "Radar origin $origin -> $url"
-    fi
-  fi
-  path=$(cd "$path" && pwd -P)
-
-  head=$(git -C "$path" rev-parse HEAD)
-  if [ "$head" = "$pin" ]; then
-    say "radar" "already at pin ${pin:0:7} ($path)"
-  else
-    # Ancestry is only known with full history.
-    [ "$(git -C "$path" rev-parse --is-shallow-repository)" != true ] || git -C "$path" fetch -q --unshallow origin '+refs/heads/*:refs/remotes/origin/*'
-    git -C "$path" cat-file -e "$pin^{commit}" 2>/dev/null || git -C "$path" fetch -q origin
-    git -C "$path" cat-file -e "$pin^{commit}" 2>/dev/null || die "pinned commit $pin not found in $path (origin $(git -C "$path" remote get-url origin 2>/dev/null)). Fix: git -C $path remote set-url origin $RADAR_URL"
-    if [ "$may_keep" = 1 ] && git -C "$path" merge-base --is-ancestor "$pin" "$head"; then
-      say "radar" "kept ${head:0:7}, which contains pin ${pin:0:7} ($path)"
-    else
-      git -C "$path" checkout -q --detach "$pin"
-      say "checked out" "$path at pin ${pin:0:7} (was ${head:0:7})"
-      moved=1
-    fi
-  fi
-
   install_runtime
-  prepare_plugin "$path"
-  source=$("$HERDR_EXE" plugin list | sed -n "s/^- $RADAR_ID .*\[\(.*\)\]\$/\1/p")
-  source=$(printf '%s' "$source" | sed 's/; [0-9][0-9]* warning(s)$//')
-  if [ "$source" != "local:$RADAR_PLUGIN" ]; then
-    if [ -n "$source" ]; then
-      "$HERDR_EXE" plugin uninstall "$RADAR_ID" >/dev/null
-      say "replaced" "Herdr plugin $RADAR_ID from $source with combinaut/herdr-radar"
-    fi
-    "$HERDR_EXE" plugin link "$RADAR_PLUGIN" >/dev/null
-    moved=1
-    say "linked" "Herdr plugin $RADAR_ID -> $RADAR_PLUGIN"
-  else
-    say "already linked" "Herdr plugin $RADAR_ID -> $RADAR_PLUGIN"
-  fi
-  if [ "$moved" = 1 ]; then
-    known=$(radar_daemon "$path")
-    "$HERDR_EXE" plugin action invoke "$RADAR_ID.state-stop" >/dev/null
-    [ -z "$known" ] || radar_daemon_wait stop "$path" "$known" || say "note" "the Radar daemon did not exit after state-stop; starting anyway"
-  fi
-  radar_start
-  if ! radar_daemon_wait start "$path" "$known"; then
-    radar_start
-    radar_daemon_wait start "$path" "$known" || die "no new Radar daemon answered this Herdr session after two state-start runs; run install.sh again, or see: $HERDR_EXE plugin log list --plugin $RADAR_ID"
-  fi
-  say "running" "Radar daemon (mise Node $RADAR_NODE)"
+  popup_config_check
   install_popups
+  install_sidebar
 }
 
 # popup_select <todo|settings|usage|update|quota|agents>: sets the popup the functions below work on.
@@ -417,49 +303,49 @@ install_popup() {
 
 install_popups() {
   local name
-  popup_config_check
   for name in todo settings usage update quota; do
     popup_select "$name"
     install_popup
   done
-  case "$(herdr_version)" in
-    0.9|0.9.[0-4]) return 0 ;;
+}
+
+# shellcheck disable=SC2016 # The user’s shell expands HOME and PATH.
+sidebar_python_fix() {
+  local setup
+  if [ "${INSTALL_PYTHON##*/}" = python3 ]; then
+    printf -v setup 'export PATH=%q:"$PATH"' "$(dirname "$INSTALL_PYTHON")"
+  else
+    printf -v setup '%q -m venv --without-pip "$HOME/.local/share/herdr-python" && export PATH="$HOME/.local/share/herdr-python/bin:$PATH"' "$INSTALL_PYTHON"
+  fi
+  printf 'The sidebar needs Python 3.11 or newer as python3. Restart Herdr with %s && %q and run bash %q --env herdr in another terminal with the same PATH.' "$setup" "$HERDR_EXE" "$ORCH_REPO/install.sh"
+}
+
+install_sidebar() {
+  local version ready=1 online=1 retry exe
+  printf -v retry 'bash %q --env herdr' "$ORCH_REPO/install.sh"
+  printf -v exe '%q' "$HERDR_EXE"
+  version=$(herdr_version)
+  case "$version" in
+    0.9|0.9.[0-4])
+      say "note" "The sidebar needs Herdr 0.9.5 or newer (found $version). Run $exe update && $retry"
+      ready=0 ;;
   esac
+  if ! python3 -c 'import sys, tomllib; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+    say "note" "$(sidebar_python_fix)"
+    ready=0
+  fi
+  if ! herdr_online; then
+    say "note" "The Herdr server is not running. Start it with $exe and run $retry in another terminal. Radar cleanup runs on the next install with the sidebar running."
+    online=0
+  fi
+  [ "$ready" = 1 ] || return 0
   popup_select agents
   install_popup
+  python3 "$ENV_DIR/install-icons.py"
+  say "note" "If you see vendor names instead of logos, restart your terminal and Herdr to load Herdr Sidebar Icons."
+  [ "$online" = 1 ] || return 0
+  run_plugin_action combinaut.agents start
+  offer_radar_removal
 }
 
 herdr_config_file() { printf '%s/herdr/config.toml' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
-
-# herdr_config_foreign <file>: the file without Radar's complete managed blocks; an unmatched opening marker stays.
-herdr_config_foreign() {
-  awk '
-    /^# >>> herdr-radar .* block$/ { printf "%s", held; held = $0 "\n"; open = 1; next }
-    open { held = held $0 "\n"; if ($0 ~ /^# <<< herdr-radar .* block$/) { held = ""; open = 0 } next }
-    { print }
-    END { printf "%s", held }
-  ' "$1"
-}
-
-herdr_config_snapshot() {
-  local herdr_config
-  herdr_config=$(herdr_config_file)
-  HERDR_CONFIG_COPY=""
-  [ -f "$herdr_config" ] || return 0
-  HERDR_CONFIG_COPY=$(mktemp)
-  cp -p "$herdr_config" "$HERDR_CONFIG_COPY"
-}
-
-herdr_config_check() {
-  local herdr_config backup
-  herdr_config=$(herdr_config_file)
-  [ -n "$HERDR_CONFIG_COPY" ] || return 0
-  if [ -f "$herdr_config" ] && [ "$(herdr_config_foreign "$herdr_config"; echo .)" = "$(herdr_config_foreign "$HERDR_CONFIG_COPY"; echo .)" ]; then
-    rm -f "$HERDR_CONFIG_COPY"
-    say "kept" "$herdr_config (your blocks unchanged)"
-    return 0
-  fi
-  backup=$(backup_name "$herdr_config")
-  mv "$HERDR_CONFIG_COPY" "$backup"
-  say "WARNING" "$herdr_config changed outside Radar's blocks; your previous file is $backup"
-}
