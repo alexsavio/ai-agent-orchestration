@@ -2397,13 +2397,13 @@ PYTEST
   python3 - "$TMP/comments.json" "$ROOT/lib" <<'PY'
 import json, sys
 sys.path.insert(0, sys.argv[2])
-import sweep_record
+import sweep_record, sweep_run
 
 pages = json.load(open(sys.argv[1]))
 r = sweep_record.comment_record(pages[0][0]["body"])
 r["runtime"] = "agy"
-pages[0][0]["body"] = (
-    f"{sweep_record.MARKER}\n<!-- orch-sweep-record\n{json.dumps(r)}\n-->\n"
+pages[0][0]["body"] = "\n".join(
+    [sweep_record.MARKER, *sweep_run.record_block(r, 1, False), ""]
 )
 json.dump(pages, open(sys.argv[1], "w"))
 PY

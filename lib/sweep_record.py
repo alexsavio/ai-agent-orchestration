@@ -547,7 +547,7 @@ def agy_user_request(text):
     if not text.startswith("<USER_REQUEST>"):
         return text
     opening, _, rest = text.partition("\n")
-    body, close, tail = rest.rpartition("\n</USER_REQUEST>")
+    body, close, tail = rest.partition("\n</USER_REQUEST>")
     if opening == "<USER_REQUEST>" and close and agy_trailing_metadata(tail):
         return body
     return ""
@@ -810,7 +810,7 @@ def transcript_problem(
             families = {
                 "claude": "Claude subagent transcript",
                 "codex": "Codex subagent transcript",
-                "agy": "agy conversation",
+                "agy": "agy brain transcript",
             }[record["runtime"]]
         return f"{path}: {kind} {agent_id} is no supported {families} of session {session}; Pi and Cursor validators are unsupported"
     committed = git("show", "-s", "--format=%ct", swept)

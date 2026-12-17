@@ -25,9 +25,9 @@ setup() {
 
 teardown() {
   rm -rf "$TMP"
-  if [ -n "${AGY_PATH_ESCAPE:-}" ]; then
-    rm -rf "$AGY_PATH_ESCAPE"
-    unset AGY_PATH_ESCAPE
+  if [ -n "${AGY_ESCAPE_MADE:-}" ]; then
+    rm -rf "$AGY_ESCAPE_MADE"
+    unset AGY_ESCAPE_MADE
   fi
 }
 
@@ -503,7 +503,7 @@ agy_manual_check() {
   check
 }
 
-# agy_script_fixture <runtime>: writes a valid orch-sweep script record and its agy brain transcripts.
+# agy_script_fixture <runtime>: writes an orch-sweep script record and its agy brain transcripts.
 agy_script_fixture() {
   local runtime=$1
   python3 - "$REC" "$AGY_HOME" "$HEAD_SHA" "$ZERO_SHA" "$SESSION" "$runtime" <<'PY'
@@ -703,7 +703,7 @@ PY
   mkdir -p "$AGY_HOME"
   HOME="$fake_home" check
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"is no supported agy conversation of session"* ]]
+  [[ "$stderr" == *"is no supported agy brain transcript of session"* ]]
 }
 
 @test "a symlinked agy transcript is rejected" {
@@ -986,7 +986,7 @@ PY
   # CODEX_PATH rejects '.' and empty segments, so a dotted TMPDIR never reaches the guard.
   if ! python3 -c 'import re,sys; raise SystemExit(0 if re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", sys.argv[1]) else 1)' "$out"; then
     out=$(mktemp -d /tmp/sweep-record-bats-XXXXXX)
-    AGY_PATH_ESCAPE="$out"
+    AGY_ESCAPE_MADE="$out"
   fi
   python3 -c 'import re,sys; raise SystemExit(0 if re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", sys.argv[1]) else 1)' "$out"
   mkdir -p "$out/.system_generated/logs"
@@ -1154,6 +1154,38 @@ session: $SESSION
 forged trailing text"
   [ "$status" -eq 1 ]
   [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "a manual agy brain transcript rejects a repeated closing tag" {
+  local brief="finalize-sweep validator $HEAD_SHA"$'\n'"session: $SESSION"
+  agy_manual_check "<USER_REQUEST>
+unrelated question
+</USER_REQUEST>
+$brief
+</USER_REQUEST>"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "a manual agy brain transcript rejects a repeated closing tag before metadata" {
+  local brief="finalize-sweep validator $HEAD_SHA"$'\n'"session: $SESSION"
+  agy_manual_check "<USER_REQUEST>
+unrelated question
+</USER_REQUEST>
+$brief
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+Local time placeholder.
+</ADDITIONAL_METADATA>"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "ERROR: $REC: validator 55555555-5555-5555-5555-555555555555 brief must include finalize-sweep validator and name $HEAD_SHA and the line session: $SESSION" ]
+}
+
+@test "teardown keeps a directory an inherited AGY_PATH_ESCAPE names" {
+  local keep="$TMP/inherited"
+  mkdir -p "$keep" "$TMP/scratch"
+  (TMP="$TMP/scratch" AGY_PATH_ESCAPE="$keep" teardown)
+  [ -d "$keep" ]
 }
 
 @test "a manual agy brain transcript rejects a wrapper without its newline" {
