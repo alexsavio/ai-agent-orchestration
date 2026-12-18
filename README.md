@@ -15,12 +15,11 @@
 [![Validate](https://github.com/combinaut/ai-agent-orchestration/actions/workflows/validate.yml/badge.svg)](https://github.com/combinaut/ai-agent-orchestration/actions/workflows/validate.yml)
 ![AI Tooling](https://img.shields.io/badge/AI-Tooling-blueviolet)
 ![Claude Code · Codex](https://img.shields.io/badge/Claude_Code_·_Codex-orange)
-[![Herdr · Radar](https://img.shields.io/badge/Herdr_·_Radar-teal)](https://github.com/combinaut/herdr-radar)
 ![macOS · Linux](https://img.shields.io/badge/macOS_·_Linux-lightgrey)
 
-Run a team of Claude Code and Codex agents you can watch: one **Coordinator**, **architects** that plan, and **workers** in visible terminal panes. You talk to the Coordinator; it relays your orders to the architects, who split the work and start workers (Claude Code or Codex) in their own git worktrees. [Radar](https://github.com/combinaut/herdr-radar) groups each worker under its architect from the worker's `owner` tag. One-line install for macOS and Linux.
+Run a team of Claude Code and Codex agents you can watch: one **Coordinator**, **architects** that plan, and **workers** in visible terminal panes. You talk to the Coordinator; it relays your orders to the architects, who split the work and start workers (Claude Code or Codex) in their own git worktrees. On Herdr 0.9.5 and newer, the Agents panel groups each worker under its architect from the worker's `owner` tag. One-line install for macOS and Linux.
 
-The installer puts the skills, watchers, hooks and status line into `~/.claude`. It starts no agent; you open those sessions yourself. The panes come from an env adapter ([`env/README.md`](env/README.md) shows how to add one). [Herdr](https://herdr.dev) is the one shipped, so the installer also sets up Herdr and Radar.
+The installer puts the skills, watchers, hooks and status line into `~/.claude`. It starts no agent; you open those sessions yourself. The panes come from an env adapter ([`env/README.md`](env/README.md) shows how to add one). [Herdr](https://herdr.dev) is the one shipped, so the installer also sets up Herdr.
 
 ## 📦 1. Install
 
@@ -32,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/combinaut/ai-agent-orchestration/ma
 
 Installer options go after `bash -s --`, for example `... | bash -s -- --env herdr`. A cut-off or failed download runs nothing, but the pipeline exits 0 (use `set -o pipefail` in scripts for a non-zero status). The installer asks its questions on your terminal. It clones the repo if it is missing and runs its `install.sh`, which fast-forwards an existing clone (and refuses one with local edits). `ORCH_INSTALL_DIR` picks the clone folder; otherwise the folder is the config's `repo_path` or the default. To run the installer without `get.sh`, use `s=$(curl -fsSL https://raw.githubusercontent.com/combinaut/ai-agent-orchestration/main/install.sh) && bash -c "${s:?empty download}" _`; a plain `| bash` of `install.sh` has no terminal handoff and no cut-off guard.
 
-It clones this repo to `~/.claude/ai-agent-orchestration`, links the files into `~/.claude`, adds the hooks and status line to `~/.claude/settings.json`, and runs the env adapter, which for `herdr` installs [Herdr](https://herdr.dev) 0.9 or newer with the Radar plugin. Pick another env with `--env <name>` after `bash -s --`, or skip the env step with `env = "none"` under `[install]` in `~/.claude/orchestration.toml`. If it prints `PATH setup`, add the line it shows to your shell startup file and open a new shell.
+It clones this repo to `~/.claude/ai-agent-orchestration`, links the files into `~/.claude`, adds the hooks and status line to `~/.claude/settings.json`, and runs the env adapter, which for `herdr` installs [Herdr](https://herdr.dev) 0.9 or newer. Pick another env with `--env <name>` after `bash -s --`, or skip the env step with `env = "none"` under `[install]` in `~/.claude/orchestration.toml`. If it prints `PATH setup`, add the line it shows to your shell startup file and open a new shell.
 
 The installer adds a marked orchestration block to `~/.claude/CLAUDE.md`. Later runs replace the text between those markers. If you already pasted the older unmarked sections, it leaves them alone and tells you how to wrap them once with the markers from [`snippets/CLAUDE.md.snippet`](snippets/CLAUDE.md.snippet); any custom text inside the markers will be replaced on the next run.
 
@@ -97,6 +96,22 @@ Workers get a soft recycle ask and a hard limit capped at 60% of their known mod
 
 ## Features
 
+### Sidebar
+
+On Herdr 0.9.5 and newer, the bundled sidebar plugin keeps the Agents panel in a fixed order. The Coordinator stays first. Each architect has a solid colour block and a matching line beside its workers. Vendor icons identify the agent tools. State marks show who’s working, waiting for input or done. Idle workers fade to grey.
+
+After the sidebar starts, the installer offers to remove Herdr Radar if you installed it yourself. Press Enter to keep it. Noninteractive installs keep it too.
+
+<a href="docs/assets/agents.png"><img src="docs/assets/readme/agents.png" alt="Agents panel with the Coordinator and three colour-coded groups of Claude, Codex and Antigravity agents" width="490"></a>
+
+### Settings popup
+
+Press `prefix+shift+s` in Herdr to open **Sidebar**. Select an architect with ↑ or ↓, move the group with Shift+↑ or Shift+↓, and press `s` to save the order in Agents and Spaces. Press `e` to customise the panel and the tab bar, including the to-do count. [See the Sidebar controls](docs/settings.md#sidebar).
+
+<a href="docs/assets/settings-popup.png"><img src="docs/assets/readme/settings-popup.png" alt="Sidebar tab showing architect order, group colours and worker counts" width="800"></a>
+
+Use ← and → to move between **Sidebar**, **Herdr**, **Source control**, **Models**, **Doctor**, **Update** and **Advanced**. Pull requests and audits live under **Source control**. Worker, watcher and status line settings live under **Advanced**. [Browse all settings](docs/settings.md#-edit-in-a-popup).
+
 ### To-do popup
 
 In Herdr, press `prefix+t` to answer, dismiss, or snooze to-do items. [Read more](docs/todo.md).
@@ -108,12 +123,6 @@ In Herdr, press `prefix+t` to answer, dismiss, or snooze to-do items. [Read more
 Open the private Claude panel published by the Coordinator with `/todo-panel` to submit answers to to-do items. [Read more](docs/todo.md#answering-from-a-claudeai-panel).
 
 <a href="docs/assets/todo-web-panel.png"><img src="docs/assets/readme/todo-web-panel.png" alt="Web panel with a selected answer and a text box" width="800"></a>
-
-### Settings popup
-
-Press `prefix+shift+s` in Herdr to edit global settings and see when changes take effect. [Read more](docs/settings.md#-edit-in-a-popup).
-
-<a href="docs/assets/settings-popup.png"><img src="docs/assets/readme/settings-popup.png" alt="Settings popup with the Herdr tab selected" width="800"></a>
 
 ### AI usage popup
 
@@ -150,20 +159,6 @@ Look at the bottom of a Claude Code session to see the model, remaining context,
 Click the Orch Tabs button on the Chrome toolbar to browse grouped PRs and jump to the matching Herdr pane. [Read more](docs/pr-tabs.md).
 
 <a href="docs/assets/orch-tabs.png"><img src="docs/assets/readme/orch-tabs.png" alt="Orch Tabs popup with three demo pull requests" width="800"></a>
-
-### Radar
-
-Open Herdr’s Agents panel to see worker activity grouped by architect. [Read more](docs/architecture.md#radar).
-
-<a href="docs/assets/readme/radar.png"><img src="docs/assets/readme/radar.png" alt="Radar Agents panel in active order with two demo architects, their workers, and a Coordinator" width="800"></a>
-
-**To get this view**
-
-- Use a terminal Nerd Font such as JetBrainsMono Nerd Font Mono and set `variant = "font"` in Radar’s `config.toml`. Run `herdr plugin action invoke hhdebb.herdr-radar.install-font` to install the provider glyphs and map them in existing Ghostty or kitty configs. Other terminals may need explicit codepoint mapping or Radar’s patched `dist/JetBrainsMonoHerdr-Regular.ttf` font.
-- From a Herdr pane, run `node <radar-checkout>/bin/agent-view.js --active` to group sessions by recent activity.
-- Give each worker workspace an `owner` token set to its architect’s workspace ID. Use `role=architect` and `role=coordinator` on the corresponding panes. See [workspace and pane tags](docs/architecture.md#-roles).
-- In `$(herdr plugin config-dir hhdebb.herdr-radar)/config.toml`, set `group_colors = true`, `group_gap = true`, `group_headers = false`, `group_indent = 0`, and `row_label = "title"`. After editing, run `herdr plugin action invoke hhdebb.herdr-radar.state-stop`, then `herdr plugin action invoke hhdebb.herdr-radar.state-start`.
-- For the purple background and selected row, set `sidebar_bg = "#291b47"` and `active_row_bg = "#483b70"` in your own Herdr `[theme.custom]` table. If Radar already supplies that table, move it outside Radar’s managed markers first. Your table takes precedence.
 
 ### How it works
 

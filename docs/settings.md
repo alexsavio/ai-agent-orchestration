@@ -16,22 +16,23 @@ A repo key in the global file (except the two `review.*` keys above), a global k
 
 ## 🎛 Edit in a popup
 
-![Settings popup with the Herdr tab selected](assets/settings-popup.png)
-
 With the herdr env, `prefix+shift+s` opens a popup titled "Settings Orchestrator" that edits the global file. `herdr.settings_popup = false` plus a run of `install.sh` removes the key and the plugin; `python3 ~/.claude/coordinator/settings-view.py` runs the same editor in any terminal.
 
-It lists every setting the global file accepts by its short name, such as `codex_worker`, under the relevant tab, with the setting's description and when a change takes effect. A value the file does not set reads `default`. Repo-only settings are not listed. ← and → switch tabs. The Doctor and Update tabs show diagnostics and actions. The last tab, Advanced, shows the settings file path, the `install` and `doctor` settings, and the Status line editor.
+The popup opens on **Sidebar**. Use ← and → to switch tabs. Each global setting shows its short name, description and when a change takes effect. A value marked `default` comes from the built-in defaults. The Sidebar tab also saves architect order, colours and display preferences. Edit repository settings in the repository’s TOML files.
+
+![Sidebar tab with the Coordinator first and three architect groups](assets/settings-popup.png)
 
 | Tab | Sections |
 |---|---|
-| Models | `providers`, `models`, `pi` |
-| Workers | `workers`, `recycle`, `heavy_slots`, `review`, `guard`, `focus` |
-| GitHub | `pr`, `pr_tabs`, `audit`, `legacy` |
-| Watchers | `watchers`, `alerts`, `hog`, `host` |
+| Sidebar | [Architect order and display](#sidebar) |
 | Herdr | `herdr`, `user_todo`, `user_questions`, `remote_control` |
+| Source control | Pull requests (`pr`), PR tabs (`pr_tabs`), Audits (`audit`), Legacy check (`legacy`) |
+| Models | `providers`, `models`, `pi` |
 | Doctor | [Doctor checks and advice](#doctor) |
 | Update | [Orchestrator updates](#-update-from-the-popup) |
-| Advanced | `install`, `doctor`, `statusline` |
+| Advanced | `workers`, `recycle`, `heavy_slots`, `review`, `guard`, `focus`, `watchers`, `architects`, `alerts`, `hog`, `host`, `install`, `doctor`, `statusline` |
+
+Source control and Advanced group settings under section headings. Guard and Focus point to the repository’s `.orchestration.toml`, where those settings belong. Advanced shows the settings file path at the top and the Status line editor at the bottom. Use `/` to jump to a full key such as `workers.idle_s` or `architects.idle_s`.
 
 Enter edits a value in its row or opens the list editor. Enter confirms a value, `s` confirms a list, and Esc cancels the field or list edit. Confirmed changes stay in the popup until Apply writes them to the file. An on/off setting or a fixed set of values shows `‹ value ›`, and ← and → change it.
 
@@ -44,7 +45,7 @@ Enter edits a value in its row or opens the list editor. Enter confirms a value,
 | other lists | Enter, then `a` add, Enter edit, `x` delete, `J`/`K` move, `s` confirm |
 | status line (`statusline.blocks`) | On the Advanced tab: ↑ and ↓ select, Space toggles on/off, Shift+↑ and Shift+↓ move, `s` saves, `r` resets to the default order |
 
-On a selected setting, `u` selects its default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups matches by tab name. Clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter. Opening Settings again keeps an existing popup and its edits. Esc or `q` from the settings list closes the popup immediately when it is clean. With unsaved changes, `a` applies and closes, `s` discards and closes, and Esc returns to the editor. Clicking a row selects it, and clicking its value opens the editor for that setting.
+On a selected setting, `u` selects its default. `/` matches the full key (for example, `models.codex_worker`) across all tabs and groups matches by tab and section. Clearing the filter shows the tab of the selected match. Esc leaves a field, then a list, then the filter. Opening Settings again keeps an existing popup and its edits. Esc or `q` from the settings list closes the popup immediately when it is clean. With unsaved changes, `a` applies and closes, `s` discards and closes, and Esc returns to the editor. Clicking a row selects it, and clicking its value opens the editor for that setting.
 
 - A value is checked before it is written: its type, its allowed values, and that the whole file still loads. The popup also checks number ranges (finite and not negative; `audit.page_prs` and `audit.page_nodes` 1-100; `alerts.escalate_ratio` above 1; `workers.wait_repeat_s` at least 60; `host.pressure_min_pct` and `recycle.pct` at most 100; `heavy_slots.max`, `audit.packs_max`, `audit.worktrees_max`, `legacy.scans_max`, `legacy.reads_max`, `workers.ask_timeout_s` and `doctor.timeout_s` at least 1) and refuses control characters.
 - Only the changed value is rewritten. Comments, other lines, line endings, the file mode and a symlink stay. Comments inside a multi-line list you change move above its key. A key written in a form that cannot be changed in place (such as an inline table) is refused; edit it by hand.
@@ -110,6 +111,18 @@ A family left out is never started: the installer does not ask for its models, a
 
 `[providers] claude` lists the Claude worker tiers the architects may start: `haiku`, `sonnet`, `opus`, `fable` (the default is all four). Only these names, at least one; anything else stops with an `ERROR:`. The architects pick Claude tiers only from the list, and `orch-settings` prints it as `ORCH_CLAUDE_TIERS`. The Coordinator and architect models are their own settings.
 
+## Sidebar
+
+In Herdr 0.9.5 or later, press **prefix+shift+s** to open **Sidebar**. The Coordinator stays first. Use ↑↓ to select an architect, Shift+↑↓ to move the whole group and **c** to cycle its colour. Press **s** to save the order in Agents and Spaces. This changes Space numbers. Press **r** to discard unsaved edits.
+
+Each architect keeps its colour when moved or restarted. New architects get an unused colour, or the least-used colour when all are taken. Manual choices take precedence.
+
+A solid block marks each architect. A thin line in the same colour runs beside its workers. Idle workers have grey titles and icons.
+
+System appearance follows the terminal’s light or dark theme. The default icon style uses vendor names when the renderer cannot detect the icon font. Select Text to force names or Font to force logos.
+
+Press **e** to switch between the order and display controls. Select a setting with ↑↓ and press Space to cycle its values. Choose titles or tab labels, icon style, group spacing, headings, state marks, idle thresholds, appearance and the path, branch and to-do segments of the tab bar. Press **s** to save. Order and row preferences belong to the Herdr session. The theme and layout use Herdr’s shared config. Hand-written theme, sidebar and tab bar settings take precedence.
+
 ## Doctor
 
 ![Doctor tab with sample check results](assets/doctor.png)
@@ -170,7 +183,6 @@ Press **i** or run `orch-doctor --ai` to ask Claude for advice. It uses the firs
 | `recycle.park_idle` | `ORCH_PARK_IDLE` | `false` | Park architects that have no open PR, worker or watcher |
 | `install.repo_path` | `ORCH_REPO_PATH` | empty | The clone install.sh keeps up to date and links into ~/.claude; empty means ~/.claude/ai-agent-orchestration |
 | `install.env` | `ORCH_ENV` | empty | Env adapter install.sh runs without --env (a directory under env/); empty means herdr, "none" skips the env step |
-| `install.radar_path` | `ORCH_RADAR_PATH` | empty | Herdr Radar checkout; empty means ~/.claude/herdr-radar |
 | `watchers.service` | `ORCH_WATCHERS_SERVICE` | `false` | Register the watchers as launchd or systemd user services; needs herdr.bin and herdr.socket |
 | `watchers.python3` | `ORCH_PYTHON3` | `"python3"` | Interpreter for the watcher scripts (3.11 or newer); services get it, or the installer's Python 3.11+ when it is older |
 | `watchers.pr_scope` | `ORCH_WATCHERS_PR_SCOPE` | empty | GitHub search scope for the PR watchers, for example "org:acme" |
@@ -285,7 +297,6 @@ These are read from the environment and never from a file.
 | `ORCH_REPO_URL` | empty | Git URL the installer clones instead of `https://github.com/combinaut/ai-agent-orchestration.git` (for forks and tests) |
 | `ORCH_PYTHON_FALLBACKS` | `/opt/homebrew/bin/python3 /usr/local/bin/python3` | Absolute interpreters the loader and the installer try after `python3` on `PATH`; empty tries none |
 | `ORCH_LAUNCHD_WAIT_TRIES`, `ORCH_LAUNCHD_WAIT_SLEEP` | `40`, `0.5` | macOS: how often and how long (seconds) the installer waits for launchd to unload a job |
-| `ORCH_RADAR_WAIT_TRIES`, `ORCH_RADAR_WAIT_SLEEP` | `40`, `0.5` | How often and how long (seconds) the herdr env waits for the old Radar daemon to exit and the new one to answer |
 | `ORCH_HERDR_SESSION_TIMEOUT_S` | `10` | Seconds `orch-sweep run` waits for Herdr to give the worker session. Must be an integer from 1 to 86400 |
 
 ## 🚚 Moving from `orchestration.env`

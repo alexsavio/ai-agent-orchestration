@@ -51,7 +51,7 @@ Set `pending=true` after sending the ask (even at elapsed zero), and retain `har
    - For an open PR, have the successor author run `orch-gate record-author <pr-url> --head <live-head>` from its new pane before continuing.
    - With "no PR yet" in the handoff, say instead: *Continue the task from the handoff; no PR is open yet.* in place of the PR sentence.
    - Wait until `herdr agent get <name>-next` shows it working from the handoff.
-6. **Close the old pane** with `~/.claude/coordinator/watchers/close-pane.sh <old pane>`, then `herdr agent rename <name>-next <name>`, so slot names, reports and the Radar keep one name.
+6. **Close the old pane** with `~/.claude/coordinator/watchers/close-pane.sh <old pane>`, then `herdr agent rename <name>-next <name>`, so slot names, reports and the sidebar keep one name.
 7. **Record** the new pane id in your status file and handoff. The workspace and its `owner` tag stay the same, so PR events and the next worker threshold signal still come to you. The feed gets `RECYCLE-WORKER-SOFT <old pane> … cleared` (or HARD) when the old session leaves.
 
 ## Worker handoff template

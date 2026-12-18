@@ -3229,9 +3229,11 @@ def main():
                 with runtime.deadline(runtime.ITERATION_TIMEOUT, f"{mode} output"):
                     print(line, flush=True)
             if mode == "answers" and not args.fixture and not args.preview_answers:
+                import agent_order
                 import quota_popup
 
                 for popup, name in (
+                    (agent_order.watch_pass, "agent order"),
                     (update_popup.watch_pass, "update"),
                     (quota_popup.watch_pass, "quota"),
                 ):

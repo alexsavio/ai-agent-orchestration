@@ -4,7 +4,7 @@ How `install.sh` works, what it refuses to do, and how to fix its errors. The sh
 
 ## 🛑 Local edits and "REFUSED"
 
-The clone and the Radar checkout are never updated over local work. With uncommitted edits or commits that are not on origin, the installer prints `REFUSED: … has local changes`, lists them, and stops. It never stashes or resets.
+The clone is never updated over local work. With uncommitted edits or commits that are not on origin, the installer prints `REFUSED: … has local changes`, lists them, and stops. It never stashes or resets.
 
 > ⚠️ Changes go through a PR: commit them to a branch and open a PR against `main`. After it merges, run the install command again.
 
@@ -28,7 +28,7 @@ macOS or Linux, Bash 3.2 or newer; `git`, `jq`, `python3`, `curl`; `gh` for the 
 
 6. Runs the env adapter (`--env <name>`, else `install.env` from the config, else herdr; `"none"` skips it), then asks on a terminal for the empty keys (see [Set it up](../README.md#-2-set-it-up)). See [`env/README.md`](../env/README.md).
 7. With `watchers.service = true`: renders the current platform service templates beside their links (macOS plist or Linux systemd user unit) and registers every watcher so it runs now and starts at login. The daily legacy map job is rendered only when `legacy.map_repo` names a clone, or a clone of an open workspace (asked from the env adapter, else its last saved set) has `legacy.scan = true` in its repo settings; a broken repo file there stops the installer. On macOS it runs at load; on Linux its timer fires daily at 06:00 and catches up a missed run; the audit and pulls watchers only once `pr.author` is set. macOS: the plist is copied (not linked) into `~/Library/LaunchAgents`, where launchd reads it at login, then booted out and bootstrapped when the copy changed or the job is not loaded. Linux: `systemctl --user enable --now` for each unit (the legacy map's service is linked and its timer enabled). Our LaunchAgents or user units that this run did not render, such as services under a previous label prefix or a legacy map without a repo, are stopped and deleted. When the checkout's revision or the config file differs from the last registration (`coordinator/watchers/.registered-revision`), every running watcher restarts onto the new code (`launchctl kickstart -k` or `systemctl --user restart`); the revision is recorded only when every service registered or restarted, so a failure is retried on the next run. A re-run without changes touches nothing, except that a stopped watcher is started again. A changed macOS plist replaces the installed copy only after the old job is unloaded. Turning `ORCH_WATCHERS_SERVICE` off stops and removes our registered services. While old macOS watcher jobs still need the printed migration commands, nothing is registered. Off by default.
-8. In the herdr env (the default): a Herdr 0.9 or newer that is already installed is kept as it is. The Herdr on your `PATH` is the one used, even when an old copy sits in `~/.local/bin`. Without Herdr, it installs it using its [official installer](https://herdr.dev/docs/install/) into `~/.local/bin`, and upgrades an old one there; an old Herdr installed elsewhere, or one whose version cannot be read, stops the run with a fix. It installs missing mise using its [official installer](https://mise.jdx.dev/getting-started.html), installs `env/herdr/node.pin` through mise, and links the pinned combinaut Radar fork (an existing checkout of the fork's origin that already contains the pin is kept). Foreign Radar installations are replaced. Herdr's `config.toml` is compared outside Radar's managed blocks before and after Radar starts; when it changed there, the previous file is saved to the backups directory and a `WARNING` line names it.
+8. In the herdr env (the default): a Herdr 0.9 or newer that is already installed is kept as it is. The Herdr on your `PATH` is the one used, even when an old copy sits in `~/.local/bin`. Without Herdr, it installs it using its [official installer](https://herdr.dev/docs/install/) into `~/.local/bin`, and upgrades an old one there; an old Herdr installed elsewhere, or one whose version cannot be read, stops the run with a fix. The [Sidebar](settings.md#sidebar) needs Herdr 0.9.5 or newer and Python 3.11 or newer as `python3` in Herdr’s environment. The renderer reads TOML with `tomllib`. The installer prints a fix for each missing prerequisite. If the server is offline, start Herdr and rerun the installer in another terminal. Upgrades keep the kit’s Radar plugin until the new renderer draws its first frame. The installer then removes the kit-managed Radar link automatically. For a copy you installed yourself, it asks first. Enter keeps it. Noninteractive installs also keep it and print the commands for later removal. Removing a local link leaves the source directory intact.
 
    More about step 3:
    - One run at a time: `~/.claude/.orch-install.lock` is a symlink to the running installer's pid. A second run stops while that pid is alive. A lock whose process is gone is taken over.
@@ -52,8 +52,6 @@ macOS or Linux, Bash 3.2 or newer; `git`, `jq`, `python3`, `curl`; `gh` for the 
 8. In the herdr env (the default):
    - A Herdr 0.9 or newer that is already installed is kept as it is. The Herdr on your `PATH` is the one used, even when an old copy sits in `~/.local/bin`.
    - Without Herdr, the installer runs Herdr's [official installer](https://herdr.dev/docs/install/) into `~/.local/bin`, and upgrades an old copy there. An old Herdr installed elsewhere, or one whose version cannot be read, stops the run with a fix.
-   - It installs missing mise with its [official installer](https://mise.jdx.dev/getting-started.html), installs `env/herdr/node.pin` through mise, and links the pinned combinaut Radar fork (an existing checkout of the fork's origin that already contains the pin is kept). Foreign Radar installations are replaced.
-   - Herdr's `config.toml` is compared outside Radar's managed blocks before and after Radar starts. When it changed there, the previous file is saved to the backups directory and a `WARNING` line names it.
 9. Adds the marked orchestration block from `snippets/CLAUDE.md.snippet` to `~/.claude/CLAUDE.md`, or atomically replaces the text between those markers on later runs (backing up the old file first). An older unmarked orchestration section is left unchanged and the installer tells you to add the two markers once; custom text inside them is replaced on the next run.
 10. Writes your global Claude rules into a marked block in `$CODEX_HOME/AGENTS.md`, default `~/.codex/AGENTS.md` ([details](workers.md#codex-global-rules-and-skills)). This step also runs with `--links-only`.
 
@@ -125,12 +123,11 @@ The installer prints the fix with each error.
 | `git not found. Fix: …` | macOS: `xcode-select --install`. Debian/Ubuntu: `sudo apt-get install git`. |
 | `jq not found. Fix: …` | macOS: `brew install jq`. Debian/Ubuntu: `sudo apt-get install jq`. |
 | `curl not found. Fix: …` | macOS: `brew install curl`. Debian/Ubuntu: `sudo apt-get install curl`. |
-| `python3 not found. Fix: …` | macOS: `brew install python3`. Debian/Ubuntu: `sudo apt-get install python3`. |
-| `cannot download …` | Check network access to [Herdr](https://herdr.dev/install.sh) and [mise](https://mise.run), then run again. |
+| `python3 not found. The sidebar needs Python 3.11 or newer. Fix: …` | macOS: `brew install python3`. Debian/Ubuntu: `sudo apt-get install python3`. |
+| `cannot download …` | Check network access to [Herdr](https://herdr.dev/install.sh), then run again. |
 | `Herdr install failed` | Check the official installer output and run again. Herdr must report 0.9 or newer. |
-| `mise Node version does not match …` | Install the version in `env/herdr/node.pin` with mise, then run again. |
 | `REFUSED: … has local changes` | Commit to a branch and open a PR, then run again. See above. |
-| `… exists but is not a git clone. Move it away or set ORCH_REPO_PATH.` | Move the folder aside, or point `ORCH_REPO_PATH` (or `ORCH_RADAR_PATH`) elsewhere. |
+| `… exists but is not a git clone. Move it away or set ORCH_REPO_PATH.` | Move the folder aside, or point `ORCH_REPO_PATH` elsewhere. |
 | `… has no upstream branch. Fix: git -C <dir> switch main` | Run the printed command. |
 | `… follows <x>, not a branch on origin. Fix: git -C <dir> branch -u origin/main` | Run the printed command. |
 | `another install.sh is running (pid …)` | Wait for it to end, then run again. |

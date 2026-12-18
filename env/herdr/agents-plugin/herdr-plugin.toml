@@ -1,0 +1,33 @@
+id = "combinaut.agents"
+name = "Agent order"
+version = "1.0.0"
+min_herdr_version = "0.9.5"
+description = "Keep architects and their workers in a fixed order in Agents and Spaces."
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "up"
+title = "Agents: move architect up"
+command = ["sh", "-c", "exec python3 \"$HOME/.claude/coordinator/watchers/agent_order.py\" up"]
+
+[[actions]]
+id = "down"
+title = "Agents: move architect down"
+command = ["sh", "-c", "exec python3 \"$HOME/.claude/coordinator/watchers/agent_order.py\" down"]
+
+[[startup]]
+command = ["sh", "-c", "exec python3 \"$HOME/.claude/coordinator/watchers/sidebar.py\""]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["sh", "-c", "exec python3 \"$HOME/.claude/coordinator/watchers/agent_order.py\" apply"]
+
+[[actions]]
+id = "start"
+title = "Agents: refresh sidebar"
+command = ["sh", "-c", "exec python3 \"$HOME/.claude/coordinator/watchers/sidebar.py\""]
+
+[[actions]]
+id = "configure"
+title = "Agents: apply sidebar layout"
+command = ["sh", "-c", "exec python3 \"$HOME/.claude/coordinator/watchers/sidebar.py\" --configure"]

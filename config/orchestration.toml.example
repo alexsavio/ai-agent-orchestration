@@ -117,8 +117,6 @@ park_idle = false
 repo_path = ""
 # Env adapter install.sh runs without --env (a directory under env/); empty means herdr, "none" skips the env step
 env = ""
-# Herdr Radar checkout; empty means ~/.claude/herdr-radar
-radar_path = ""
 
 [watchers]
 # Register the watchers as launchd or systemd user services; needs herdr.bin and herdr.socket

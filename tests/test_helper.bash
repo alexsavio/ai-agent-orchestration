@@ -8,12 +8,11 @@ setup_file() {
 
 seed_installer_repos() (
   set -e -o pipefail
-  local ROOT TMP SRC ORIGIN RADAR_ORIGIN RADAR_PIN
+  local ROOT TMP SRC ORIGIN
   ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
   TMP="$BATS_FILE_TMPDIR/installer-repos"
   SRC="$TMP/source"
   ORIGIN="$TMP/origin.git"
-  RADAR_ORIGIN="$TMP/radar.git"
   mkdir -p "$HOME" "$SRC"
   configure_fixture_git
 
@@ -28,28 +27,6 @@ seed_installer_repos() (
   git -C "$ORIGIN" fetch -q "$SRC" main:main
   git -C "$SRC" fetch -q origin
   git -C "$SRC" branch -u origin/main >/dev/null
-
-  mkdir "$TMP/radar-source"
-  git -C "$TMP/radar-source" init -q
-  printf 'radar fixture\n' >"$TMP/radar-source/README.md"
-  cp "$ROOT/tests/fixtures/radar-plugin.toml" "$TMP/radar-source/herdr-plugin.toml"
-  git -C "$TMP/radar-source" add README.md herdr-plugin.toml
-  git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm old-radar
-  printf 'pinned radar fixture\n' >>"$TMP/radar-source/README.md"
-  git -C "$TMP/radar-source" add README.md
-  git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm radar
-  RADAR_PIN=$(git -C "$TMP/radar-source" rev-parse HEAD)
-  printf 'newer radar fixture\n' >>"$TMP/radar-source/README.md"
-  git -C "$TMP/radar-source" add README.md
-  git -C "$TMP/radar-source" -c user.email=test@example.invalid -c user.name=test commit -qm newer-radar
-  git init --bare -q "$RADAR_ORIGIN"
-  git -C "$RADAR_ORIGIN" symbolic-ref HEAD refs/heads/main
-  git -C "$TMP/radar-source" remote add origin "$RADAR_ORIGIN"
-  git -C "$RADAR_ORIGIN" fetch -q "$TMP/radar-source" HEAD:main
-  printf '%s\n' "$RADAR_PIN" >"$SRC/env/herdr/radar.pin"
-  git -C "$SRC" add env/herdr/radar.pin
-  git -C "$SRC" -c user.email=test@example.invalid -c user.name=test commit -qm local-radar-pin
-  git -C "$ORIGIN" fetch -q "$SRC" main:main
   git -C "$SRC" repack -adq
 )
 
@@ -69,8 +46,7 @@ copy_installer_repos() {
   else
     cp -a --reflink=auto "$seed"/* "$dest/" || return
   fi
-  git -C "$dest/source" remote set-url origin "$dest/origin.git" &&
-    git -C "$dest/radar-source" remote set-url origin "$dest/radar.git"
+  git -C "$dest/source" remote set-url origin "$dest/origin.git"
 }
 
 setup_fixture() {
@@ -83,7 +59,6 @@ setup_fixture() {
   BIN="$TMP/bin"
   SRC="$TMP/source"
   ORIGIN="$TMP/origin.git"
-  RADAR_ORIGIN="$TMP/radar.git"
   mkdir -p "$HOME" "$BIN"
   export LAUNCHCTL_CALLS="$TMP/launchctl.calls" SYSTEMCTL_CALLS="$TMP/systemctl.calls"
   export ORCH_ENV=none
@@ -98,10 +73,7 @@ setup_fixture() {
   export BATS_SERVICE_STUB_BIN BATS_SERVICE_STUB_SOURCE
   export PATH="$BATS_SERVICE_STUB_BIN:$BIN:$PATH"
   configure_fixture_git
-  export RADAR_OLD
   copy_installer_repos "$TMP" || return
-  IFS= read -r RADAR_PIN <"$SRC/env/herdr/radar.pin" || return
-  RADAR_OLD=$(git -C "$TMP/radar-source" rev-parse HEAD~2) || return
 
   stub_gh "$BIN"
   cat >"$BIN/herdr" <<'EOF'
@@ -109,96 +81,61 @@ setup_fixture() {
 printf 'herdr %s\n' "$*" >>"$HERDR_CALLS"
 case "$1 ${2:-}" in
   'workspace list')
+    if [ -n "${HERDR_OFFLINE:-}" ]; then echo 'server_not_running' >&2; exit 1; fi
     printf 'socket=%s\n' "${HERDR_SOCKET_PATH:-}" >>"$HERDR_CALLS"
     printf '{"result":{"workspaces":%s}}\n' "${HERDR_WORKSPACES:-[]}"
     ;;
   'pane list') printf '{"result":{"panes":[]}}\n' ;;
   '--version ') case "$0" in */.local/bin/*) echo "herdr ${HERDR_INSTALLED_VERSION:-0.9.1}" ;; *) echo "herdr ${HERDR_VERSION:-0.9.1}" ;; esac ;;
   'plugin list')
+    if [ "${3:-}" = --json ]; then
+      if [ -f "$HERDR_PLUGIN" ]; then
+        jq -n --arg kind "${HERDR_RADAR_KIND:-local}" --arg path "$(cat "$HERDR_PLUGIN")" '{result:{plugins:[{plugin_id:"hhdebb.herdr-radar",source:{kind:$kind},plugin_root:$path}]}}'
+      else
+        echo '{"result":{"plugins":[]}}'
+      fi
+      exit 0
+    fi
     [ ! -f "$HERDR_TODO_PLUGIN" ] || printf -- '- combinaut.todo (To-do popup) enabled [local:%s]\n' "$(cat "$HERDR_TODO_PLUGIN")"
     [ ! -f "$HERDR_SETTINGS_PLUGIN" ] || printf -- '- combinaut.settings (Settings popup) enabled [local:%s]\n' "$(cat "$HERDR_SETTINGS_PLUGIN")"
     [ ! -f "$HERDR_USAGE_PLUGIN" ] || printf -- '- combinaut.usage (AI usage) enabled [local:%s]\n' "$(cat "$HERDR_USAGE_PLUGIN")"
     [ ! -f "$HERDR_UPDATE_PLUGIN" ] || printf -- '- combinaut.update (Update popup) enabled [local:%s]\n' "$(cat "$HERDR_UPDATE_PLUGIN")"
     [ ! -f "$HERDR_QUOTA_PLUGIN" ] || printf -- '- combinaut.quota (Quota alert) enabled [local:%s]\n' "$(cat "$HERDR_QUOTA_PLUGIN")"
-    [ ! -f "$HERDR_PLUGIN" ] || printf -- '- hhdebb.herdr-radar (Radar) enabled [local:%s%s]\n' "$(cat "$HERDR_PLUGIN")" "${HERDR_PLUGIN_DIAGNOSTIC:-}"
+    [ ! -f "$HERDR_AGENTS_PLUGIN" ] || printf -- '- combinaut.agents (Agent order) enabled [local:%s]\n' "$(cat "$HERDR_AGENTS_PLUGIN")"
+    [ ! -f "$HERDR_PLUGIN" ] || printf -- '- hhdebb.herdr-radar (Radar) enabled [local:%s]\n' "$(cat "$HERDR_PLUGIN")"
     exit 0
     ;;
-  'plugin uninstall') rm -f "$HERDR_PLUGIN" ;;
+  'plugin uninstall')
+    [ "$3" = hhdebb.herdr-radar ] && rm -f "$HERDR_PLUGIN"
+    ;;
   'plugin unlink')
+    [ "$3" != hhdebb.herdr-radar ] || rm -f "$HERDR_PLUGIN"
     [ "$3" != combinaut.todo ] || rm -f "$HERDR_TODO_PLUGIN"
     [ "$3" != combinaut.settings ] || rm -f "$HERDR_SETTINGS_PLUGIN"
     [ "$3" != combinaut.usage ] || rm -f "$HERDR_USAGE_PLUGIN"
     [ "$3" != combinaut.update ] || rm -f "$HERDR_UPDATE_PLUGIN"
     [ "$3" != combinaut.quota ] || rm -f "$HERDR_QUOTA_PLUGIN"
+    [ "$3" != combinaut.agents ] || rm -f "$HERDR_AGENTS_PLUGIN"
     ;;
   'plugin link')
     case "$3" in *"/${HERDR_LINK_FAIL:-none}") echo "link failed: $3" >&2; exit 1 ;; esac
-    case "$3" in */todo-plugin) printf '%s' "$3" >"$HERDR_TODO_PLUGIN" ;; */settings-plugin) printf '%s' "$3" >"$HERDR_SETTINGS_PLUGIN" ;; */usage-plugin) printf '%s' "$3" >"$HERDR_USAGE_PLUGIN" ;; */update-plugin) printf '%s' "$3" >"$HERDR_UPDATE_PLUGIN" ;; */quota-plugin) printf '%s' "$3" >"$HERDR_QUOTA_PLUGIN" ;; *) printf '%s' "$3" >"$HERDR_PLUGIN" ;; esac
-    ;;
-  'plugin action')
-    case "$*" in
-      *state-start*)
-        config="$HOME/.config/herdr/config.toml"
-        if [ -n "${HERDR_RADAR_BLOCK:-}" ] && [ -f "$config" ]; then
-          printf '# >>> herdr-radar theme block\n[theme]\nname = "radar"\n# <<< herdr-radar theme block\n' >>"$config"
-        fi
-        if [ -n "${HERDR_EDIT_TAIL:-}" ] && [ -f "$config" ]; then
-          sed 's/sidebar = "left"/sidebar = "right"/' "$config" >"$config.edit" && mv "$config.edit" "$config"
-        fi
-        if [ -n "${HERDR_CLOBBER_CONFIG:-}" ] && [ -f "$config" ]; then
-          printf '[keys]\nprefix = "ctrl-b"\n' >"$config"
-        fi
-        [ -z "${HERDR_FAIL_START:-}" ] || exit 1
-        # Like Radar: a live daemon is left alone, otherwise one starts.
-        if [ -z "${HERDR_NO_DAEMON:-}" ] && ! { [ -f "$TMP/daemon.pid" ] && kill -0 "$(cat "$TMP/daemon.pid")" 2>/dev/null; }; then
-          (sleep 300 </dev/null >/dev/null 2>&1 &
-            echo $! >"$TMP/daemon.pid")
-        fi
-        ;;
-      *state-stop*)
-        # Herdr returns from invoke before the action finishes: the daemon leaves after a delay.
-        if [ -f "$TMP/daemon.pid" ]; then
-          (
-            sleep "${HERDR_STOP_DELAY:-0.5}"
-            kill "$(cat "$TMP/daemon.pid")" 2>/dev/null
-            # A watchdog event can start the replacement before the installer starts one.
-            if [ -n "${HERDR_STOP_REPLACES:-}" ]; then
-              sleep 300 &
-              echo $! >"$TMP/daemon.pid"
-            fi
-          ) </dev/null >/dev/null 2>&1 &
-        fi
-        ;;
+    case "$3" in
+      */todo-plugin) printf '%s' "$3" >"$HERDR_TODO_PLUGIN" ;;
+      */settings-plugin) printf '%s' "$3" >"$HERDR_SETTINGS_PLUGIN" ;;
+      */usage-plugin) printf '%s' "$3" >"$HERDR_USAGE_PLUGIN" ;;
+      */update-plugin) printf '%s' "$3" >"$HERDR_UPDATE_PLUGIN" ;;
+      */agents-plugin) printf '%s' "$3" >"$HERDR_AGENTS_PLUGIN" ;;
+      */quota-plugin) printf '%s' "$3" >"$HERDR_QUOTA_PLUGIN" ;;
+      *) echo "unknown plugin: $3" >&2; exit 1 ;;
     esac
     ;;
+  'plugin action')
+    echo '{"result":{"log":{"log_id":"test"}}}'
+    ;;
+  'plugin log')
+    jq -n --arg status "${HERDR_ACTION_STATUS:-succeeded}" --arg stderr "${HERDR_ACTION_ERROR:-}" '{result:{logs:[{log_id:"test",status:$status,stderr:$stderr}]}}'
+    ;;
   'agent list') cat "$HERDR_AGENTS" ;;
-esac
-EOF
-  cat >"$BIN/node" <<'EOF'
-#!/usr/bin/env bash
-if [ "${1:-}" = -e ]; then
-  # Stands in for Radar's control endpoint: the pid of this session's daemon.
-  # Like Radar's lib/paths.js, the endpoint lives in the state directory the plugin variables name.
-  state=${HERDR_PLUGIN_STATE_DIR:-plugins/${HERDR_PLUGIN_ID:-hhdebb.herdr-radar}}
-  case "$state" in */hhdebb.herdr-radar) ;; *) exit 0 ;; esac
-  { [ -f "$TMP/daemon.pid" ] && kill -0 "$(cat "$TMP/daemon.pid")" 2>/dev/null && cat "$TMP/daemon.pid"; } || true
-  exit 0
-fi
-echo "v${NODE_VERSION:-22.20.0}"
-EOF
-  mkdir -p "$TMP/managed-node"
-  cp "$BIN/node" "$TMP/managed-node/node"
-  chmod +x "$TMP/managed-node/node"
-  cat >"$BIN/mise" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"$MISE_CALLS"
-printf '%s\n' "$PWD" >>"$MISE_CWDS"
-if [ -f mise.toml ] || [ -f .mise.toml ] || [ -f .tool-versions ]; then
-  if [ "${MISE_UNTRUSTED_COMMAND:-$1}" = "$1" ]; then echo 'untrusted mise config' >&2; exit 1; fi
-fi
-case "$1" in
-  install) [ -z "${MISE_FAIL:-}" ] ;;
-  which) echo "$TMP/managed-node/node" ;;
 esac
 EOF
   cat >"$BIN/curl" <<'EOF'
@@ -218,7 +155,6 @@ printf '%s\n' "$*" >>"$CURL_CALLS"
 [ -z "${CURL_EMPTY:-}" ] || { : >"$4"; exit 0; }
 case "$2" in
   https://herdr.dev/install.sh) tool=herdr ;;
-  https://mise.run) tool=mise ;;
   *) exit 1 ;;
 esac
 printf 'mkdir -p "$HOME/.local/bin"\ncp "$BIN/%s.off" "$HOME/.local/bin/%s"\n' "$tool" "$tool" >"$4"
@@ -231,8 +167,8 @@ EOF
   REAL_MKTEMP=$(command -v mktemp)
   export REAL_MKTEMP
   chmod +x "$BIN/mktemp"
-  chmod +x "$BIN/mise" "$BIN/curl"
-  chmod +x "$BIN/gh" "$BIN/herdr" "$BIN/node"
+  chmod +x "$BIN/curl"
+  chmod +x "$BIN/gh" "$BIN/herdr"
   cat >"$BIN/chmod" <<'EOF'
 #!/usr/bin/env bash
 if [ -n "${CHMOD_HOOK:-}" ] && [ -f "$CHMOD_HOOK" ]; then
@@ -249,18 +185,10 @@ EOF
 #!/usr/bin/env bash
 args=()
 for arg in "$@"; do
-  if [ "$arg" = https://github.com/combinaut/herdr-radar.git ]; then arg="file://$RADAR_ORIGIN"; fi
   if [ "$arg" = https://github.com/combinaut/ai-agent-orchestration.git ]; then arg="file://$ORIGIN"; fi
   args+=("$arg")
 done
-case "$*" in
-  *'remote get-url origin')
-    url=$("$REAL_GIT" "${args[@]}") || exit
-    if [ "$url" = "file://$RADAR_ORIGIN" ]; then url=https://github.com/combinaut/herdr-radar.git; fi
-    echo "$url"
-    ;;
-  *) exec "$REAL_GIT" "${args[@]}" ;;
-esac
+exec "$REAL_GIT" "${args[@]}"
 EOF
   chmod +x "$BIN/git"
   date_bin=$(command -v date) || return 1
@@ -281,20 +209,18 @@ EOF
   "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "tests need python3 3.11 or newer on PATH" >&2; return 1; }
   ln -s "$python_bin" "$BIN/python3"
   export PATH="$BATS_SERVICE_STUB_BIN:$BIN:/usr/bin:/bin:/usr/sbin:/sbin"
-  export TMP BIN ORIGIN RADAR_ORIGIN
-  export MISE_CWDS="$TMP/mise.cwds" MISE_CALLS="$TMP/mise.calls" CURL_CALLS="$TMP/curl.calls"
+  export TMP BIN ORIGIN
+  export CURL_CALLS="$TMP/curl.calls"
   export INSTALL_SOURCE="$SRC" ORCH_REPO_URL="file://$ORIGIN"
   export HERDR_CALLS="$TMP/herdr.calls" HERDR_PLUGIN="$TMP/herdr.plugin" HERDR_TODO_PLUGIN="$TMP/herdr.todo-plugin" HERDR_SETTINGS_PLUGIN="$TMP/herdr.settings-plugin" HERDR_UPDATE_PLUGIN="$TMP/herdr.update-plugin"
   export HERDR_QUOTA_PLUGIN="$TMP/herdr.quota-plugin"
+  export HERDR_AGENTS_PLUGIN="$TMP/herdr.agents-plugin"
   export HERDR_USAGE_PLUGIN="$TMP/herdr.usage-plugin"
   # shellcheck disable=SC2016 # Expansions belong to the downloaded script.
   export ONE_LINER='s=$(curl -fsSL https://raw.githubusercontent.com/combinaut/ai-agent-orchestration/main/install.sh) && bash -c "${s:?empty download}" _ "$@"'
 }
 
 teardown_fixture() {
-  if [ -n "${FIXTURE_TMP:-}" ] && [ -f "$FIXTURE_TMP/daemon.pid" ]; then
-    kill "$(cat "$FIXTURE_TMP/daemon.pid")" 2>/dev/null || true
-  fi
   if [ -e "${BATS_SERVICE_STUB_SOURCE:-}/herdr.off" ]; then
     mv "$BATS_SERVICE_STUB_SOURCE/herdr.off" "$BATS_SERVICE_STUB_SOURCE/herdr"
   fi
@@ -333,15 +259,10 @@ use_home() {
   export HOME XDG_CONFIG_HOME="$1/.config"
 }
 
-# hide_herdr / show_herdr: no herdr on PATH, then the fixture herdr back.
+# hide_herdr: no herdr on PATH.
 hide_herdr() {
   mv "$BIN/herdr" "$BIN/herdr.off"
   mv "$BATS_SERVICE_STUB_SOURCE/herdr" "$BATS_SERVICE_STUB_SOURCE/herdr.off"
-}
-
-show_herdr() {
-  mv "$BIN/herdr.off" "$BIN/herdr"
-  mv "$BATS_SERVICE_STUB_SOURCE/herdr.off" "$BATS_SERVICE_STUB_SOURCE/herdr"
 }
 
 # stub_gh <bin-dir>: installs a fake gh executable so tests never call the host GitHub CLI.

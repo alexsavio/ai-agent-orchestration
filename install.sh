@@ -222,7 +222,7 @@ refuse_local_changes() {
 
 # find_python: a Python 3.11 or newer (reading TOML needs tomllib), else exits.
 find_python() {
-  [ -n "$INSTALL_PYTHON" ] || die "Python 3.11 or newer not found (the TOML config needs it). Fix: $(platform_dependency_fix python3), or export ORCH_PYTHON3=/path/to/python3.11+"
+  [ -n "$INSTALL_PYTHON" ] || die "Python 3.11 or newer not found (the TOML config and sidebar need tomllib). Fix: $(platform_dependency_fix python3)"
 }
 
 preflight() {
@@ -747,14 +747,18 @@ upgrade_repo_files() {
   done <<<"$report"
 }
 
-# drop_removed_keys: removes the settings the open work replaced from $CONFIG, with one printed line.
+# Removes retired settings from the global file.
 drop_removed_keys() {
   local dropped
   if ! dropped=$(settings_cli drop "$CONFIG" 2>&1); then
     say "warning" "${dropped#ERROR: }"
     return 0
   fi
-  [ -z "$dropped" ] || say "dropped" "$CONFIG: $dropped (repos and architects come from the open work)"
+  [ -n "$dropped" ] || return 0
+  case " $dropped " in
+    *" install.radar_path "*) say "dropped" "$CONFIG: $dropped" ;;
+    *) say "dropped" "$CONFIG: $dropped (repos and architects come from the open work)" ;;
+  esac
 }
 
 personal_config() {

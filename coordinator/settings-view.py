@@ -15,11 +15,13 @@ import doctor_tab  # noqa: E402
 import feed_attach  # noqa: E402
 import orch_settings  # noqa: E402
 import popup_terminal  # noqa: E402
+import sidebar_tab  # noqa: E402
 import todo_popup  # noqa: E402
 import update_check  # noqa: E402
 import usage_data  # noqa: E402
 from popup_terminal import ESCAPES, fit, split_input  # noqa: E402
 from reminder_picker import RESET, cells, wrap  # noqa: E402
+from sidebar_tabbar import _probe_git_info  # noqa: E402
 
 RUN = "at the next script run"
 SESSION = "new agent starts use it; a running session at its next recycle"
@@ -128,7 +130,6 @@ APPLIES = {
         "legacy.map_repo",
         "install.repo_path",
         "install.env",
-        "install.radar_path",
         "watchers.service",
         "watchers.path",
         "herdr.socket",
@@ -169,13 +170,13 @@ EFFECT = {
 HELP = {
     "doctor.ai": "Offers AI advice in the Doctor tab.",
     "doctor.timeout_s": "Limits how long Doctor waits for AI advice.",
-    "pr.author": "Identifies the GitHub account used by the audit and acceptance gate.",
+    "pr.author": "Identifies the account used by the audit and acceptance gate.",
     "pr.since": "Sets the earliest update date for pull requests in the audit.",
     "pr.bot_reviewer_login": "Chooses which review bot can trigger an alert.",
     "audit.packs_max": "Sets the Git pack file count that triggers an alert.",
     "audit.worktrees_max": "Sets the Git worktree count that triggers an alert.",
-    "audit.page_prs": "Sets how many pull requests GitHub returns per search page.",
-    "audit.page_nodes": "Sets how many results GitHub returns per page of a nested query.",
+    "audit.page_prs": "Sets the number of pull requests per search page.",
+    "audit.page_nodes": "Sets the page size for nested query results.",
     "legacy.scans_max": "Limits how many pull requests each audit checks for legacy code.",
     "legacy.reads_max": "Limits extra file reads when scanning a pull request for legacy code.",
     "legacy.map_repo": "Chooses the checkout used to build the daily legacy code map.",
@@ -212,7 +213,6 @@ HELP = {
     "recycle.park_idle": "Parks architects that have no active work.",
     "install.repo_path": "Chooses the orchestrator checkout to install and update.",
     "install.env": "Chooses which environment integration to install.",
-    "install.radar_path": "Chooses the checkout used to install Herdr Radar.",
     "watchers.service": "Runs watchers as background services.",
     "watchers.python3": "Chooses the Python executable used by watchers.",
     "watchers.pr_scope": "Chooses which GitHub pull requests the watchers search.",
@@ -249,28 +249,53 @@ HELP = {
     "workers.wait_repeat_s": "Sets how often waiting and failed-answer alerts repeat.",
     "workers.idle_s": "Sets how long a worker without an open pull request can sit idle before an alert.",
     "architects.idle_s": "Sets how long a tagged architect can sit idle or done before an alert goes to the Coordinator.",
-    "pr_tabs.org": "Chooses the GitHub organization for the PR Tabs extension.",
+    "pr_tabs.org": "Chooses the organization for the PR Tabs extension.",
     "pr_tabs.default_repo": "Chooses the default repository for pull request numbers.",
     "pr_tabs.repos": "Chooses which repositories can be opened by pull request number.",
-    "pr_tabs.open_all": "Sets the GitHub search used by the Open all button.",
+    "pr_tabs.open_all": "Sets the search used by the Open all button.",
     "pr_tabs.terminal_app": "Chooses which terminal app opens when you jump to a pane from PR Tabs.",
     "statusline.blocks": "Chooses which blocks the status line shows and in what order.",
     "review.finalize_commands": "Chooses the checks workers run before handing off a pull request.",
     "review.finalize_comment": "Posts review sweep findings on the pull request.",
 }
 
-# Every section of the schema is on exactly one tab.
+SOURCE_SECTIONS = {
+    "pr": "Pull requests",
+    "pr_tabs": "PR tabs",
+    "audit": "Audits",
+    "legacy": "Legacy check",
+}
+ADVANCED_SECTIONS = {
+    "workers": "Workers",
+    "recycle": "Recycle",
+    "heavy_slots": "Heavy slots",
+    "review": "Review",
+    "guard": "Guard",
+    "focus": "Focus",
+    "watchers": "Watchers",
+    "architects": "Architects",
+    "alerts": "Alerts",
+    "hog": "Resource hogs",
+    "host": "Host",
+    "install": "Install",
+    "doctor": "Doctor",
+    "statusline": "Status line",
+}
+SECTION_HEADINGS = SOURCE_SECTIONS | ADVANCED_SECTIONS
 TABS = (
-    ("Models", ("providers", "models", "pi")),
-    ("Workers", ("workers", "recycle", "heavy_slots", "review", "guard", "focus")),
-    ("GitHub", ("pr", "pr_tabs", "audit", "legacy")),
-    ("Watchers", ("watchers", "architects", "alerts", "hog", "host")),
+    ("Sidebar", ()),
     ("Herdr", ("herdr", "user_todo", "user_questions", "remote_control")),
+    ("Source control", tuple(SOURCE_SECTIONS)),
+    ("Models", ("providers", "models", "pi")),
     ("Doctor", ()),
     ("Update", ()),
-    ("Advanced", ("install", "doctor", "statusline")),
+    ("Advanced", tuple(ADVANCED_SECTIONS)),
 )
-DOCTOR_TAB, UPDATE_TAB, ADVANCED_TAB = range(len(TABS) - 3, len(TABS))
+TAB_INDEX = {name: index for index, (name, _) in enumerate(TABS)}
+SIDEBAR_TAB = TAB_INDEX["Sidebar"]
+DOCTOR_TAB = TAB_INDEX["Doctor"]
+UPDATE_TAB = TAB_INDEX["Update"]
+ADVANCED_TAB = TAB_INDEX["Advanced"]
 STATUSLINE_KEY = "statusline.blocks"
 # (id, label, sample, ansi_color, icon, hide_note)
 STATUSLINE_SPEC = (
@@ -314,55 +339,6 @@ ARROW = re.compile(r"\x1b[\[O]([ABCD])")
 SHIFT_ARROWS = {"A": "shift_up", "B": "shift_down", "a": "shift_up", "b": "shift_down"}
 SHIFT_ARROW = re.compile(r"\x1b\[(?:1;2([AB])|([ab]))")
 MOUSE = re.compile(r"\x1b\[<0;(\d+);(\d+)M")
-
-
-def _read_git_head_branch(git_dir):
-    try:
-        head = (git_dir / "HEAD").read_text().strip()
-    except OSError:
-        return ""
-    return head[16:] if head.startswith("ref: refs/heads/") else ""
-
-
-def _probe_git_info(cwd):
-    try:
-        path = Path(cwd).resolve()
-    except OSError:
-        return Path(cwd).name, "", ""
-    for candidate in (path, *path.parents):
-        marker = candidate / ".git"
-        if marker.is_dir():
-            return candidate.name, "", _read_git_head_branch(marker)
-        if marker.is_file():
-            try:
-                line = marker.read_text().strip()
-            except OSError:
-                break
-            if not line.startswith("gitdir:"):
-                break
-            git_dir = Path(line[7:].strip())
-            if not git_dir.is_absolute():
-                git_dir = (candidate / git_dir).resolve()
-            else:
-                git_dir = git_dir.resolve()
-            branch = _read_git_head_branch(git_dir)
-            common_file = git_dir / "commondir"
-            if common_file.is_file():
-                try:
-                    raw = common_file.read_text().strip()
-                except OSError:
-                    raw = ""
-                if raw:
-                    common = Path(raw)
-                    common = (
-                        common.resolve()
-                        if common.is_absolute()
-                        else (git_dir / common).resolve()
-                    )
-                    if common != git_dir:
-                        return common.parent.name, candidate.name, branch
-            return candidate.name, "", branch
-    return path.name, "", ""
 
 
 def probe_statusline_values(environ, cwd=None):
@@ -429,6 +405,22 @@ def apply_line(keys, now):
     """The Coordinator feed line that asks it to apply the settings named by keys."""
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))
     return f"{stamp} settings: SETTINGS APPLY {', '.join(keys)} (start)\n"
+
+
+def section_headings(previous, table, searching):
+    if table not in SECTION_HEADINGS:
+        return
+    if previous and not searching:
+        between = TABLE_ORDER[
+            TABLE_ORDER.index(previous) + 1 : TABLE_ORDER.index(table)
+        ]
+        for section in between:
+            yield f"\033[1m{SECTION_HEADINGS[section]}{RESET}"
+            names = ", ".join(
+                x.name for x in orch_settings.SETTINGS if x.table == section
+            )
+            yield f"  {names} · edit in .orchestration.toml"
+    yield f"\033[1m{SECTION_HEADINGS[table]}{RESET}"
 
 
 def tab_of(setting):
@@ -508,6 +500,7 @@ class App:
     ):
         self.environ, self.out, self.size = environ, out, size
         self.doctor = doctor or doctor_tab.DoctorTab(environ)
+        self.sidebar = sidebar_tab.SidebarTab()
         self.on_doctor = False
         self.updates = updates or update_check.Updater()
         self.on_update, self.shown_update = False, None
@@ -533,8 +526,7 @@ class App:
         self.settings = sorted(
             orch_settings.listed("global"), key=lambda x: TABLE_ORDER.index(x.table)
         )
-        self.tab, self.rows = 0, []
-        self.show_tab(0)
+        self.show_tab(SIDEBAR_TAB)
 
     # --- the file ---
 
@@ -663,6 +655,9 @@ class App:
         self.unsent.clear()
         self.status = SENT
         return True
+
+    def sidebar_open(self):
+        return self.tab == SIDEBAR_TAB and not self.searching()
 
     # --- update ---
 
@@ -873,6 +868,8 @@ class App:
         self.tab = index % len(TABS)
         self.rows = [x for x in self.settings if tab_of(x) == self.tab]
         self.selected, self.top, self.status = 0, 0, ""
+        if self.tab == SIDEBAR_TAB:
+            self.sidebar.open(self)
         if self.tab == ADVANCED_TAB:
             self.statusline_index = 0
             self.statusline_preview_values = self.statusline_probe()
@@ -891,7 +888,7 @@ class App:
 
     def close_filter(self):
         """Keep the current special-purpose tab when the filter selected no setting."""
-        if self.tab in (UPDATE_TAB, DOCTOR_TAB) and not self.filter:
+        if self.tab in (UPDATE_TAB, DOCTOR_TAB, SIDEBAR_TAB) and not self.filter:
             self.rows = []
         self.filtering, self.filter = False, ""
         self.apply_filter()
@@ -1052,6 +1049,10 @@ class App:
             self.apply_filter()
         elif self.doctor_open() and not self.outdated and self.doctor.key(token, self):
             return
+        elif (
+            self.sidebar_open() and not self.outdated and self.sidebar.key(token, self)
+        ):
+            return
         elif self.in_statusline() and self.statusline_key(token):
             return
         elif token in ("up", "down"):
@@ -1197,7 +1198,7 @@ class App:
         while True:
             names, used, end = "", 0, 0
             for index, (name, _) in enumerate(TABS[first:], first):
-                label = f" {name.lower()} "
+                label = f" {name} "
                 used += 1 + len(label)
                 if index == active:
                     end = used
@@ -1244,6 +1245,8 @@ class App:
             self.doctor_open() or (self.update_open() and not self.updates.ran)
         ):
             return [], 0, {}
+        if self.sidebar_open():
+            return self.sidebar.body()
         if self.doctor_open():
             lines, focus = [], None
             for text in self.doctor.lines():
@@ -1258,8 +1261,7 @@ class App:
         lines, rows, focus = [], {}, 0
         if self.tab == ADVANCED_TAB and not self.searching():
             lines = wrap(f"Settings file: {clean(self.path)}", width)
-            lines.append("")
-        group = None
+        group = section = None
         for index, setting in enumerate(self.rows):
             if (
                 setting.key == STATUSLINE_KEY
@@ -1270,6 +1272,9 @@ class App:
             if self.searching() and tab_of(setting) != group:
                 group = tab_of(setting)
                 lines.append(f"\033[1m{TABS[group][0]}{RESET}")
+            if setting.table != section:
+                lines.extend(section_headings(section, setting.table, self.searching()))
+                section = setting.table
             picked = index == self.selected
             if picked:
                 focus = len(lines)
@@ -1287,7 +1292,7 @@ class App:
             if values is None:
                 values = self.statusline_preview_values = self.statusline_probe()
             sl_setting = self.statusline_setting()
-            heading = f"\033[1mStatus line{RESET}"
+            heading = f"\033[1m{SECTION_HEADINGS[sl_setting.table]}{RESET}"
             if sl_setting.env in self.environ:
                 heading += f"  \033[2menv {sl_setting.env} wins{RESET}"
             lines.extend(["", heading])
@@ -1351,6 +1356,10 @@ class App:
             hint = self.doctor.hint()
         elif self.update_open() or self.doctor_open():
             hint = OFFER_HINT if self.offered() else UPDATE_HINT
+        elif self.sidebar_open():
+            hint = (
+                sidebar_tab.DISPLAY_HINT if self.sidebar.display else sidebar_tab.HINT
+            )
         elif self.in_statusline():
             hint = STATUSLINE_HINT
         else:
@@ -1402,7 +1411,10 @@ class App:
                 self.top = focus - room + 1
             if (
                 self.in_statusline()
-                and self.statusline_index == len(self.statusline_items) - 1
+                and (
+                    room >= len(self.statusline_items) + 3
+                    or self.statusline_index == len(self.statusline_items) - 1
+                )
                 and room >= 4
                 and len(body) - 1 >= self.top + room
             ):

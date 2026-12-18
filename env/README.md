@@ -19,7 +19,6 @@ Available to both:
 | `ENV_DIR` | `$ORCH_REPO/env/<name>` |
 | `CLAUDE_DIR`, `CONFIG`, `STAMP`, `BACKUP_DIR` | `~/.claude`, the personal config file, the backup timestamp, `~/.claude/backups/<timestamp>` |
 | `backup_name <path>` | A free path under `BACKUP_DIR` mirroring `<path>`; its parent directory exists |
-| `platform_run_detached <command…>` | Runs the command in a new session and returns its status, so what it starts outlives the installer |
 | `say <status> <text>` | One output line, e.g. `say "linked" "$dest"` |
 | `die <message>` | Prints `ERROR: <message>` and exits 1 |
 | `config_value <KEY>` | The environment's value, else the config file's, else empty |
@@ -40,12 +39,8 @@ An env without the file, or `install.env = "none"`, has no open work: the watche
 ## herdr
 
 - `env_check`: checks `curl` and `python3`, with fixes for macOS or Linux.
-- `env_install`: keeps an installed Herdr 0.9 or newer, refuses an older or unreadable one outside `~/.local/bin` with a fix, and installs missing (or upgrades old managed) Herdr through [Herdr’s official installer](https://herdr.dev/docs/install/) and missing mise through [mise’s official installer](https://mise.jdx.dev/getting-started.html). Both support macOS and Linux. Installs the exact Node version in `env/herdr/node.pin` through mise, regardless of system Node. Both mise calls run from `env/herdr` in the managed clone, so the caller’s project configuration is not loaded.
-- Clones `https://github.com/combinaut/herdr-radar` into `ORCH_RADAR_PATH` (default `~/.claude/herdr-radar`), repairs a foreign origin, and checks out `env/herdr/radar.pin`; an existing checkout of that origin that already contains the pin is kept. A shallow checkout that is not at the pin first fetches its full history. Local edits or unpushed commits are refused.
-- Creates `~/.claude/herdr-radar-runtime`, regardless of `ORCH_RADAR_PATH`, with links to the Radar checkout and a generated `herdr-plugin.toml` whose commands use the absolute mise Node executable. Runtime-root symlinks are backed up and manifest entries are replaced atomically, preserving external targets. Dangling runtime links are pruned. Manifest rendering fails if no Node command is rewritten or a bare Node command remains. The checkout stays clean. Herdr uses that interpreter for actions, startup, events, and the daemon, including in an already-running server.
-- Links the runtime as `hhdebb.herdr-radar`. A plugin from another source is uninstalled and replaced, with one printed replacement line. Starts the daemon every run, in a new session through `platform_run_detached`, and stops it first when the run moves the checkout or changes the runtime links, manifest or plugin link. Herdr returns from `plugin action invoke` before the action ends, so the installer waits for the old daemon to exit before starting, then asks this Herdr session's daemon endpoint for a pid that is not the old one (one retry) and fails if none answers. The ping drops `HERDR_PLUGIN_ID` and `HERDR_PLUGIN_STATE_DIR`, which name the calling plugin. Tune with `ORCH_RADAR_WAIT_TRIES` and `ORCH_RADAR_WAIT_SLEEP`. Herdr's `config.toml` (`$XDG_CONFIG_HOME/herdr`, default `~/.config/herdr`) is compared outside Radar's complete `# >>> herdr-radar … block` sections (an unmatched opening marker counts as your content) before and after the start; a change there saves the previous file under `BACKUP_DIR` and prints `WARNING`.
-
-- Unless `herdr.todo_popup` is `false`, links `env/herdr/todo-plugin` as `combinaut.todo` (a popup pane titled `Your to-do` running `~/.claude/coordinator/user-todo-view.py --popup`, plus the `open` action) and keeps a `# >>> ai-agent-orchestration to-do key` block in Herdr's `config.toml` (written through a symlinked file) that binds `prefix+t` to `combinaut.todo.open`, then reloads Herdr's config. Off unlinks the plugin and removes the block. A current block stays where it is in the file. Runs after the Radar daemon starts; Radar's blocks are not touched.
+- `env_install`: keeps an installed Herdr 0.9 or newer, refuses an older or unreadable one outside `~/.local/bin` with a fix, and installs missing (or upgrades old managed) Herdr through [Herdr’s official installer](https://herdr.dev/docs/install/).
+- Unless `herdr.todo_popup` is `false`, links `env/herdr/todo-plugin` as `combinaut.todo` (a popup pane titled `Your to-do` running `~/.claude/coordinator/user-todo-view.py --popup`, plus the `open` action) and keeps a `# >>> ai-agent-orchestration to-do key` block in Herdr's `config.toml` (written through a symlinked file) that binds `prefix+t` to `combinaut.todo.open`, then reloads Herdr's config. Off unlinks the plugin and removes the block. A current block stays where it is in the file.
 
 - Unless `herdr.settings_popup` is `false`, does the same for `env/herdr/settings-plugin` as `combinaut.settings` (a popup pane titled `Settings Orchestrator` running `~/.claude/coordinator/settings-view.py --popup`) with its own `# >>> ai-agent-orchestration settings key` block that binds `prefix+shift+s`.
 
@@ -56,7 +51,13 @@ An env without the file, or `install.env = "none"`, has no open work: the watche
 
 - `open_work.py`: one `herdr workspace list` and one `herdr pane list`; a workspace without a Herdr worktree takes the checkout of its first pane's directory.
 
-To move either pin, change `env/herdr/radar.pin` (a full commit SHA from `combinaut/herdr-radar`) or `env/herdr/node.pin` (an exact Node version) in a PR.
+### Fixed agent order
+
+`combinaut.agents` needs Herdr 0.9.5 or newer and a `python3` command running Python 3.11 or newer in the Herdr server’s environment. The installer installs the [icon font](herdr/agents-plugin/font/THIRD_PARTY_NOTICES.md) and starts one Python renderer per session. It adds marked layout sections to Herdr’s config and keeps existing custom sections. The renderer checks for the icon font at startup and uses vendor names if it cannot confirm a match. If you see boxes, choose Text in the [Sidebar tab](../docs/settings.md#sidebar). macOS checks the Herdr Sidebar Icons font without Fontconfig. If the terminal has cached its font list, restart it and Herdr. Terminals with manual font mapping can use U+102000–U+102012 and the Font option.
+
+If Herdr is offline, the renderer starts when Herdr opens. For a pending managed Radar cleanup, open Herdr and rerun the installer.
+
+The first run saves the current architect order with the Coordinator first. New architects join at the bottom. The plugin stores workspace IDs and preferences in `~/.claude/agent-order-<socket hash>.json`. Bind `combinaut.agents.up` and `combinaut.agents.down` as Herdr plugin actions to move the focused architect or a worker’s group. Herdr’s grouped/priority toggle is unavailable while fixed ordering is active.
 
 ## PR tab ownership
 

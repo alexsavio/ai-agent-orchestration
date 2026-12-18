@@ -28,7 +28,7 @@ from reminder_picker import SGR  # noqa: E402
 Size = namedtuple("Size", "columns lines")
 UP, DOWN, RIGHT, LEFT = "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"
 ENTER, ESC, BACKSPACE, CLEAR = "\r", "\x1b", "\x7f", "\x15"
-FILLED = re.compile(r"\x1b\[[\d;]*48;5;\d+[\d;]*m ([a-z]+) \x1b\[0m")
+FILLED = re.compile(r"\x1b\[[\d;]*48;5;\d+[\d;]*m ([A-Za-z ]+) \x1b\[0m")
 
 
 def load_view():
@@ -171,20 +171,37 @@ class CoverageTest(ViewCase):
 
 
 TABS = [
-    ("Models", ("providers", "models", "pi")),
-    ("Workers", ("workers", "recycle", "heavy_slots", "review", "guard", "focus")),
-    ("GitHub", ("pr", "pr_tabs", "audit", "legacy")),
-    ("Watchers", ("watchers", "architects", "alerts", "hog", "host")),
+    ("Sidebar", ()),
     ("Herdr", ("herdr", "user_todo", "user_questions", "remote_control")),
+    ("Source control", ("pr", "pr_tabs", "audit", "legacy")),
+    ("Models", ("providers", "models", "pi")),
     ("Doctor", ()),
     ("Update", ()),
-    ("Advanced", ("install", "doctor", "statusline")),
+    (
+        "Advanced",
+        (
+            "workers",
+            "recycle",
+            "heavy_slots",
+            "review",
+            "guard",
+            "focus",
+            "watchers",
+            "architects",
+            "alerts",
+            "hog",
+            "host",
+            "install",
+            "doctor",
+            "statusline",
+        ),
+    ),
 ]
 
 
 class TabTest(ViewCase):
     def tab_names(self):
-        return [name.lower() for name, _ in TABS]
+        return [name for name, _ in TABS]
 
     def test_the_tabs_are_in_order(self):
         self.assertEqual(list(self.view.TABS), TABS)
@@ -210,13 +227,13 @@ class TabTest(ViewCase):
                 self.keys(app, RIGHT)
         self.assertEqual(sorted(seen), sorted(x.key for x in s.listed("global")))
 
-    def test_rows_show_setting_names_without_section_headers(self):
+    def test_models_shows_short_names_without_section_headers(self):
         self.at("models.architect")
         self.assertRegex(self.frame(), r"> architect +\S")
         self.assertIn("\n  enabled ", self.frame())
         self.assertNotIn("[providers]", self.frame())
 
-    def test_each_tab_has_unique_short_labels(self):
+    def test_sections_list_their_settings_in_order(self):
         app = self.app()
         for tab, (title, tables) in enumerate(TABS):
             if not tables:
@@ -231,8 +248,19 @@ class TabTest(ViewCase):
                     if setting.key != self.view.STATUSLINE_KEY
                 ]
                 self.assertEqual(labels, regular)
-                names = [setting.name for setting in app.rows]
-                self.assertEqual(len(names), len(set(names)))
+
+    def test_source_control_headings_and_help(self):
+        app = self.app()
+        self.keys(app, RIGHT, RIGHT)
+        self.assertEqual(self.active(), "Source control")
+        lines, _, rows = app.body(120)
+        self.assertEqual(
+            [SGR.sub("", line) for i, line in enumerate(lines) if i not in rows],
+            ["Pull requests", "PR tabs", "Audits", "Legacy check"],
+        )
+        for _ in app.rows:
+            self.assertNotIn("github", self.frame().lower())
+            self.keys(app, DOWN)
 
     def test_the_longest_setting_name_keeps_a_gap_before_its_value(self):
         longest = max(s.listed("global"), key=lambda setting: len(setting.name))
@@ -248,7 +276,7 @@ class TabTest(ViewCase):
             else:
                 app.render()
             names.append(self.active())
-        self.assertEqual(names, ["models", "workers", "models", "advanced", "models"])
+        self.assertEqual(names, ["Sidebar", "Herdr", "Sidebar", "Advanced", "Sidebar"])
 
     def test_a_new_tab_starts_on_its_first_row(self):
         app = self.app()
@@ -272,11 +300,11 @@ class TabTest(ViewCase):
         self.size = Size(30, 30)
         app = self.app()
         self.keys(app, LEFT)
-        self.assertEqual(self.active(), "advanced")
+        self.assertEqual(self.active(), "Advanced")
 
     def test_the_help_line_names_the_tab_keys(self):
         self.size = Size(100, 30)
-        self.app()
+        self.at("models.architect")
         self.assertIn(
             "←→ tab · ↑↓ select · Enter edit · u default · a Apply · / filter · Esc/q close",
             self.frame(),
@@ -293,7 +321,7 @@ class TabLookTest(ViewCase):
         self.app()
         names = self.tab_rows()[0]
         self.assertEqual(SGR.findall(names), ["\033[1;48;5;141;38;5;16m", "\033[0m"])
-        self.assertIn("\033[1;48;5;141;38;5;16m models \033[0m", names)
+        self.assertIn("\033[1;48;5;141;38;5;16m Sidebar \033[0m", names)
 
     def test_a_thin_rule_runs_under_the_tab_row(self):
         for width in (100, 30):
@@ -309,7 +337,7 @@ class AdvancedTabTest(ViewCase):
         app = self.app()
         self.assertNotIn(str(self.path), self.frame())
         self.keys(app, LEFT)
-        self.assertEqual(self.active(), "advanced")
+        self.assertEqual(self.active(), "Advanced")
         self.assertIn(f"Settings file: {self.path}", self.frame())
         self.assertNotIn("no setting matches", self.frame())
 
@@ -319,25 +347,37 @@ class AdvancedTabTest(ViewCase):
         self.keys(app, LEFT)
         self.assertIn(str(self.path), self.frame().replace("\r\n", ""))
 
-    def test_the_install_settings_follow_the_path_without_a_second_heading(self):
+    def test_section_headings_follow_the_path_in_advanced(self):
         app = self.app()
         self.keys(app, LEFT)
-        frame = self.frame()
+        frame = "\n".join(SGR.sub("", line) for line in app.body(120)[0])
         order = [
             frame.index(text)
             for text in (
                 "Settings file:",
+                "Workers",
+                "Recycle",
+                "Heavy slots",
+                "Review",
+                "Guard",
+                "Focus",
+                "Watchers",
+                "Architects",
+                "Alerts",
+                "Resource hogs",
+                "Host",
+                "Install",
                 " repo_path ",
                 " env ",
-                " radar_path ",
+                "Doctor",
+                "Status line",
             )
         ]
         self.assertEqual(order, sorted(order))
-        self.assertNotIn("advanced", frame.split("\r\n")[2:])
 
     def test_an_install_setting_is_still_edited_on_the_advanced_tab(self):
-        app = self.app()
-        self.keys(app, LEFT, DOWN, ENTER, "x", ENTER)
+        app = self.at("install.env")
+        self.keys(app, ENTER, "x", ENTER)
         self.assertEqual(app.value(s.BY_KEY["install.env"]), "x")
 
     def test_a_short_advanced_tab_scrolls_back_up_to_the_path(self):
@@ -348,7 +388,7 @@ class AdvancedTabTest(ViewCase):
         self.assertNotIn("Settings file:", self.frame())
         self.keys(app, UP, UP)
         self.assertIn("Settings file:", self.frame())
-        self.assertIn("> repo_path ", self.frame())
+        self.assertEqual(app.current().table, "workers")
 
     def test_a_filter_with_no_match_on_the_advanced_tab_says_so(self):
         app = self.app()
@@ -361,13 +401,134 @@ class AdvancedTabTest(ViewCase):
             with self.subTest(closing=closing):
                 app = self.app()
                 self.keys(app, LEFT, LEFT, "/", closing)
-                self.assertEqual(self.active(), "update")
+                self.assertEqual(self.active(), "Update")
 
     def test_a_match_picked_from_the_update_tab_opens_its_own_tab(self):
         app = self.app()
         self.keys(app, LEFT, LEFT, "/", *"herdr.todo_pane", ENTER, ESC)
-        self.assertEqual(self.active(), "herdr")
+        self.assertEqual(self.active(), "Herdr")
         self.assertEqual(app.rows[app.selected].key, "herdr.todo_pane")
+
+
+class SidebarTest(ViewCase):
+    def setUp(self):
+        super().setUp()
+        import agent_order
+        from test_agent_order import snapshot
+
+        self.env.update(
+            HOME=str(self.path.parent),
+            HERDR_SOCKET_PATH="demo",
+            XDG_CONFIG_HOME=str(self.path.parent),
+        )
+        self.enterContext(patch.dict(os.environ, self.env))
+        self.order_path = agent_order.order_path()
+        self.order_path.parent.mkdir()
+        self.data = snapshot(
+            dict(a=None, b=None, c=None, one="a", two="b", three="b"),
+            a="architect",
+            b="architect",
+            c="architect",
+        )
+        self.rpc = self.enterContext(
+            patch.object(agent_order, "call", return_value={"snapshot": self.data})
+        )
+        self.app_view = self.app()
+
+    def test_order_uses_session_titles_through_move_and_save(self):
+        for space, pane, label in zip(
+            self.data["workspaces"][:3],
+            self.data["panes"],
+            ["Demo", "Custom Tools", "PR Reviewer"],
+        ):
+            space["label"] = label
+            pane.update(pane_id=pane["workspace_id"], tab_id=pane["workspace_id"])
+        self.data["agents"] = [
+            dict(
+                pane_id="a", name="demo-123", terminal_title_stripped="Architect::Demo"
+            ),
+            dict(pane_id="b", name="custom-tools"),
+        ]
+        self.data["tabs"] = [dict(tab_id="b", label="Architect::Custom::Tools")]
+        self.data["panes"][2]["label"] = "PR::Reviewer"
+        self.keys(self.app_view, "r")
+        self.assertIn("1. Architect::Demo  1 worker", self.frame())
+        self.assertIn("2. Architect::Custom::Tools  2 workers", self.frame())
+        self.assertIn("3. PR::Reviewer", self.frame())
+        self.keys(self.app_view, "\x1b[1;2B", "s")
+        self.assertIn("1. Architect::Custom::Tools  2 workers", self.frame())
+        self.assertIn("2. Architect::Demo  1 worker", self.frame())
+        self.data["panes"][0]["tokens"].clear()
+        self.keys(self.app_view, "r")
+        self.assertIn("2. Architect::Demo  1 worker", self.frame())
+
+    def test_counts_move_reset_and_save_with_arrival(self):
+        app = self.app_view
+        self.assertIn("Coordinator", self.frame())
+        self.assertIn("> 1. a  1 worker", self.frame())
+        self.assertIn("2. b  2 workers", self.frame())
+        self.assertNotIn("3. c  0", self.frame())
+        self.keys(app, DOWN, "\x1b[1;2A")
+        self.assertIn("> 1. b", self.frame())
+        self.keys(app, "r")
+        self.assertIn("> 1. a", self.frame())
+        self.assertFalse(self.order_path.exists())
+        self.keys(app, "\x1b[1;2B")
+        self.data["workspaces"].append({"workspace_id": "d"})
+        self.data["panes"].append(dict(workspace_id="d", tokens=dict(role="architect")))
+        self.keys(app, "s")
+        self.rpc.assert_any_call(
+            "workspace.move_block",
+            workspace_ids=["b", "two", "three", "a", "one", "c", "d"],
+        )
+        self.keys(app, "r")
+        self.assertIn("> 1. b", self.frame())
+        self.assertIn("4. d", self.frame())
+
+    def test_manual_colour_displaces_an_automatic_choice_and_survives_reload(self):
+        app = self.app_view
+        self.keys(app, "c")
+        preview = app.sidebar.groups.colors.copy()
+        self.assertEqual(preview, {"a": "Violet", "b": "Blue", "c": "Ochre"})
+        self.keys(app, "s", "r")
+        self.assertEqual(app.sidebar.groups.colors, preview)
+        self.assertEqual(app.sidebar.groups.state()["chosen_colors"], ["a"])
+
+    def test_colour_leads_each_row_and_moves_with_the_architect(self):
+        app = self.app_view
+        self.keys(app, "c")
+        lines = app.sidebar.body()[0]
+        for line in lines[1:5]:
+            self.assertTrue(line.startswith("\033[38;2;"))
+            self.assertEqual(line.count("█"), 1)
+        band, row = lines[2].split(">", 1)
+        self.assertEqual(row, " 1. a  1 worker")
+        self.keys(app, "\x1b[1;2B", "s")
+        self.assertEqual(app.sidebar.body()[0][3], band + "> 2. a  1 worker")
+        app.sidebar.groups.options["bands"] = False
+        self.assertNotIn("█", "".join(app.sidebar.body()[0]))
+
+    def test_tab_navigation_preserves_edits_until_save_or_reset(self):
+        app = self.app_view
+        self.keys(app, "\x1b[1;2B", "c", "e", " ", RIGHT, LEFT)
+        self.assertIn("Unsaved sidebar changes", self.frame())
+        self.assertEqual(app.sidebar.groups.options["label"], "Tab")
+        self.keys(app, "e")
+        self.assertIn("2. a  1 worker", self.frame())
+        self.keys(app, "s", RIGHT, LEFT)
+        self.assertIn("2. a  1 worker", self.frame())
+        self.assertIn("a", app.sidebar.groups.colors)
+        self.keys(app, "\x1b[1;2B", RIGHT, LEFT, "r")
+        self.assertIn("1. b  2 workers", self.frame())
+        self.assertNotIn("Unsaved sidebar changes", self.frame())
+
+    def test_preview_and_colour_survive_save(self):
+        app = self.app_view
+        self.keys(app, "c", "e", " ")
+        self.assertIn("Index", self.frame())
+        self.keys(app, "s", "r")
+        self.assertEqual(app.sidebar.groups.options["label"], "Tab")
+        self.assertIn("a", app.sidebar.groups.colors)
 
 
 class DoctorScrollTest(ViewCase):
@@ -1186,8 +1347,7 @@ class OutdatedCodeTest(ViewCase):
 
     def test_click_before_the_next_refresh_opens_no_editor(self):
         copy = self.schema()
-        app = self.app()
-        app.render()
+        app = self.at("models.architect")
         self.change_code(copy)
         column, line = self.view.VALUE_COLUMN, next(iter(app.hits))
         app.feed(f"\x1b[<0;{column};{line}M")
@@ -1364,7 +1524,7 @@ class FilterTest(ViewCase):
         )
         lines = [line.rstrip() for line in self.frame().split("\r\n")]
         groups = [line for line in lines if line in dict(TABS)]
-        self.assertEqual(groups, ["Workers", "GitHub", "Watchers"])
+        self.assertEqual(groups, ["Source control", "Advanced"])
 
     def test_slash_alone_lists_every_tab(self):
         app = self.app()
@@ -1374,7 +1534,7 @@ class FilterTest(ViewCase):
     def test_the_active_tab_follows_the_selected_match(self):
         app = self.app()
         self.keys(app, "/", *"herdr.todo_pane", ENTER)
-        self.assertEqual(self.active(), "herdr")
+        self.assertEqual(self.active(), "Herdr")
 
     def test_escape_returns_to_the_tab_of_the_selected_match(self):
         app = self.app()
@@ -1844,7 +2004,7 @@ class ScreenTest(ViewCase):
 
     def test_the_list_scrolls_to_keep_the_selection_visible(self):
         self.size = Size(100, 14)
-        app = self.app()
+        app = self.at("providers.enabled")
         for _ in range(len(app.rows) + 5):
             self.keys(app, DOWN)
         self.assertEqual(app.selected, len(app.rows) - 1)
@@ -1917,8 +2077,7 @@ class StatuslineEditorTest(ViewCase):
         return app
 
     def test_advanced_tab_shows_status_line_section_blocks_and_preview(self):
-        app = self.app()
-        self.keys(app, LEFT)
+        self.open_statusline()
         frame = self.frame()
         self.assertIn("Status line", frame)
         for label in (
@@ -1941,7 +2100,7 @@ class StatuslineEditorTest(ViewCase):
     def test_arrows_move_between_advanced_settings_and_status_line_blocks(self):
         app = self.app()
         self.keys(app, LEFT)
-        for _ in range(5):
+        for _ in range(len(app.rows) - 1):
             self.keys(app, DOWN)
         self.assertEqual(app.current().key, "statusline.blocks")
         self.assertEqual(app.statusline_index, 0)
@@ -2065,14 +2224,13 @@ class StatuslineEditorTest(ViewCase):
     def test_filter_enter_on_statusline_blocks_jumps_to_advanced_section(self):
         app = self.app()
         self.keys(app, "/", *"statusline.blocks", ENTER, ENTER)
-        self.assertEqual(self.active(), "advanced")
+        self.assertEqual(self.active(), "Advanced")
         self.assertFalse(app.searching())
         self.assertIsNone(app.editor)
         self.assertEqual(app.current().key, "statusline.blocks")
 
     def test_clicking_a_status_line_block_selects_it(self):
-        app = self.app()
-        self.keys(app, LEFT)
+        app = self.open_statusline()
         line = next(
             n
             for n, text in enumerate(self.frame().split("\r\n"), 1)

@@ -58,17 +58,6 @@ platform_copy_to_clipboard() { command -v pbcopy >/dev/null 2>&1 && pbcopy; }
 platform_open_chrome_extensions() { open -a "Google Chrome" "chrome://extensions" >/dev/null 2>&1; }
 platform_load_unpacked_steps() { printf 'Developer mode on → Load unpacked → ⌘⇧G → %s → Open' "$1"; }
 
-# platform_run_detached <command...>: runs the command in a new session, waits for it, and returns its status.
-platform_run_detached() {
-  python3 -c 'import os, sys
-if os.getpgrp() == os.getpid():
-    pid = os.fork()
-    if pid:
-        sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
-os.setsid()
-os.execvp(sys.argv[1], sys.argv[1:])' "$@" </dev/null
-}
-
 platform_launch_agents_dir() { printf '%s' "$HOME/Library/LaunchAgents"; }
 
 # platform_wait_unloaded <uid> <label>: bootout returns before the job has exited; print keeps answering until it is gone.

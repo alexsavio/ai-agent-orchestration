@@ -37,9 +37,6 @@ platform_open_chrome_extensions() {
 
 platform_load_unpacked_steps() { printf 'Developer mode on → Load unpacked → Ctrl+L → %s → Open' "$1"; }
 
-# platform_run_detached <command...>: runs the command in a new session, waits for it, and returns its status.
-platform_run_detached() { setsid --wait "$@" </dev/null; }
-
 platform_user_units_dir() { printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
 
 # platform_remove_stale_services <current file names>: disables and deletes our user units, old and new names, that no template renders.

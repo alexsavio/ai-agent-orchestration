@@ -14,10 +14,10 @@ easy to forget:
 - **HARD RULE: tag every worker with its architect** in the same step that opens its workspace, and confirm `tokens.owner` with `herdr workspace get` before calling the dispatch done:
   `herdr workspace report-metadata <worker-id> --source orchestrate --token owner="$HERDR_WORKSPACE_ID"`.
   Herdr groups by git repo, so without the tag a worker lands under whichever architect opened
-  the repo first. Herdr Radar (optional) draws the architect → worker tree from the tag.
+  the repo first. On Herdr 0.9.5 and newer, the agent order plugin groups workers by that tag.
 - **Tag my own pane as the architect** when I start orchestrating:
   `herdr pane report-metadata "$HERDR_PANE_ID" --source orchestrate --token role=architect`.
-  Radar puts that pane first in its group.
+  On Herdr 0.9.5 and newer, the agent order plugin puts that pane first in its group.
 - In a repo with `guard.big_repo = true`, search with `rg` scoped to directories; never `git grep` or whole-tree `git cat-file` batch reads (`--batch`, `--batch-check` or `--batch-all-objects`); read another ref with `git show <ref>:<path>`.
 
 ## Heavy jobs share one machine — agree first

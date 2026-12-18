@@ -7,7 +7,7 @@ setup() {
   ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/sweep-run-bats.XXXXXX")
   export TMP HOME="$TMP/home" XDG_CACHE_HOME="$TMP/cache" PYTHONDONTWRITEBYTECODE=1
-  export CODEX_HOME="$TMP/codex" CLAUDE_CONFIG_DIR="$TMP/claude"
+  export CODEX_HOME="$TMP/codex" CLAUDE_CONFIG_DIR="$TMP/claude" AGY_HOME="$TMP/agy-home"
   mkdir -p "$HOME" "$TMP/bin"
   for agent in codex claude; do
     ln -s "$ROOT/tests/fixtures/sweep-agent.py" "$TMP/bin/$agent"
@@ -301,7 +301,7 @@ r=json.load(open(p)); r["validator_ids"]=["forged"]
 open(p,"w").write(json.dumps(r))' "$TMP/record.json"
   run --separate-stderr "$ROOT/orch-sweep-record" check --record "$TMP/record.json" --head "$HEAD_SHA" --exact --session worker-session
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *'validator forged is no supported Claude or Codex subagent transcript of session'* ]]
+  [[ "$stderr" == *'validator forged is no supported Codex subagent transcript of session'* ]]
 }
 
 @test "codex agents run in a read-only sandbox with the schema" {
@@ -1917,7 +1917,13 @@ p.write_text("\n".join(map(json.dumps,rows))+"\n")' "$TMP/record.json" "$CODEX_H
   review APPROVE
   [ "$status" -eq 0 ]
   [ "$output" = "REVIEW APPROVE https://github.com/acme/app/pull/7#pullrequestreview-1" ]
-  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok\n\nSent by Codex", []), r' "$TMP/review.json" "$HEAD_SHA"
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert (r["commit_id"], r["event"], r["body"], r["comments"]) == (sys.argv[2], "APPROVE", "ok\n\nSent by Codex\n\n*(Generated using Codex)*", []), r' "$TMP/review.json" "$HEAD_SHA"
+}
+
+@test "post-review keeps one Codex attribution trailer at the end" {
+  review COMMENT '{"body": "ok\n\n*(Generated using Codex)*\n", "comments": []}'
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["body"] == "ok\n\nSent by Codex\n\n*(Generated using Codex)*", r' "$TMP/review.json"
 }
 
 @test "post-review posts REQUEST_CHANGES and COMMENT without a sweep" {
@@ -2408,4 +2414,26 @@ PYTEST
   run_sweep --no-comment --runtime codex
   [ "$status" -ne 0 ]
   [[ "$stderr" == *'codex is not on PATH; use --runtime claude'* ]]
+}
+
+@test "the gate accepts a published agy script record" {
+  run_sweep
+  [ "$status" -eq 0 ]
+  as_comment
+  python3 - "$TMP/comments.json" "$ROOT/lib" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[2])
+import sweep_record, sweep_run
+
+pages = json.load(open(sys.argv[1]))
+r = sweep_record.comment_record(pages[0][0]["body"])
+r["runtime"] = "agy"
+pages[0][0]["body"] = "\n".join(
+    [sweep_record.MARKER, *sweep_run.record_block(r, 1, False), ""]
+)
+json.dump(pages, open(sys.argv[1], "w"))
+PY
+  gate
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"OK: the sweep of $HEAD_SHA allows APPROVE"* ]]
 }
